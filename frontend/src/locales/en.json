@@ -4836,8 +4836,8 @@
       "cashInDesc": "Awaiting payout + in transit, by when it should reach your bank",
       "pipe": {
         "notFulfilled": "Not yet fulfilled",
-        "expectedCalc": "Expected value at the order's delivery success rate",
-        "expectedCalcPrepaid": "Expected value at the order's delivery success rate; for prepaid orders, just Bosta's fee",
+        "expectedCalc": "Expected value at the order's delivery success rate, after Bosta fees",
+        "expectedCalcPrepaid": "Expected value at the order's delivery success rate, after Bosta fees; for prepaid orders, just Bosta's fee",
         "feesEstimatedTip": "Includes Bosta fees Bosta hasn't settled yet — Traced uses the quoted fee (or your usual fee) until it does.",
         "feesToDeduct": "Bosta fees still to be deducted: {{amount}}",
         "feesToDeductParts": "returns to origin {{returning}} · return pickups {{returns}} · finished, not settled yet {{finished}}",

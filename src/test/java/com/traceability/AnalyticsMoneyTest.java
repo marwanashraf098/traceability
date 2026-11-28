@@ -612,7 +612,7 @@ class AnalyticsMoneyTest {
         Map<String, Object> nf = m(body, "notFulfilled");
         assertThat(n(nf, "count")).isEqualTo(2);
         assertThat(dec(nf, "value")).isEqualByComparingTo("300.00");
-        assertThat(dec(nf, "expected")).isEqualByComparingTo("180.00");
+        assertThat(dec(nf, "expected")).isEqualByComparingTo("123.00");          // 180 − the booked leg's 57.00 fee (2026-11-28; no typical fee here)
 
         Map<String, Object> it = m(body, "inTransit");
         assertThat(n(it, "count")).isEqualTo(1);

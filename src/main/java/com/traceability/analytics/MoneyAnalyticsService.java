@@ -437,10 +437,10 @@ public class MoneyAnalyticsService {
     }
 
     /**
-     * Not yet fulfilled (2026-11-27): a COD order is expected at its value × its city's success rate (as
-     * before); a PREPAID order (OrderFinanceService.prepaid — the deciding Bosta leg's COD is 0, else a
-     * Card payment) brings no more cash, only Bosta's fee: −(its leg's fee, else the tenant's typical
-     * fee). expected is null while no success rate is known (face value is shown then).
+     * Not yet fulfilled (2026-11-27): a COD order is expected at its value × its city's success rate − Bosta's
+     * fee (the fee since 2026-11-28); a PREPAID order (OrderFinanceService.prepaid — the deciding Bosta leg's
+     * COD is 0, else a Card payment) brings no more cash, only −fee. The fee is its leg's fee, else the
+     * tenant's typical fee. expected is null while no success rate is known (face value is shown then).
      */
     private static Stage notFulfilledStage(java.sql.ResultSet rs) throws SQLException {
         long n = 0, prepaid = 0, estimated = 0;
@@ -452,18 +452,20 @@ public class MoneyAnalyticsService {
             value = value.add(v);
             if (OrderFinanceService.prepaid(rs.getBoolean("has_leg"), rs.getBigDecimal("leg_cod"), rs.getString("payment_group"))) {
                 prepaid++;
-                BigDecimal fee = rs.getBigDecimal("leg_fee");
-                boolean settled = fee != null && rs.getBoolean("leg_settled");
-                if (fee == null) fee = rs.getBigDecimal("typical_fee");
-                if (!settled) estimated++;
-                if (fee != null) {
-                    fees = fees.add(fee);
-                    expected = expected.subtract(fee);
-                }
             } else {
                 BigDecimal rate = rs.getBigDecimal("rate");
                 if (rate == null) rateKnown = false;
                 else expected = expected.add(v.multiply(rate));
+            }
+            // Bosta's fee comes off every order, prepaid AND COD (COD since 2026-11-28, approved — like In
+            // transit's cod × rate − fee): its leg's fee, else the tenant's typical fee; none known → nothing.
+            BigDecimal fee = rs.getBigDecimal("leg_fee");
+            boolean settled = fee != null && rs.getBoolean("leg_settled");
+            if (fee == null) fee = rs.getBigDecimal("typical_fee");
+            if (!settled) estimated++;
+            if (fee != null) {
+                fees = fees.add(fee);
+                expected = expected.subtract(fee);
             }
         }
         return new Stage(n, money(value), rateKnown && n > 0 ? money(expected) : null,
