@@ -28,7 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Analytics remaining bugs (2026-11-28, branch analytics/remaining-bugs), one section per slice:
- * 1 COD not-fulfilled orders are netted of Bosta's fee. Realistic fixtures: bare 10-digit tracking
+ * 1 COD not-fulfilled orders are netted of Bosta's fee; 3 multi-item dashboard exchanges count their items. Realistic fixtures: bare 10-digit tracking
  * numbers, settlement columns written by the real writer, two tenants + a same-tenant positive control.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -87,6 +87,7 @@ class AnalyticsRemainingBugsTest {
         final UUID owner = UUID.randomUUID();
         final UUID store = UUID.randomUUID();
         final UUID product = UUID.randomUUID();
+        final UUID main = UUID.randomUUID();
         final String ownerToken;
 
         T(String name) {
@@ -98,7 +99,47 @@ class AnalyticsRemainingBugsTest {
                         store, id, "remaining-" + id + ".myshopify.com", Timestamp.from(cairo(2026, 1, 1, 0)));
             jdbc.update("INSERT INTO products (id, tenant_id, store_id, external_id, title) VALUES (?, ?, ?, ?, 'Tee')",
                         product, id, store, "P-" + product);
+            jdbc.update("INSERT INTO locations (id, tenant_id, name, is_fulfillment) VALUES (?, ?, 'Main', true)", main, id);
             ownerToken = jwt.issueAccessToken(owner, id, "owner");
+        }
+
+        /** A piece of the order line (allocation packed), or an available piece at Main when orderItem is null. */
+        String piece(UUID variant, UUID orderItem) {
+            String p = "RB" + SEQ.incrementAndGet();
+            jdbc.update("INSERT INTO pieces (id, tenant_id, variant_id, barcode, short_code, status, current_location_id) " +
+                        "VALUES (?, ?, ?, ?, ?, ?::piece_status, ?)", p, id, variant, "PC-" + p, p,
+                        orderItem == null ? "available" : "return_pending_inspection", orderItem == null ? main : null);
+            if (orderItem != null) {
+                jdbc.update("INSERT INTO allocations (tenant_id, order_item_id, piece_id, status) VALUES (?, ?, ?, 'packed')",
+                            id, orderItem, p);
+            }
+            return p;
+        }
+
+        void returnReceived(String piece, UUID order, String metadata) {
+            jdbc.update("INSERT INTO piece_events (tenant_id, piece_id, event_type, order_id, from_status, to_status, metadata) " +
+                        "VALUES (?, ?, 'return_received', ?, 'delivered', 'return_pending_inspection', ?::jsonb)",
+                        id, piece, order, metadata);
+        }
+
+        /** A dashboard exchange (no request) matched to the order; inboundVariant null for a multi-item one. */
+        UUID dashboardExchange(UUID order, UUID inboundVariant) {
+            return jdbc.queryForObject(
+                "INSERT INTO exchanges (tenant_id, tracking_number, status, inbound_variant_id, matched_order_id, raw) " +
+                "VALUES (?, ?, 'matched', ?, ?, '{}'::jsonb) RETURNING id", UUID.class,
+                id, tracking(), inboundVariant, order);
+        }
+
+        /** An exchange_items row, as ExchangeService.mapItems writes it. */
+        void exchangeItem(UUID exchange, String direction, UUID variant, int qty) {
+            jdbc.update("INSERT INTO exchange_items (tenant_id, exchange_id, direction, variant_id, quantity, mapped_by) " +
+                        "VALUES (?, ?, ?, ?, ?, ?)", id, exchange, direction, variant, qty, owner);
+        }
+
+        /** A delivered Bosta Send for the order, delivered {@code daysAgo} days ago. */
+        void delivered(UUID order, int daysAgo) {
+            Leg l = leg(order, "forward", "delivered", quoted(10, 500, 50, "Cairo"));
+            set(l, "delivered_at = ?", ts(ago(Duration.ofDays(daysAgo))));
         }
 
         void bostaAccount() {
@@ -257,5 +298,89 @@ class AnalyticsRemainingBugsTest {
         assertThat(dec(nfb, "expected")).isEqualByComparingTo("28.80");
         assertThat(dec(nfb, "fees")).isEqualByComparingTo("91.20");
         assertThat(n(nfb, "prepaid")).isZero();
+    }
+
+    // ── slice 3: multi-item dashboard exchanges count their items ────────────
+
+    static final String EXCHANGE_MATCH = "{\"return_kind\":\"exchange_match\"}";
+
+    String last30() {
+        LocalDate today = LocalDate.now(CAIRO);
+        return "from=" + today.minusDays(29) + "&to=" + today;
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Map<String, Object>> byVariant(Map<String, Object> body, String key) {
+        Map<String, Map<String, Object>> out = new HashMap<>();
+        for (Map<String, Object> r : (List<Map<String, Object>>) body.get(key)) out.put((String) r.get("variantId"), r);
+        return out;
+    }
+
+    /** One delivered order of 2 × a, 1 × b, 1 × c; a multi-item exchange takes back 2 × a + 1 × b; c is a real return. */
+    record Multi(UUID a, UUID b, UUID c) {}
+
+    Multi multiExchange(T t) {
+        UUID a = t.variant("MX-A"), b = t.variant("MX-B"), c = t.variant("MX-C"), out = t.variant("MX-OUT");
+        UUID o = t.order(ago(Duration.ofDays(10)));
+        UUID la = t.line(o, a, 2, "400.00"), lb = t.line(o, b, 1, "350.00"), lc = t.line(o, c, 1, "300.00");
+        t.delivered(o, 8);
+        UUID x = t.dashboardExchange(o, null);            // multi-item: inbound_variant_id stays NULL
+        t.exchangeItem(x, "out", out, 3);
+        t.exchangeItem(x, "in", a, 2);
+        t.exchangeItem(x, "in", b, 1);
+        // The return scan labels every delivered piece of the order 'exchange_match' (order-scoped).
+        t.returnReceived(t.piece(a, la), o, EXCHANGE_MATCH);
+        t.returnReceived(t.piece(a, la), o, EXCHANGE_MATCH);
+        t.returnReceived(t.piece(b, lb), o, EXCHANGE_MATCH);
+        t.returnReceived(t.piece(c, lc), o, EXCHANGE_MATCH);
+        for (UUID v : List.of(a, b, c)) t.piece(v, null);  // in stock, so Stock lists the variant
+        return new Multi(a, b, c);
+    }
+
+    @Test
+    void s3_multiItemDashboardExchange_countsItsItemsAsExchanged_notAsReturns() {
+        T t = new T("Multi-Exchange-A");
+        t.bostaAccount();
+        Multi mx = multiExchange(t);
+
+        // Same-tenant controls, unchanged: a single dashboard exchange (1 unit of its inbound variant), and a
+        // single exchange mapped through mapItems (one 'in' row of 1, inbound_variant_id filled too).
+        UUID single = t.variant("SX-1"), mapped = t.variant("SX-MAP");
+        UUID os = t.order(ago(Duration.ofDays(10)));
+        UUID ls = t.line(os, single, 1, "250.00");
+        t.delivered(os, 8);
+        t.dashboardExchange(os, single);
+        t.returnReceived(t.piece(single, ls), os, EXCHANGE_MATCH);
+        UUID om = t.order(ago(Duration.ofDays(10)));
+        UUID lm = t.line(om, mapped, 1, "250.00");
+        t.delivered(om, 8);
+        UUID xm = t.dashboardExchange(om, mapped);
+        t.exchangeItem(xm, "in", mapped, 1);
+        t.returnReceived(t.piece(mapped, lm), om, EXCHANGE_MATCH);
+        t.piece(single, null);
+        t.piece(mapped, null);
+
+        // Another tenant's multi-item exchange never reaches this one.
+        T other = new T("Multi-Exchange-B");
+        other.bostaAccount();
+        Multi bx = multiExchange(other);
+
+        Map<String, Map<String, Object>> sales = byVariant(ok(t, "/api/v1/analytics/sales/variants?" + last30()), "variants");
+        assertThat(n(sales.get(mx.a().toString()), "returnedUnits")).as("exchanged, not returned").isZero();
+        assertThat(n(sales.get(mx.b().toString()), "returnedUnits")).isZero();
+        assertThat(n(sales.get(mx.c().toString()), "returnedUnits")).as("the real return").isEqualTo(1);
+        assertThat(n(sales.get(single.toString()), "returnedUnits")).isZero();
+        assertThat(n(sales.get(mapped.toString()), "returnedUnits")).isZero();
+
+        Map<String, Map<String, Object>> stock = byVariant(ok(t, "/api/v1/analytics/stock/variants"), "variants");
+        assertThat(n(stock.get(mx.a().toString()), "exchangedUnits90")).isEqualTo(2);
+        assertThat(n(stock.get(mx.b().toString()), "exchangedUnits90")).isEqualTo(1);
+        assertThat(n(stock.get(mx.c().toString()), "exchangedUnits90")).isZero();
+        assertThat(n(stock.get(single.toString()), "exchangedUnits90")).isEqualTo(1);
+        assertThat(n(stock.get(mapped.toString()), "exchangedUnits90")).isEqualTo(1);
+        assertThat(stock).doesNotContainKey(bx.a().toString());
+
+        Map<String, Map<String, Object>> stockB = byVariant(ok(other, "/api/v1/analytics/stock/variants"), "variants");
+        assertThat(n(stockB.get(bx.a().toString()), "exchangedUnits90")).isEqualTo(2);
     }
 }

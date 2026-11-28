@@ -73,12 +73,13 @@ public class ProductExtrasAnalyticsService {
             WHERE rri.tenant_id = ? AND rr.type = 'exchange' AND rr.exchange_kind = 'swap' AND rr.status <> 'rejected'
             GROUP BY op.is_current, rri.variant_id
             UNION ALL
-            SELECT op.is_current, x.inbound_variant_id, COUNT(*)
+            SELECT op.is_current, xu.variant_id, SUM(xu.units)
             FROM exchanges x
+            """ + SalesAnalyticsService.DASHBOARD_EXCHANGE_UNITS + """
             JOIN order_period op ON op.order_id = x.matched_order_id
             WHERE x.tenant_id = ? AND x.return_request_id IS NULL
-              AND x.status NOT IN ('dismissed', 'cancelled') AND x.inbound_variant_id IS NOT NULL
-            GROUP BY op.is_current, x.inbound_variant_id
+              AND x.status NOT IN ('dismissed', 'cancelled') AND xu.variant_id IS NOT NULL
+            GROUP BY op.is_current, xu.variant_id
         ),
         exch_v AS (
             SELECT is_current, variant_id, SUM(units) AS units FROM exch GROUP BY is_current, variant_id

@@ -382,18 +382,45 @@ public class SalesAnalyticsService {
      *   portal exchange — the exchange request's own unit: a scan attributed to the request
      *                     (metadata request_id) or the piece bound to its item; exchange items never
      *                     enter (2), which reads refund requests only;
-     *   dashboard exchange (exchanges row with no request, matched to the order) — one unit per row:
+     *   dashboard exchange (exchanges row with no request, matched to the order) — one unit per row
+     *                     (a multi-item exchange: its exchange_items 'in' units, DASHBOARD_EXCHANGE_UNITS):
      *                     the order's 'exchange_match' scans are ranked (the exchange's inbound
      *                     variant first, then piece id) and the first N are left out, N = the
      *                     order's dashboard exchanges (dismissed / cancelled rows don't count).
      */
+    /*
+     * The units a dashboard exchange row (alias x) brings back, one row per (variant, units) — appended as
+     * {@code CROSS JOIN LATERAL (...) xu} after {@code FROM exchanges x}. 2026-11-28 (approved): a MULTI-ITEM exchange
+     * (its exchange_items 'in' rows total more than 1 — ExchangeInbound.MULTI_ITEM_SQL's own third arm) counts those
+     * rows (variant_id may be NULL: a unit whose variant isn't known); every other row is ONE unit of
+     * inbound_variant_id, exactly as before — single-item counts are unchanged, including a mapItems single and a
+     * multi-item exchange with no 'in' rows.
+     */
+    static final String DASHBOARD_EXCHANGE_UNITS = """
+        CROSS JOIN LATERAL (
+            SELECT COALESCE(SUM(ei.quantity), 0) AS in_units
+            FROM exchange_items ei
+            WHERE ei.exchange_id = x.id AND ei.tenant_id = x.tenant_id AND ei.direction = 'in'
+        ) xin
+        CROSS JOIN LATERAL (
+            SELECT ei.variant_id, ei.quantity AS units
+            FROM exchange_items ei
+            WHERE xin.in_units > 1
+              AND ei.exchange_id = x.id AND ei.tenant_id = x.tenant_id AND ei.direction = 'in'
+            UNION ALL
+            SELECT x.inbound_variant_id, 1
+            WHERE xin.in_units <= 1
+        ) xu
+        """;
+
     static final String LINE_RETURNS = """
         , dashboard_exchanges AS (
             SELECT x.matched_order_id AS order_id,
-                   COUNT(*)                                                         AS units,
-                   COALESCE(array_agg(x.inbound_variant_id)
-                            FILTER (WHERE x.inbound_variant_id IS NOT NULL), '{}')  AS variants
+                   SUM(xu.units)                                                    AS units,
+                   COALESCE(array_agg(xu.variant_id)
+                            FILTER (WHERE xu.variant_id IS NOT NULL), '{}')         AS variants
             FROM exchanges x
+            """ + DASHBOARD_EXCHANGE_UNITS + """
             JOIN period_orders po ON po.order_id = x.matched_order_id
             WHERE x.tenant_id = ?
               AND x.return_request_id IS NULL
