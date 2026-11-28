@@ -164,8 +164,8 @@ class AnalyticsMoneyTest {
             UUID s = UUID.randomUUID();
             String tn = "8" + SEQ.incrementAndGet();
             jdbc.update("INSERT INTO shipments (id, tenant_id, order_id, tracking_number, internal_state, shipment_leg, raw, " +
-                        "provider_state) VALUES (?, ?, ?, ?, ?::shipment_internal_state, ?, ?::jsonb, " +
-                        "(?::jsonb #>> '{state,code}')::int)", s, id, order, tn, state, leg, raw, raw);
+                        "provider_state, last_synced_at) VALUES (?, ?, ?, ?, ?::shipment_internal_state, ?, ?::jsonb, " +
+                        "(?::jsonb #>> '{state,code}')::int, now() - interval '2 days')", s, id, order, tn, state, leg, raw, raw);
             ShipmentSettlement.apply(jdbc, s, ShipmentSettlementTest.json(raw));
             return new Leg(s, tn);
         }
