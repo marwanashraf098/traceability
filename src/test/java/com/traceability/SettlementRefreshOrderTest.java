@@ -217,6 +217,23 @@ class SettlementRefreshOrderTest {
         assertThat(fetched().subList(0, 3)).containsExactly(nov5.tn(), nov3.tn(), nov1.tn());
     }
 
+    // ── fix 2: a 'none' leg waits 24 h after it finished ─────────────────────
+
+    @Test
+    void o3_noneLeg_terminal2hSkipped_terminal25hRead() {
+        T t = new T("Order-NoneWaits");
+        Leg fresh = t.delivered(Duration.ofHours(2), SettlementPayloads.DELIVERED_UNSETTLED);
+        Leg dayOld = t.delivered(Duration.ofHours(25), SettlementPayloads.DELIVERED_UNSETTLED);
+        bostaEchoesStored();
+
+        SettlementRefreshJob.RefreshResult r = job(100, 300).refreshTenant(t.id, "key");
+
+        assertThat(fetched()).containsExactly(dayOld.tn());
+        assertThat(r.stillDue()).as("the fresh leg isn't due yet either").isZero();
+        assertThat(jdbc.queryForObject("SELECT settlement_refreshed_at FROM shipments WHERE id = ?",
+            Timestamp.class, fresh.id())).isNull();
+    }
+
     @Test
     void o9_twoTenants_rotationStillAlternatesTheFirstTenant() {
         T a = new T("Order-RotA");

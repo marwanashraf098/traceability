@@ -41,7 +41,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * Eligible: the tenant's Bosta legs (any type) in a terminal state, on a post-floor order, not paid,
  * not 'unresolved', Bosta still knows the tracking number. Cadence ({@link #DUE}):
- *   none      — every 12 h;
+ *   none      — every 12 h, from 24 h after the leg finished ({@link #NONE_SETTLE_AFTER});
  *   deposited — (never a zero cash cycle — SettlementSql.zeroCycle: nothing is owed) once a day
  *               while the leg's own next_cashout_date has passed (before today, Cairo) — Bosta's own
  *               date, so a tenant paid on several weekdays is read after each of them (2026-11-27:
@@ -75,11 +75,18 @@ public class SettlementRefreshJob {
                                 int failed, int newlyDeposited, int newlyPaid, boolean rateLimited,
                                 Integer payoutWeekday, int stillDue) {}
 
+    /**
+     * A 'none' leg is read only once it finished this long ago (2026-11-28): Bosta deposits days after a
+     * delivery, so a leg read the day it finished only spends a limiter token the past-due deposits need.
+     */
+    static final String NONE_SETTLE_AFTER = "24 hours";
+
     /*
-     * THE refresh cadence (see the class comment). Parameters: today (Cairo date).
+     * THE refresh cadence (see the class comment). Parameters: today (Cairo date). Needs the {@code t}
+     * (terminal_at) lateral of {@link #ELIGIBLE}.
      */
     static final String DUE =
-        "  ( (s.settlement_status = 'none' " +
+        "  ( (s.settlement_status = 'none' AND t.terminal_at < now() - interval '" + NONE_SETTLE_AFTER + "' " +
         "     AND (s.settlement_refreshed_at IS NULL OR s.settlement_refreshed_at < now() - interval '12 hours')) " +
         " OR (s.settlement_status = 'deposited' AND NOT " + SettlementSql.zeroCycle("s") +
         "     AND (s.settlement_refreshed_at IS NULL " +
