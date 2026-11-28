@@ -5,12 +5,19 @@ import com.traceability.analytics.SettlementRefreshJob;
 import com.traceability.integrations.bosta.BostaDelivery;
 import com.traceability.integrations.bosta.BostaGateway;
 import com.traceability.integrations.bosta.BostaIngestionHelper;
+import com.traceability.integrations.bosta.BostaLimiterWaitException;
+import com.traceability.integrations.bosta.BostaRateLimitException;
+import com.traceability.integrations.bosta.BostaRateLimiter;
 import com.traceability.integrations.bosta.ShipmentSettlement;
 import com.traceability.security.EncryptionService;
 import com.traceability.tenancy.TenantContext;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -27,6 +34,7 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
@@ -34,7 +42,9 @@ import static org.mockito.Mockito.*;
  * Settlement refresh order (2026-11-28, prod BROEK / Femine): deposits past their next_cashout_date were
  * read last — behind every never-read leg — and a run reads only a few legs per tenant before the shared
  * limiter runs dry, so 379 / 312 of them sat unread for a day. Fix 1: past-due deposits go before
- * never-read legs, oldest next_cashout_date first. Realistic fixtures: bare 10-digit tracking numbers,
+ * never-read legs, oldest next_cashout_date first. Fix 2: a 'none' leg is read only 24 h after it finished.
+ * Fix 3: a local limiter miss is not Bosta's 429 — retried twice, then the tenant's run ends with no
+ * backoff ("limiter wait"); a real 429 still backs the tenant off. Realistic fixtures: bare 10-digit tracking numbers,
  * settlement columns written by the real writer from a Bosta-shaped wallet.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
@@ -156,9 +166,15 @@ class SettlementRefreshOrderTest {
     }
 
     SettlementRefreshJob job(int perTenant, int perRun) {
-        return new SettlementRefreshJob(
+        SettlementRefreshJob job = new SettlementRefreshJob(
             new DriverManagerDataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword()),
             jdbc, txm, encryption, bosta, ingestion, floorOverrides, Clock.system(CAIRO), perTenant, perRun, true);
+        job.setLimiterRetryWaitMs(1);           // no real-clock wait in tests
+        return job;
+    }
+
+    String echo(String tn) {
+        return jdbc.queryForObject("SELECT raw::text FROM shipments WHERE tracking_number = ?", String.class, tn);
     }
 
     /** Bosta answers with exactly what we hold (same state, type, wallet). */
@@ -232,6 +248,95 @@ class SettlementRefreshOrderTest {
         assertThat(r.stillDue()).as("the fresh leg isn't due yet either").isZero();
         assertThat(jdbc.queryForObject("SELECT settlement_refreshed_at FROM shipments WHERE id = ?",
             Timestamp.class, fresh.id())).isNull();
+    }
+
+    // ── fix 3: limiter wait ≠ Bosta 429 ──────────────────────────────────────
+
+    @Test
+    void o4_limiterMiss_retried_thenRead_runGoesOn() {
+        T t = new T("Order-LimiterRetry");
+        Leg first = t.pastDue(today().minusDays(3), Duration.ofDays(2));
+        Leg second = t.pastDue(today().minusDays(2), Duration.ofDays(2));
+        int[] misses = {0};
+        when(bosta.fetchDelivery(anyString(), anyString())).thenAnswer(inv -> {
+            String tn = inv.getArgument(1);
+            if (tn.equals(first.tn()) && misses[0]++ < 2) throw new BostaLimiterWaitException(1);
+            return BostaDelivery.fromRaw(tn, ShipmentSettlementTest.json(echo(tn)));
+        });
+
+        SettlementRefreshJob.RefreshResult r = job(100, 300).refreshTenant(t.id, "key");
+
+        assertThat(fetched()).containsExactly(first.tn(), first.tn(), first.tn(), second.tn());
+        assertThat(r.refreshed()).isEqualTo(2);
+        assertThat(r.limiterWaits()).isEqualTo(2);
+        assertThat(r.rateLimited()).isFalse();
+    }
+
+    @Test
+    void o5_limiterMissThreeTimes_endsTheRun_noBackoff_loggedAsLimiterWait() {
+        T t = new T("Order-LimiterStop");
+        t.bostaAccount();
+        onlyActive(t);
+        Leg first = t.pastDue(today().minusDays(3), Duration.ofDays(2));
+        Leg second = t.pastDue(today().minusDays(2), Duration.ofDays(2));
+        when(bosta.fetchDelivery(anyString(), anyString())).thenThrow(new BostaLimiterWaitException(1));
+        Logger logger = (Logger) LoggerFactory.getLogger(SettlementRefreshJob.class);
+        ListAppender<ILoggingEvent> logs = new ListAppender<>();
+        logs.start();
+        logger.addAppender(logs);
+        SettlementRefreshJob job = job(100, 300);
+        try {
+            SettlementRefreshJob.RefreshResult r = job.refreshTenant(t.id, "key");
+
+            assertThat(fetched()).as("1 try + 2 retries, then the run ends").containsExactly(first.tn(), first.tn(), first.tn());
+            assertThat(r.limiterWaits()).isEqualTo(3);
+            assertThat(r.rateLimited()).as("not a Bosta 429").isFalse();
+            assertThat(r.refreshed()).isZero();
+            assertThat(logs.list).extracting(ILoggingEvent::getFormattedMessage)
+                .anyMatch(m -> m.contains("3 limiter wait(s) — run ended on limiter wait, no backoff")
+                            && m.contains("0 Bosta rate limit(s) (429)"));
+
+            // No backoff: the next hourly run reads the tenant again at once.
+            reset(bosta);
+            bostaEchoesStored();
+            job.refreshAll();
+            assertThat(fetched()).containsExactly(first.tn(), second.tn());
+        } finally {
+            logger.detachAppender(logs);
+        }
+    }
+
+    @Test
+    void o6_realBosta429_stillBacksTheTenantOff() {
+        T t = new T("Order-Real429");
+        t.bostaAccount();
+        onlyActive(t);
+        Leg first = t.pastDue(today().minusDays(3), Duration.ofDays(2));
+        Leg second = t.pastDue(today().minusDays(2), Duration.ofDays(2));
+        when(bosta.fetchDelivery(anyString(), anyString())).thenThrow(new BostaRateLimitException(60));
+        SettlementRefreshJob job = job(100, 300);
+
+        SettlementRefreshJob.RefreshResult r = job.refreshTenant(t.id, "key");
+
+        assertThat(fetched()).as("no retry on a real 429").containsExactly(first.tn());
+        assertThat(r.rateLimited()).isTrue();
+        assertThat(r.limiterWaits()).isZero();
+        reset(bosta);
+        bostaEchoesStored();
+        job.refreshAll();
+        assertThat(fetched()).as("rescheduled: skipped until retry-after").doesNotContain(first.tn(), second.tn());
+    }
+
+    @Test
+    void o7_limiter_ownBudgetMissIsALimiterWait_keyBlockedByBostaIsARateLimit() {
+        BostaRateLimiter limiter = new BostaRateLimiter(1, 1, 100);
+        limiter.acquire("key-broek", BostaRateLimiter.Priority.BACKGROUND);      // spends the only token
+        assertThatThrownBy(() -> limiter.acquire("key-broek", BostaRateLimiter.Priority.BACKGROUND))
+            .isInstanceOf(BostaLimiterWaitException.class);
+        limiter.onRateLimited("key-femine", 30);                                  // Bosta's own 429
+        assertThatThrownBy(() -> limiter.acquire("key-femine", BostaRateLimiter.Priority.BACKGROUND))
+            .isInstanceOf(BostaRateLimitException.class)
+            .isNotInstanceOf(BostaLimiterWaitException.class);
     }
 
     @Test

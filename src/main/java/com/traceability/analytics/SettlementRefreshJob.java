@@ -3,6 +3,7 @@ package com.traceability.analytics;
 import com.traceability.integrations.bosta.BostaDelivery;
 import com.traceability.integrations.bosta.BostaGateway;
 import com.traceability.integrations.bosta.BostaIngestionHelper;
+import com.traceability.integrations.bosta.BostaLimiterWaitException;
 import com.traceability.integrations.bosta.BostaRateLimitException;
 import com.traceability.integrations.bosta.DeliveryNotFoundException;
 import com.traceability.integrations.bosta.ShipmentSettlement;
@@ -33,9 +34,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * webhook no longer fires by then).
  *
  * Reads only (Mode B): the existing per-shipment v0 GET (BostaGateway.fetchDelivery), which runs
- * at BACKGROUND priority on the shared Bosta limiter; a rate limit stops the tenant's run and backs
+ * at BACKGROUND priority on the shared Bosta limiter; a real Bosta 429 stops the tenant's run and backs
  * the tenant off until the next run after retry-after (rate-limit-as-reschedule, like the status
- * poll). A payload whose state or type differs from the stored one goes through the status poll's
+ * poll); a local limiter miss (no token in our own budget, nothing sent) is retried {@link #LIMITER_RETRIES}
+ * more times, then ends the tenant's run for this hour with no backoff ("limiter wait"). A payload whose state or type differs from the stored one goes through the status poll's
  * pipeline (BostaIngestionHelper.ingestFetched → BostaWebhookJob: history, piece / order effects,
  * monotonic rules); an unchanged one writes only the fresh raw + settlement columns.
  *
@@ -73,7 +75,14 @@ public class SettlementRefreshJob {
     /** payoutWeekday: kept for the log only (the most frequent payout weekday) — the cadence no longer reads it. stillDue: legs due after this run. */
     public record RefreshResult(int markedUnresolved, int selected, int refreshed, int routed, int notFound,
                                 int failed, int newlyDeposited, int newlyPaid, boolean rateLimited,
-                                Integer payoutWeekday, int stillDue) {}
+                                Integer payoutWeekday, int stillDue, int limiterWaits) {}
+
+    /**
+     * A local limiter miss (no token in our own budget — {@link BostaLimiterWaitException}, nothing sent to
+     * Bosta) is retried this many more times, after {@link #limiterRetryWaitMs}; still no token → the tenant's
+     * run ends for this hour with NO backoff (2026-11-28: the miss used to be treated as Bosta's 429).
+     */
+    static final int LIMITER_RETRIES = 2;
 
     /**
      * A 'none' leg is read only once it finished this long ago (2026-11-28): Bosta deposits days after a
@@ -135,6 +144,13 @@ public class SettlementRefreshJob {
     private final boolean enabled;
     private final java.util.concurrent.atomic.AtomicInteger rotation = new java.util.concurrent.atomic.AtomicInteger();
     private final Map<UUID, Long> retryUntilByTenant = new ConcurrentHashMap<>();
+    private volatile long limiterRetryWaitMs = 5000;
+
+    /** The pause before retrying a local limiter miss (default 5 s; tests set it small). */
+    @Value("${analytics.settlement.limiter-retry-wait-ms:5000}")
+    public void setLimiterRetryWaitMs(long ms) {
+        this.limiterRetryWaitMs = Math.max(0, ms);
+    }
 
     public SettlementRefreshJob(DataSource ownerDs, JdbcTemplate jdbc, PlatformTransactionManager txm,
                                 EncryptionService encryption, BostaGateway bosta, BostaIngestionHelper ingestion,
@@ -230,12 +246,27 @@ public class SettlementRefreshJob {
             if (queue == null) queue = List.of();
 
             int refreshed = 0, routed = 0, notFound = 0, failed = 0, newlyDeposited = 0, newlyPaid = 0, limited = 0;
-            boolean rateLimited = false;
+            int limiterWaits = 0;
+            boolean rateLimited = false, limiterStopped = false;
+            legs:
             for (Leg leg : queue) {
-                BostaDelivery d;
+                BostaDelivery d = null;
                 try {
-                    d = bosta.fetchDelivery(apiKey, leg.tn());   // BACKGROUND priority on the shared limiter
+                    for (int attempt = 0; ; attempt++) {
+                        try {
+                            d = bosta.fetchDelivery(apiKey, leg.tn());   // BACKGROUND priority on the shared limiter
+                            break;
+                        } catch (BostaLimiterWaitException e) {
+                            // Our own budget had no token: nothing was sent, Bosta refused nothing.
+                            limiterWaits++;
+                            if (attempt >= LIMITER_RETRIES || !pause(e.getRetryAfterSeconds())) {
+                                limiterStopped = true;   // this hour's run ends here; no backoff
+                                break legs;
+                            }
+                        }
+                    }
                 } catch (BostaRateLimitException e) {
+                    // A real Bosta 429 (or a key Bosta blocked): back the tenant off until retry-after.
                     retryUntilByTenant.put(tenantId,
                         System.currentTimeMillis() + (e.getRetryAfterSeconds() + 10) * 1000L);
                     rateLimited = true;
@@ -302,13 +333,27 @@ public class SettlementRefreshJob {
 
             RefreshResult r = new RefreshResult(unresolved == null ? 0 : unresolved, queue.size(), refreshed,
                 routed, notFound, failed, newlyDeposited, newlyPaid, rateLimited, weekday,
-                stillDue == null ? 0 : stillDue);
+                stillDue == null ? 0 : stillDue, limiterWaits);
             log.info("Settlement refresh tenant {}: {} leg(s) refreshed of {} selected ({} status change(s) " +
                 "sent through the poll pipeline), {} newly deposited, {} newly paid, {} newly unresolved, " +
-                "{} not found, {} failed, {} rate limit(s) (429), {} still due", tenantId, refreshed, queue.size(), routed,
-                newlyDeposited, newlyPaid, r.markedUnresolved(), notFound, failed, limited, r.stillDue());
+                "{} not found, {} failed, {} Bosta rate limit(s) (429), {} limiter wait(s){}, {} still due", tenantId,
+                refreshed, queue.size(), routed, newlyDeposited, newlyPaid, r.markedUnresolved(), notFound, failed,
+                limited, limiterWaits, limiterStopped ? " — run ended on limiter wait, no backoff" : "", r.stillDue());
             return r;
         });
+    }
+
+    /** Sleeps before a limiter-miss retry: retry-after, capped at {@link #limiterRetryWaitMs}. False if interrupted. */
+    private boolean pause(long retryAfterSeconds) {
+        long ms = Math.min(Math.max(retryAfterSeconds, 1) * 1000L, limiterRetryWaitMs);
+        if (ms <= 0) return true;
+        try {
+            Thread.sleep(ms);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     /** Test hook: whether the tenant is backed off right now. */
