@@ -153,6 +153,37 @@ public class UntrackedUnitLinks {
         return out;
     }
 
+    /**
+     * Link from a closed session (2026-11-28): the newest scanned label in a CLOSED session that could be the unit
+     * {@code intakeId} — the session item is 'mismatch' or 'needs_review', its piece passes {@link #refusal}
+     * (available, at the main warehouse, no live allocation), has the unit line's variant (Q1), the unit's parcel AWB was
+     * scanned in that session, and neither the unit nor the piece is linked yet and no Receiving line took the unit.
+     * The SQL side of {@link #candidates} seen from the unit (for the Return To Receive alert's "Already in stock as a
+     * scanned label →"); the link itself is still checked by {@link #candidates} + {@link #refusal}. Empty = none.
+     * Returns session_id, piece_id.
+     */
+    public static final String SCANNED_LABEL_FOR_UNIT_SQL =
+        "SELECT rsi.session_id, rsi.piece_id " +
+        "FROM untracked_unit_intakes u " +
+        "JOIN order_items oi ON oi.id = u.order_item_id AND oi.tenant_id = u.tenant_id " +
+        "JOIN shipments s ON s.id = u.shipment_id AND s.tenant_id = u.tenant_id " +
+        "JOIN return_session_shipments rss ON rss.tenant_id = u.tenant_id AND rss.awb = s.tracking_number " +
+        "                                 AND (s.provider = 'bosta' OR rss.shipment_id = s.id) " +
+        "JOIN return_sessions rs ON rs.id = rss.session_id AND rs.tenant_id = u.tenant_id AND rs.status = 'closed' " +
+        "JOIN return_session_items rsi ON rsi.session_id = rs.id AND rsi.tenant_id = u.tenant_id " +
+        "                             AND rsi.disposition IN ('mismatch', 'needs_review') " +
+        "JOIN pieces p ON p.id = rsi.piece_id AND p.tenant_id = u.tenant_id " +
+        "WHERE u.id = ? AND u.undone_at IS NULL " +
+        "  AND p.status = 'available'::piece_status AND p.variant_id = oi.variant_id " +
+        "  AND p.current_location_id = (SELECT l.id FROM locations l WHERE l.tenant_id = u.tenant_id AND l.is_fulfillment = true) " +
+        "  AND NOT EXISTS (SELECT 1 FROM allocations a WHERE a.piece_id = p.id AND a.tenant_id = p.tenant_id " +
+        "                  AND a.status IN ('active','packed')) " +
+        "  AND NOT EXISTS (SELECT 1 FROM untracked_unit_piece_links lk WHERE lk.tenant_id = u.tenant_id AND lk.undone_at IS NULL " +
+        "                  AND (lk.intake_id = u.id OR lk.piece_id = p.id)) " +
+        "  AND NOT EXISTS (SELECT 1 FROM receipt_lines rl WHERE rl.tenant_id = u.tenant_id " +
+        "                  AND rl.return_source = 'untracked_unit:' || u.id::text) " +
+        "ORDER BY rsi.scanned_at DESC, rsi.id DESC LIMIT 1";
+
     /** The intake already has a live link, or a Receiving line took it (its stock entered another way). */
     public boolean intakeTaken(UUID tenantId, UUID intakeId) {
         return Boolean.TRUE.equals(jdbc.queryForObject(

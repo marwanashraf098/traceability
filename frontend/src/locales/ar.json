@@ -1826,6 +1826,7 @@
       "nothingToDoNote": "لا يوجد ما يُفعل — عولج من ملخص جلسة المرتجعات",
       "dispositionLinked": "{{count}} مربوطة",
       "dispositionNeedsReview": "{{count}} بحاجة إلى مراجعة",
+      "mismatchRelinkHint": "سُجّل «ليست القطعة الصحيحة» — لكن قد يكون هذا الملصق عنصرًا غير متتبَّع عاد في طرد من هذه الجلسة.",
       "needsDecisionCount": "عنصر واحد يحتاج قرارًا",
       "needsDecisionCount_one": "عنصر واحد يحتاج قرارًا",
       "needsDecisionCount_two": "عنصران يحتاجان قرارًا",

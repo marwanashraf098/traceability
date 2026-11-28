@@ -1030,8 +1030,9 @@ public class ReturnSessionService {
     /**
      * POST /returns/sessions/{sessionId}/items/{pieceId}/link-unit {shipmentId, orderItemId, unitNo, condition}: the
      * scanned piece IS this unit of an untracked line on a parcel scanned in this session (same variant — Q1). Allowed
-     * on a 'pending' item while the session is open (any session user), or on a 'needs_review' item (owner / manager,
-     * the session may be closed). Guards: {@link UntrackedUnitLinks#refusal} (available, at the main warehouse, no live
+     * on a 'pending' item while the session is open (any session user), on a 'needs_review' item (owner / manager,
+     * the session may be closed), or on a 'mismatch' item of a CLOSED session (owner / manager — link from a closed
+     * session, 2026-11-28; no undo there). Guards: {@link UntrackedUnitLinks#refusal} (available, at the main warehouse, no live
      * allocation; lost refused — Q4), the unit is a candidate ({@link UntrackedUnitLinks#candidates}), not linked yet,
      * not received. A double tap on the same unit returns the same link.
      *
@@ -1072,6 +1073,20 @@ public class ReturnSessionService {
                 throw new ReturnSessionException(ReturnSessionException.Code.NEEDS_MANAGER,
                     "This needs a manager or owner", "هذا الإجراء يحتاج إلى مدير أو مالك",
                     HttpStatus.FORBIDDEN, Map.of());
+            }
+        } else if ("mismatch".equals(disposition)) {
+            // Link from a closed session (2026-11-28): a manager says a label marked "Not the real piece" IS the
+            // untracked unit after all — owner / manager, a CLOSED session only (no undo there in v1). The row
+            // becomes 'linked', so its return_mismatch alert clears; the unit's Return To Receive closes by its rule.
+            if (!manager) {
+                throw new ReturnSessionException(ReturnSessionException.Code.NEEDS_MANAGER,
+                    "This needs a manager or owner", "هذا الإجراء يحتاج إلى مدير أو مالك",
+                    HttpStatus.FORBIDDEN, Map.of());
+            }
+            if (!"closed".equals(st.get(0))) {
+                throw UntrackedUnitLinks.refused(new UntrackedUnitLinks.Refusal("mismatch_session_not_closed",
+                    "A label marked not the real piece can be linked only once its session is closed.",
+                    "يمكن ربط ملصق مسجّل «ليست القطعة الصحيحة» فقط بعد إغلاق جلسته."));
             }
         } else if ("pending".equals(disposition)) {
             if (!"open".equals(st.get(0))) {
@@ -1355,7 +1370,7 @@ public class ReturnSessionService {
             "ORDER BY i.scanned_at ASC",
             sessionId, tenantId);
         List<Map<String, Object>> expected = fetchExpectedPieces(sessionId, tenantId);
-        addLinkInfo(items, sessionId, tenantId);
+        addLinkInfo(items, sessionId, tenantId, "closed".equals(rows.get(0).get("status")));
 
         Map<String, Object> result = new LinkedHashMap<>(rows.get(0));
         result.put("items", items);
@@ -1376,13 +1391,16 @@ public class ReturnSessionService {
     /**
      * V247 — on the item rows, only where it applies (every other row's keys are unchanged):
      * {@code linkCandidates} — the units this label could be ({@link UntrackedUnitLinks#candidates}), on a 'pending' or
-     * 'needs_review' item when there is at least one; {@code reviewResolved} — on a 'needs_review' item, whether a
+     * 'needs_review' item, or a 'mismatch' item of a CLOSED session (link from a closed session, 2026-11-28), when there
+     * is at least one; {@code reviewResolved} — on a 'needs_review' item, whether a
      * manager already marked its alert "nothing to do".
      */
-    private void addLinkInfo(List<Map<String, Object>> items, UUID sessionId, UUID tenantId) {
+    private void addLinkInfo(List<Map<String, Object>> items, UUID sessionId, UUID tenantId, boolean closed) {
         for (Map<String, Object> it : items) {
             Object d = it.get("disposition");
-            if (!"pending".equals(d) && !"needs_review".equals(d)) continue;
+            // Link from a closed session (2026-11-28): a 'mismatch' row of a CLOSED session can be linked too.
+            boolean closedMismatch = closed && "mismatch".equals(d);
+            if (!"pending".equals(d) && !"needs_review".equals(d) && !closedMismatch) continue;
             if (!"available".equals(it.get("status"))) {
                 if ("needs_review".equals(d)) it.put("reviewResolved", reviewResolved(tenantId, it.get("id")));
                 continue;

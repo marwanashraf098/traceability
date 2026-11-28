@@ -38,6 +38,8 @@ interface ExceptionItem {
   actionUrl: string
   /** S1b: a Return To Receive alert — Receiving links its line to this return. */
   returnSource?: string
+  /** A unit's Return To Receive: a label scanned in a closed session may be this unit — opens that session's row. */
+  labelUrl?: string
   releaseUrl?: string
   cancelUrl?: string
   /** shopify_edit_conflict on an order packed and still in the warehouse: Pick & Pack's unpack (unpack-order S4). */
@@ -325,6 +327,13 @@ function ExceptionRow({ item, onAck, onAction, highlighted = false }: {
           <Button size="sm" onClick={() => navigate(withReturnSource(goTarget, item.returnSource))}>
             {isAr ? 'الإجراء' : 'Go →'}
           </Button>
+        )}
+        {item.labelUrl && (
+          // raw <button> — Button doesn't spread data-testid
+          <button className="btn-outline btn text-small px-3 py-1.5" data-testid={`exc-label-${item.subject_key}`}
+            onClick={() => navigate(item.labelUrl!)}>
+            {isAr ? 'موجود بالفعل في المخزون كملصق ممسوح ←' : 'Already in stock as a scanned label →'}
+          </button>
         )}
         {item.unpackUrl && (
           <Button size="sm" variant="secondary" onClick={() => navigate(item.unpackUrl!)}>

@@ -1727,6 +1727,7 @@
       "nothingToDoNote": "Nothing to do — resolved from the return session summary",
       "dispositionLinked": "{{count}} linked",
       "dispositionNeedsReview": "{{count}} need review",
+      "mismatchRelinkHint": "Marked not the real piece — but this label may be an untracked item that came back on a parcel of this session.",
       "needsDecisionCount": "{{count}} item needs a decision",
       "needsDecisionCount_other": "{{count}} items need a decision"
     },
