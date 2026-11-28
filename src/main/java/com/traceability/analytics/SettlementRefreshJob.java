@@ -51,7 +51,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *               finished still shows no payout; such old legs are read first, oldest first.
  * At most {@code analytics.settlement.refresh-max-per-tenant} legs per tenant per run and
  * {@code analytics.settlement.refresh-max-per-run} over all tenants (the tenant order rotates each
- * run), the least recently refreshed first — a big backlog drains over several hourly runs at the
+ * run), in {@link #ORDER} (past-due deposits before never-read legs) — a big backlog drains over several hourly runs at the
  * limiter's BACKGROUND (lowest) priority instead of crowding out the status polls; each tenant's
  * INFO line says how many legs are still due.
  *
@@ -85,6 +85,22 @@ public class SettlementRefreshJob {
         "     AND (s.settlement_refreshed_at IS NULL " +
         "          OR (s.next_cashout_date < ?::date AND s.settlement_refreshed_at < now() - interval '20 hours') " +
         "          OR s.settlement_refreshed_at < now() - interval '8 days')) ) ";
+
+    /*
+     * THE queue order (2026-11-28 — prod: BROEK's 379 / Femine's 312 deposits past their payout date sat behind
+     * never-read legs delivered that day, and a run reads only a few legs per tenant before the shared limiter
+     * runs dry): (1) legs finished 45+ days ago, oldest first — they need one successful read before they may
+     * become 'unresolved'; (2) deposited legs whose next_cashout_date is before today (Cairo), oldest
+     * next_cashout_date first — the ones Bosta has most likely just paid; (3) everything else, the least recently
+     * refreshed first (never read first), then the oldest. Parameters: today (Cairo date), twice.
+     */
+    static final String ORDER =
+        "ORDER BY (t.terminal_at < now() - interval '" + UNRESOLVED_AFTER + "') DESC, " +
+        "         CASE WHEN t.terminal_at < now() - interval '" + UNRESOLVED_AFTER + "' THEN t.terminal_at END ASC, " +
+        "         (s.settlement_status = 'deposited' AND s.next_cashout_date < ?::date) DESC, " +
+        "         CASE WHEN s.settlement_status = 'deposited' AND s.next_cashout_date < ?::date " +
+        "              THEN s.next_cashout_date END ASC, " +
+        "         s.settlement_refreshed_at ASC NULLS FIRST, s.created_at ASC ";
 
     /* The eligible legs (FROM … WHERE, without the cadence). Parameters: override domains, override days, tenant id. */
     private static final String ELIGIBLE =
@@ -186,22 +202,20 @@ public class SettlementRefreshJob {
             Integer weekday = weekdays == null || weekdays.isEmpty() ? null : weekdays.get(0);
             java.sql.Date today = java.sql.Date.valueOf(LocalDate.now(clock.withZone(AnalyticsPeriod.CAIRO)));
 
-            // Legs finished 45+ days ago go first (oldest first): they need one successful read
-            // before they may become 'unresolved'. Then the least recently refreshed.
+            // THE queue order ({@link #ORDER}): 45+ day legs, then past-due deposits, then the rest.
             List<Leg> queue = tx.execute(s -> jdbc.query(
                 "SELECT s.id, s.tracking_number, s.provider_state, s.raw->'type'->>'value' AS type_value, " +
                 "       s.settlement_status, t.terminal_at " +
-                ELIGIBLE + DUE +
-                "ORDER BY (t.terminal_at < now() - interval '" + UNRESOLVED_AFTER + "') DESC, " +
-                "         CASE WHEN t.terminal_at < now() - interval '" + UNRESOLVED_AFTER + "' THEN t.terminal_at END ASC, " +
-                "         s.settlement_refreshed_at ASC NULLS FIRST, s.created_at ASC " +
+                ELIGIBLE + DUE + ORDER +
                 "LIMIT ?",
                 ps -> {
                     ps.setArray(1, ps.getConnection().createArrayOf("text", overrides.shopDomains()));
                     ps.setArray(2, ps.getConnection().createArrayOf("text", overrides.days()));
                     ps.setObject(3, tenantId);
                     ps.setDate(4, today);
-                    ps.setInt(5, Math.max(limit, 0));
+                    ps.setDate(5, today);
+                    ps.setDate(6, today);
+                    ps.setInt(7, Math.max(limit, 0));
                 },
                 (rs, i) -> new Leg(rs.getObject("id", UUID.class), rs.getString("tracking_number"),
                     (Integer) rs.getObject("provider_state"), rs.getString("type_value"),
