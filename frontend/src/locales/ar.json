@@ -461,7 +461,9 @@
       "cancelled": "ملغي"
     },
     "badge": {
-      "notTraced": "غير متتبَّع"
+      "notTraced": "غير متتبَّع",
+      "cancelledInShopify": "أُلغي في Shopify",
+      "cancelledInShopifyTip": "ألغى Shopify هذا الطلب في {{date}}"
     },
     "empty": "لا توجد طلبات",
     "prev": "السابق",

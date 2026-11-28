@@ -201,6 +201,8 @@ export interface OrderSummary {
   isExchange: boolean
   /** V248 — true only on a defect replacement's replacement order. */
   isReplacement?: boolean
+  /** 2026-11-28 — Shopify's cancel time, only on a row in Cancelled because Shopify cancelled it after the parcel came back. */
+  shopifyCancelledAt?: string
   derivedStatus: DerivedOrderStatus
   shippingBadge: OrderShippingBadge | null
   /** The order's open alert types (distinct, sorted) — ExceptionService.openAttentionOrderIds. Empty = none. */

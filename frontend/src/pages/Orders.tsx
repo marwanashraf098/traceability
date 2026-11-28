@@ -318,11 +318,20 @@ export default function Orders() {
         carrier={generic?.carrier}
       />
     )
-    if (!generic) return status
+    // 2026-11-28: refused → returned → cancelled in Shopify — in the Cancelled tab while the badge still reads the
+    // leg (the deriver is unchanged), so say why it is there.
+    const cancelledInShopify = order.shopifyCancelledAt ? (
+      <span data-testid={`orders-cancelled-in-shopify-${order.number}`}
+            title={t('orders.badge.cancelledInShopifyTip', { date: new Date(order.shopifyCancelledAt).toLocaleDateString() })}>
+        <Badge tone="neutral" className="whitespace-nowrap" label={t('orders.badge.cancelledInShopify')} />
+      </span>
+    ) : null
+    if (!generic && !cancelledInShopify) return status
     return (
       <div className="flex flex-wrap items-start gap-1.5">
         {status}
-        <ShippingBadge badge={generic} />
+        {generic && <ShippingBadge badge={generic} />}
+        {cancelledInShopify}
       </div>
     )
   }

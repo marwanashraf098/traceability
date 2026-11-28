@@ -465,7 +465,9 @@
       "cancelled": "Cancelled"
     },
     "badge": {
-      "notTraced": "Not traced"
+      "notTraced": "Not traced",
+      "cancelledInShopify": "Cancelled in Shopify",
+      "cancelledInShopifyTip": "Shopify cancelled this order on {{date}}"
     },
     "empty": "No orders found",
     "prev": "Previous",
