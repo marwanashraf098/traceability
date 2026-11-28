@@ -3,6 +3,7 @@ package com.traceability.analytics;
 import com.traceability.integrations.bosta.BostaDelivery;
 import com.traceability.integrations.bosta.BostaGateway;
 import com.traceability.integrations.bosta.BostaIngestionHelper;
+import com.traceability.integrations.bosta.BostaLimiterWaitException;
 import com.traceability.integrations.bosta.BostaRateLimitException;
 import com.traceability.integrations.bosta.DeliveryNotFoundException;
 import com.traceability.integrations.bosta.ShipmentSettlement;
@@ -33,15 +34,16 @@ import java.util.concurrent.ConcurrentHashMap;
  * webhook no longer fires by then).
  *
  * Reads only (Mode B): the existing per-shipment v0 GET (BostaGateway.fetchDelivery), which runs
- * at BACKGROUND priority on the shared Bosta limiter; a rate limit stops the tenant's run and backs
+ * at BACKGROUND priority on the shared Bosta limiter; a real Bosta 429 stops the tenant's run and backs
  * the tenant off until the next run after retry-after (rate-limit-as-reschedule, like the status
- * poll). A payload whose state or type differs from the stored one goes through the status poll's
+ * poll); a local limiter miss (no token in our own budget, nothing sent) is retried {@link #LIMITER_RETRIES}
+ * more times, then ends the tenant's run for this hour with no backoff ("limiter wait"). A payload whose state or type differs from the stored one goes through the status poll's
  * pipeline (BostaIngestionHelper.ingestFetched → BostaWebhookJob: history, piece / order effects,
  * monotonic rules); an unchanged one writes only the fresh raw + settlement columns.
  *
  * Eligible: the tenant's Bosta legs (any type) in a terminal state, on a post-floor order, not paid,
  * not 'unresolved', Bosta still knows the tracking number. Cadence ({@link #DUE}):
- *   none      — every 12 h;
+ *   none      — every 12 h, from 24 h after the leg finished ({@link #NONE_SETTLE_AFTER});
  *   deposited — (never a zero cash cycle — SettlementSql.zeroCycle: nothing is owed) once a day
  *               while the leg's own next_cashout_date has passed (before today, Cairo) — Bosta's own
  *               date, so a tenant paid on several weekdays is read after each of them (2026-11-27:
@@ -51,7 +53,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *               finished still shows no payout; such old legs are read first, oldest first.
  * At most {@code analytics.settlement.refresh-max-per-tenant} legs per tenant per run and
  * {@code analytics.settlement.refresh-max-per-run} over all tenants (the tenant order rotates each
- * run), the least recently refreshed first — a big backlog drains over several hourly runs at the
+ * run), in {@link #ORDER} (past-due deposits before never-read legs) — a big backlog drains over several hourly runs at the
  * limiter's BACKGROUND (lowest) priority instead of crowding out the status polls; each tenant's
  * INFO line says how many legs are still due.
  *
@@ -73,18 +75,48 @@ public class SettlementRefreshJob {
     /** payoutWeekday: kept for the log only (the most frequent payout weekday) — the cadence no longer reads it. stillDue: legs due after this run. */
     public record RefreshResult(int markedUnresolved, int selected, int refreshed, int routed, int notFound,
                                 int failed, int newlyDeposited, int newlyPaid, boolean rateLimited,
-                                Integer payoutWeekday, int stillDue) {}
+                                Integer payoutWeekday, int stillDue, int limiterWaits) {}
+
+    /**
+     * A local limiter miss (no token in our own budget — {@link BostaLimiterWaitException}, nothing sent to
+     * Bosta) is retried this many more times, after {@link #limiterRetryWaitMs}; still no token → the tenant's
+     * run ends for this hour with NO backoff (2026-11-28: the miss used to be treated as Bosta's 429).
+     */
+    static final int LIMITER_RETRIES = 2;
+
+    /**
+     * A 'none' leg is read only once it finished this long ago (2026-11-28): Bosta deposits days after a
+     * delivery, so a leg read the day it finished only spends a limiter token the past-due deposits need.
+     */
+    static final String NONE_SETTLE_AFTER = "24 hours";
 
     /*
-     * THE refresh cadence (see the class comment). Parameters: today (Cairo date).
+     * THE refresh cadence (see the class comment). Parameters: today (Cairo date). Needs the {@code t}
+     * (terminal_at) lateral of {@link #ELIGIBLE}.
      */
     static final String DUE =
-        "  ( (s.settlement_status = 'none' " +
+        "  ( (s.settlement_status = 'none' AND t.terminal_at < now() - interval '" + NONE_SETTLE_AFTER + "' " +
         "     AND (s.settlement_refreshed_at IS NULL OR s.settlement_refreshed_at < now() - interval '12 hours')) " +
         " OR (s.settlement_status = 'deposited' AND NOT " + SettlementSql.zeroCycle("s") +
         "     AND (s.settlement_refreshed_at IS NULL " +
         "          OR (s.next_cashout_date < ?::date AND s.settlement_refreshed_at < now() - interval '20 hours') " +
         "          OR s.settlement_refreshed_at < now() - interval '8 days')) ) ";
+
+    /*
+     * THE queue order (2026-11-28 — prod: BROEK's 379 / Femine's 312 deposits past their payout date sat behind
+     * never-read legs delivered that day, and a run reads only a few legs per tenant before the shared limiter
+     * runs dry): (1) legs finished 45+ days ago, oldest first — they need one successful read before they may
+     * become 'unresolved'; (2) deposited legs whose next_cashout_date is before today (Cairo), oldest
+     * next_cashout_date first — the ones Bosta has most likely just paid; (3) everything else, the least recently
+     * refreshed first (never read first), then the oldest. Parameters: today (Cairo date), twice.
+     */
+    static final String ORDER =
+        "ORDER BY (t.terminal_at < now() - interval '" + UNRESOLVED_AFTER + "') DESC, " +
+        "         CASE WHEN t.terminal_at < now() - interval '" + UNRESOLVED_AFTER + "' THEN t.terminal_at END ASC, " +
+        "         (s.settlement_status = 'deposited' AND s.next_cashout_date < ?::date) DESC, " +
+        "         CASE WHEN s.settlement_status = 'deposited' AND s.next_cashout_date < ?::date " +
+        "              THEN s.next_cashout_date END ASC, " +
+        "         s.settlement_refreshed_at ASC NULLS FIRST, s.created_at ASC ";
 
     /* The eligible legs (FROM … WHERE, without the cadence). Parameters: override domains, override days, tenant id. */
     private static final String ELIGIBLE =
@@ -112,6 +144,13 @@ public class SettlementRefreshJob {
     private final boolean enabled;
     private final java.util.concurrent.atomic.AtomicInteger rotation = new java.util.concurrent.atomic.AtomicInteger();
     private final Map<UUID, Long> retryUntilByTenant = new ConcurrentHashMap<>();
+    private volatile long limiterRetryWaitMs = 5000;
+
+    /** The pause before retrying a local limiter miss (default 5 s; tests set it small). */
+    @Value("${analytics.settlement.limiter-retry-wait-ms:5000}")
+    public void setLimiterRetryWaitMs(long ms) {
+        this.limiterRetryWaitMs = Math.max(0, ms);
+    }
 
     public SettlementRefreshJob(DataSource ownerDs, JdbcTemplate jdbc, PlatformTransactionManager txm,
                                 EncryptionService encryption, BostaGateway bosta, BostaIngestionHelper ingestion,
@@ -186,22 +225,20 @@ public class SettlementRefreshJob {
             Integer weekday = weekdays == null || weekdays.isEmpty() ? null : weekdays.get(0);
             java.sql.Date today = java.sql.Date.valueOf(LocalDate.now(clock.withZone(AnalyticsPeriod.CAIRO)));
 
-            // Legs finished 45+ days ago go first (oldest first): they need one successful read
-            // before they may become 'unresolved'. Then the least recently refreshed.
+            // THE queue order ({@link #ORDER}): 45+ day legs, then past-due deposits, then the rest.
             List<Leg> queue = tx.execute(s -> jdbc.query(
                 "SELECT s.id, s.tracking_number, s.provider_state, s.raw->'type'->>'value' AS type_value, " +
                 "       s.settlement_status, t.terminal_at " +
-                ELIGIBLE + DUE +
-                "ORDER BY (t.terminal_at < now() - interval '" + UNRESOLVED_AFTER + "') DESC, " +
-                "         CASE WHEN t.terminal_at < now() - interval '" + UNRESOLVED_AFTER + "' THEN t.terminal_at END ASC, " +
-                "         s.settlement_refreshed_at ASC NULLS FIRST, s.created_at ASC " +
+                ELIGIBLE + DUE + ORDER +
                 "LIMIT ?",
                 ps -> {
                     ps.setArray(1, ps.getConnection().createArrayOf("text", overrides.shopDomains()));
                     ps.setArray(2, ps.getConnection().createArrayOf("text", overrides.days()));
                     ps.setObject(3, tenantId);
                     ps.setDate(4, today);
-                    ps.setInt(5, Math.max(limit, 0));
+                    ps.setDate(5, today);
+                    ps.setDate(6, today);
+                    ps.setInt(7, Math.max(limit, 0));
                 },
                 (rs, i) -> new Leg(rs.getObject("id", UUID.class), rs.getString("tracking_number"),
                     (Integer) rs.getObject("provider_state"), rs.getString("type_value"),
@@ -209,12 +246,27 @@ public class SettlementRefreshJob {
             if (queue == null) queue = List.of();
 
             int refreshed = 0, routed = 0, notFound = 0, failed = 0, newlyDeposited = 0, newlyPaid = 0, limited = 0;
-            boolean rateLimited = false;
+            int limiterWaits = 0;
+            boolean rateLimited = false, limiterStopped = false;
+            legs:
             for (Leg leg : queue) {
-                BostaDelivery d;
+                BostaDelivery d = null;
                 try {
-                    d = bosta.fetchDelivery(apiKey, leg.tn());   // BACKGROUND priority on the shared limiter
+                    for (int attempt = 0; ; attempt++) {
+                        try {
+                            d = bosta.fetchDelivery(apiKey, leg.tn());   // BACKGROUND priority on the shared limiter
+                            break;
+                        } catch (BostaLimiterWaitException e) {
+                            // Our own budget had no token: nothing was sent, Bosta refused nothing.
+                            limiterWaits++;
+                            if (attempt >= LIMITER_RETRIES || !pause(e.getRetryAfterSeconds())) {
+                                limiterStopped = true;   // this hour's run ends here; no backoff
+                                break legs;
+                            }
+                        }
+                    }
                 } catch (BostaRateLimitException e) {
+                    // A real Bosta 429 (or a key Bosta blocked): back the tenant off until retry-after.
                     retryUntilByTenant.put(tenantId,
                         System.currentTimeMillis() + (e.getRetryAfterSeconds() + 10) * 1000L);
                     rateLimited = true;
@@ -281,13 +333,27 @@ public class SettlementRefreshJob {
 
             RefreshResult r = new RefreshResult(unresolved == null ? 0 : unresolved, queue.size(), refreshed,
                 routed, notFound, failed, newlyDeposited, newlyPaid, rateLimited, weekday,
-                stillDue == null ? 0 : stillDue);
+                stillDue == null ? 0 : stillDue, limiterWaits);
             log.info("Settlement refresh tenant {}: {} leg(s) refreshed of {} selected ({} status change(s) " +
                 "sent through the poll pipeline), {} newly deposited, {} newly paid, {} newly unresolved, " +
-                "{} not found, {} failed, {} rate limit(s) (429), {} still due", tenantId, refreshed, queue.size(), routed,
-                newlyDeposited, newlyPaid, r.markedUnresolved(), notFound, failed, limited, r.stillDue());
+                "{} not found, {} failed, {} Bosta rate limit(s) (429), {} limiter wait(s){}, {} still due", tenantId,
+                refreshed, queue.size(), routed, newlyDeposited, newlyPaid, r.markedUnresolved(), notFound, failed,
+                limited, limiterWaits, limiterStopped ? " — run ended on limiter wait, no backoff" : "", r.stillDue());
             return r;
         });
+    }
+
+    /** Sleeps before a limiter-miss retry: retry-after, capped at {@link #limiterRetryWaitMs}. False if interrupted. */
+    private boolean pause(long retryAfterSeconds) {
+        long ms = Math.min(Math.max(retryAfterSeconds, 1) * 1000L, limiterRetryWaitMs);
+        if (ms <= 0) return true;
+        try {
+            Thread.sleep(ms);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     /** Test hook: whether the tenant is backed off right now. */

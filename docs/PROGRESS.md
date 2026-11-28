@@ -4,6 +4,35 @@
 
 ## Current state
 
+**Settlement refresh order — past-due deposits first, 24 h wait for 'none', limiter wait ≠ 429 (2026-11-28; branch
+`fix/settlement-refresh-order` off origin/main d046f352; no migration; merged to main 2026-11-28, NOT deployed).**
+Prod 2026-11-28 (17 h after fa5fc468): BROEK's 379 / Femine's 312 deposits past their `next_cashout_date` were never
+read. Every hourly run succeeded, but each tenant's run stopped at the first limiter miss (BACKGROUND waits ≤ 5 s on the
+shared 0.75 req/s global bucket), so only a few legs per tenant got read — and the queue put never-read legs first
+(`settlement_refreshed_at NULLS FIRST`): BROEK's front was 125 never-read legs, 103 of them delivered that day. Bosta
+had already paid them (Femine's 42 past-due reads at 18:xx all came back paid, cashout 2026-11-24). 36 % of reads since
+deploy (435 / 1,207) were 'none' legs finished < 24 h earlier.
+- **Fix 1 — queue order** (`SettlementRefreshJob.ORDER`): 45+ day legs (as before) → deposited legs with
+  `next_cashout_date` < Cairo today, oldest next_cashout_date first → the rest by `settlement_refreshed_at NULLS FIRST`,
+  `created_at`.
+- **Fix 2 — a 'none' leg waits 24 h after it finished** (`NONE_SETTLE_AFTER`, in DUE; finish time =
+  `SettlementSql.terminalAt`): Bosta deposits days after delivery, so a same-day read only spent a token.
+- **Fix 3 — limiter wait ≠ Bosta 429:** `BostaRateLimiter` throws `BostaLimiterWaitException` (subclass of
+  `BostaRateLimitException` — every other caller unchanged) when our own budget has no token in time; a key blocked by
+  Bosta's own 429 still throws the plain exception. The refresh retries a limiter wait up to 2 more times (pause =
+  retry-after capped at `analytics.settlement.limiter-retry-wait-ms`, 5 s), then ends the tenant's run for the hour with
+  NO backoff; a real 429 keeps the reschedule. INFO line: "… N Bosta rate limit(s) (429), N limiter wait(s)[ — run
+  ended on limiter wait, no backoff] …"; `RefreshResult.limiterWaits`. BACKGROUND priority and the 300 / 100 caps
+  unchanged.
+- Tests: `SettlementRefreshOrderTest` o1 past-due before 120 never-read, o2 oldest next_cashout_date first, o3 none
+  2 h skipped / 25 h read, o4 limiter miss retried then read, o5 three misses end the run, no backoff, "limiter wait"
+  logged, o7 limiter own-budget miss vs Bosta-blocked key (each revert-checked), o6 real 429 still reschedules and o9
+  two-tenant rotation (controls). `AnalyticsMoneyTest.T.leg()` fixture now inserts `last_synced_at = now() − 2 days`
+  (approved, no assertion change): its legs had no delivered_at / history, so their finish time was created_at = now.
+- Expected after deploy: the 711 past-due deposits (BROEK 379, Femine 303, Floe Wear 27, Little Toes 2) drain in
+  ~5–7 hourly runs (≥ 4 by the 100-per-tenant cap; up to ~14 if they get only half of ~100–150 reads/h). Check:
+  `logs app | grep "Settlement refresh tenant"` — "limiter wait(s)" vs "Bosta rate limit(s) (429)".
+
 **Defect replacement — "Replace with the same item" in the returns portal (S0–S4 + S6, 2026-11-27; branch
 `feat/defect-replacement` rebased on origin/main 1ddae462 (returns-link-unit's V247 + K2b merged), worktree ../trace-replacement;
 V248 — renumbered V246 → V247 → V248 (main took V246 shipping-cost, V247 returns-link-unit; prod top 246 on 2026-11-28 15:35, V248 free; deploy AFTER returns-link-unit); PR open, NOT merged, NOT deployed).**

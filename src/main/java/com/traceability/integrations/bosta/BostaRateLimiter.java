@@ -238,7 +238,10 @@ public class BostaRateLimiter {
                     }
                     if (now + waitNanos > deadline) {
                         long retryAfterSec = Math.max(1, (waitNanos + 999_999_999L) / 1_000_000_000L);
-                        throw new BostaRateLimitException(retryAfterSec);
+                        // A key / the server blocked by Bosta's own 429 is a Bosta rate limit; running out of
+                        // tokens in our own budget (or yielding to user-facing callers) is only a limiter wait.
+                        if (now < blockedUntilNanos) throw new BostaRateLimitException(retryAfterSec);
+                        throw new BostaLimiterWaitException(retryAfterSec);
                     }
                     try {
                         long ms = Math.max(1, waitNanos / 1_000_000L);
