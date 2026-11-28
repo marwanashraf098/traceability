@@ -312,6 +312,13 @@ public class OverviewService {
             "  AND rsi.disposition_at >= ?",
             TS_MAPPER, tid, lower));
 
+        // exchange_replacement_returned (S5): a delivered replacement's piece scanned back
+        all.addAll(jdbc.query(
+            "SELECT pe.occurred_at FROM piece_events pe " +
+            "WHERE pe.tenant_id = ? AND pe.event_type = 'return_received' " +
+            "  AND (pe.metadata->'outgoing_exchange'->>'delivered')::boolean AND pe.occurred_at >= ?",
+            TS_MAPPER, tid, lower));
+
         // exchange_needs_mapping
         all.addAll(jdbc.query(
             "SELECT e.created_at FROM exchanges e " +

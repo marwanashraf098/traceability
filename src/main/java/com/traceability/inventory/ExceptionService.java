@@ -235,6 +235,7 @@ public class ExceptionService {
         all.addAll(detectReturnInTransitStuck(tenantId, returnInTransitStuckDays));
         all.addAll(detectReturnSessionMismatch(tenantId));
         all.addAll(detectReturnNeedsReview(tenantId));
+        all.addAll(detectExchangeReplacementReturned(tenantId));
         all.addAll(detectExchangeNeedsMapping(tenantId));
         all.addAll(detectExchangeUnmappedState(tenantId));
         all.addAll(detectVoidHoldSyncFailed(tenantId));
@@ -377,6 +378,7 @@ public class ExceptionService {
         Map.entry("return_in_transit_stuck/piece",             OrderLink.NONE),
         Map.entry("return_mismatch/piece",                     OrderLink.NONE),
         Map.entry("return_needs_review/piece",                 OrderLink.NONE),           // V247: a piece in a closed session
+        Map.entry("exchange_replacement_returned/piece",       OrderLink.DIRECT),         // S5: the exchange's ORIGINAL order
         Map.entry("exchange_needs_mapping/exchange",           OrderLink.NONE),           // carries no order
         Map.entry("exchange_unmapped_state/exchange",          OrderLink.DIRECT),         // exchanges.outbound_order_id
         Map.entry("void_hold_sync_failed/piece",               OrderLink.NONE),
@@ -464,6 +466,7 @@ public class ExceptionService {
         Map.entry("restocked_twice",                  "return_to_handle"),
         Map.entry("shopify_return_open_after_intake",  "return_to_handle"),
         Map.entry("shopify_return_ended_after_intake", "return_to_handle"),
+        Map.entry("exchange_replacement_returned",    "return_to_handle"),
         Map.entry("blocked_customer",                 "other"),
         Map.entry("shopify_edit_conflict",            "other"),
         Map.entry("generic_delivered_without_pickup", "other"),
@@ -2272,6 +2275,44 @@ public class ExceptionService {
             tid);
     }
 
+    /**
+     * Defect replacement S5 (approved 2026-11-28): the replacement of a live exchange was DELIVERED and its piece came
+     * back in Scan returns — the customer didn't get it (a courier swap). Read from the scan's return_received piece
+     * event ({@code metadata.outgoing_exchange.delivered}, ReturnGradingHints — decided once, at the scan), one alert
+     * per scan, condition-only: it clears when the exchange is no longer live (its request refunded / exchanged /
+     * closed, or a dashboard exchange settled) or a manager resolves it (exception_resolutions). order_id = the
+     * exchange's ORIGINAL order (the request's order, else the exchanges row's matched order).
+     */
+    private List<Map<String, Object>> detectExchangeReplacementReturned(UUID tid) {
+        String ox = "pe.metadata->'" + ReturnGradingHints.META_KEY + "'";
+        return jdbc.queryForList(
+            "SELECT 'exchange_replacement_returned' AS type, 'MEDIUM' AS severity, 'piece' AS subject_type, " +
+            "       p.id AS piece_id, COALESCE(p.short_code, p.barcode) AS piece_code, " +
+            "       pr.title AS product_title, v.title AS variant_title, " +
+            "       rr.id AS request_id, rr.reference, COALESCE(rr.order_id, x.matched_order_id) AS order_id, " +
+            "       (SELECT mo.number FROM merchant_orders mo WHERE mo.tenant_id = pe.tenant_id " +
+            "          AND mo.id = COALESCE(rr.order_id, x.matched_order_id)) AS order_number, " +
+            "       (SELECT mo.number FROM merchant_orders mo WHERE mo.tenant_id = pe.tenant_id " +
+            "          AND mo.id = (" + ox + "->>'order_id')::uuid) AS replacement_number, " +
+            "       pe.occurred_at, 'exchange_replacement_returned:event:' || pe.id AS subject_key " +
+            "FROM piece_events pe " +
+            "JOIN pieces p ON p.id = pe.piece_id AND p.tenant_id = pe.tenant_id " +
+            "JOIN variants v ON v.id = p.variant_id " +
+            "JOIN products pr ON pr.id = v.product_id " +
+            "LEFT JOIN return_requests rr ON rr.id = (" + ox + "->>'request_id')::uuid AND rr.tenant_id = pe.tenant_id " +
+            "LEFT JOIN exchanges x ON x.id = (" + ox + "->>'exchange_id')::uuid AND x.tenant_id = pe.tenant_id " +
+            "WHERE pe.tenant_id = ? AND pe.event_type = 'return_received' " +
+            "  AND (pe.metadata->'" + ReturnGradingHints.META_KEY + "') IS NOT NULL AND (" + ox + "->>'delivered')::boolean " +
+            "  AND ((rr.id IS NOT NULL AND " + ReturnGradingHints.REQUEST_LIVE_SQL + ") " +
+            "    OR (rr.id IS NULL AND x.id IS NOT NULL AND " + ReturnGradingHints.EXCHANGE_LIVE_SQL + ")) " +
+            "  AND NOT EXISTS ( " +
+            "      SELECT 1 FROM exception_resolutions er " +
+            "      WHERE er.tenant_id = pe.tenant_id " +
+            "        AND er.exception_type = 'exchange_replacement_returned' " +
+            "        AND er.subject_key = 'exchange_replacement_returned:event:' || pe.id) ",
+            tid);
+    }
+
     private List<Map<String, Object>> detectReturnSessionMismatch(UUID tid) {
         return jdbc.queryForList(
             "SELECT 'return_mismatch' AS type, 'MEDIUM' AS severity, 'piece' AS subject_type, " +
@@ -2881,6 +2922,23 @@ public class ExceptionService {
                     "أو عالِج هذا التنبيه إذا لم يكن هناك ما يُفعل.");
                 item.put("suggestedAction", "inspect_and_resolve");
                 item.put("actionUrl", "/returns?session=" + session + "&piece=" + str(item, "piece_id"));
+            }
+            case "exchange_replacement_returned" -> {
+                String code = str(item, "piece_code");
+                Object vt = item.get("variant_title");
+                String product = str(item, "product_title") + (vt != null ? " / " + vt : "");
+                String n = str(item, "order_number");
+                Object ref = item.get("reference");
+                item.put("descriptionEn", "Customer didn't get the replacement — rebook or refund. The new piece " + code +
+                    " (" + product + ") sent for order " + n + (ref != null ? " (request " + ref + ")" : "") +
+                    " came back in Scan returns.");
+                item.put("descriptionAr", "لم يستلم العميل البديل — أعِد الحجز أو استرد المبلغ. القطعة الجديدة " + code +
+                    " (" + product + ") المرسلة للطلب " + n + (ref != null ? " (الطلب " + ref + ")" : "") +
+                    " عادت في مسح المرتجعات.");
+                item.put("suggestedAction", "rebook_or_refund");
+                item.put("actionUrl", item.get("request_id") != null
+                    ? "/exchanges?tab=requests&request=" + item.get("request_id")
+                    : ordersUrl(item));
             }
             case "return_leg_unscanned" -> {
                 String t = str(item, "tracking_number");

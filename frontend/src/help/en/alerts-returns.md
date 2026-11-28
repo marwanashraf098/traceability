@@ -4,7 +4,7 @@ topic: alerts
 title: Return alerts
 roles: [owner, manager]
 related: [scan-returns, return-to-receive, untracked-returns, portal-requests]
-alerts: [never_received, return_leg_unscanned, return_in_transit_stuck, return_to_receive, request_item_to_receive, return_link_ambiguous, pickup_booking_problem, refund_pending_overdue, return_items_overdue, return_mismatch, return_needs_review]
+alerts: [never_received, return_leg_unscanned, return_in_transit_stuck, return_to_receive, request_item_to_receive, return_link_ambiguous, pickup_booking_problem, refund_pending_overdue, return_items_overdue, return_mismatch, return_needs_review, exchange_replacement_returned]
 screens: [/exceptions, /returns, /exchanges]
 video:
 ---
@@ -53,3 +53,7 @@ A piece scanned in a return session was marked as not matching what was expected
 ## Return Needs Review
 
 A piece was scanned in a return session but wasn't expected back, and the session closed before anyone decided what it is. Open the session from **Go →**. If the label is the untracked item that came back on that parcel, choose **This is that item**. If it isn't the real piece, choose **Not the real piece**. If there's nothing to do, choose **Nothing to do**.
+
+## Customer Didn't Get The Replacement
+
+The replacement sent for an exchange was delivered, but its new piece came back in **Scan returns** — the courier most likely brought back the new piece instead of the customer's item. Contact the customer, then rebook the exchange or refund. **Go →** opens the request (or the order for an exchange made in the Bosta dashboard). Resolve the alert once it's handled; it also clears by itself when the request is refunded, exchanged or closed.

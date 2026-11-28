@@ -357,6 +357,18 @@ public class ReturnRequestService {
             "JOIN products pr ON pr.id = v.product_id " +
             "WHERE e.request_id = ? AND e.tenant_id = ? AND e.event_type = 'unexpected_item_received' " +
             "ORDER BY p.id, e.occurred_at", id, tenantId));
+        // Defect replacement S5 (D2): the replacement's piece came back after it was delivered — the drawer's note.
+        // Present only when it happened (every other request's keys are unchanged).
+        List<Map<String, Object>> outgoingBack = jdbc.queryForList(
+            "SELECT DISTINCT ON (p.id) p.id AS \"pieceId\", p.short_code AS \"shortCode\", pr.title AS \"productTitle\", " +
+            "       v.title AS \"variantTitle\", e.occurred_at AS \"at\" " +
+            "FROM return_request_events e " +
+            "JOIN pieces p    ON p.id = e.metadata->>'piece_id' AND p.tenant_id = e.tenant_id " +
+            "JOIN variants v  ON v.id = p.variant_id " +
+            "JOIN products pr ON pr.id = v.product_id " +
+            "WHERE e.request_id = ? AND e.tenant_id = ? AND e.event_type = 'outgoing_piece_returned' " +
+            "ORDER BY p.id, e.occurred_at", id, tenantId);
+        if (!outgoingBack.isEmpty()) d.put("replacementCameBack", outgoingBack);
         d.put("linkableParcels", linkableParcels(tenantId, r));
         if ("exchange".equals(r.get("type"))) {
             d.put("exchange", exchangeProgress(tenantId, id));

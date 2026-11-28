@@ -160,7 +160,20 @@ interface SessionItem {
   /** The piece is on an AWB scanned in this session (picks the UNEXPECTED reason text only). */
   on_scanned_awb?: boolean
   damage_reason: string | null
+  /** Defect replacement S5 (D1) — present only on a pending scan of a replacement request whose reason is damaged. */
+  replacementDefect?: { reason: 'damaged'; requestReference: string | null }
+  /** Defect replacement S5 (D2) — present only when this is the NEW piece of a live exchange (it went OUT). */
+  outgoingExchange?: {
+    orderNumber: string | null
+    originalOrderNumber: string | null
+    requestReference: string | null
+    /** The replacement was delivered: Restock asks first (the backend refuses it without confirm). */
+    confirmRequired: boolean
+  }
 }
+
+/** S5 — which restock confirm a row shows (from its hint, or from a 409 RESTOCK_CONFIRM_REQUIRED). */
+type RestockConfirm = { pieceId: string; reason: 'replacement_damaged' | 'outgoing_exchange_piece' }
 
 interface ExpectedPiece {
   id: string
@@ -733,6 +746,8 @@ function OpenSessionScreen({ sessionId, onExit, onStartNew }: {
   const [flash, setFlash] = useState<FlashState>('idle')
   const [rejectedScan, setRejectedScan] = useState<string | null>(null)
   const [damageTarget, setDamageTarget] = useState<string | null>(null)
+  // S5: an inline "Restock it anyway?" (buttons only — no field, so it never takes focus from the scan input).
+  const [restockConfirm, setRestockConfirm] = useState<RestockConfirm | null>(null)
   const [damageReason, setDamageReason] = useState('')
   const [damageReasonError, setDamageReasonError] = useState(false)
   const [dispositioning, setDispositioning] = useState<string | null>(null)
@@ -848,7 +863,8 @@ function OpenSessionScreen({ sessionId, onExit, onStartNew }: {
     return () => document.removeEventListener('click', refocus)
   }, [damageTarget])
 
-  const disposition = async (pieceId: string, verdict: 'restock' | 'damaged' | 'mismatch', reason?: string) => {
+  const disposition = async (pieceId: string, verdict: 'restock' | 'damaged' | 'mismatch', reason?: string,
+                             confirm = false) => {
     if (verdict === 'damaged' && !reason?.trim()) { setDamageReasonError(true); return }
     setDamageReasonError(false)
     setDispositioning(pieceId)
@@ -856,13 +872,23 @@ function OpenSessionScreen({ sessionId, onExit, onStartNew }: {
       await api(`/returns/sessions/${sessionId}/items/${pieceId}/disposition`, {
         method: 'POST',
         // No location: the backend restocks into the main warehouse (never a null location).
-        body: JSON.stringify({ disposition: verdict, reason: reason ?? null }),
+        // S5: `confirm` only on a confirmed restock — every other body is unchanged.
+        body: JSON.stringify(confirm
+          ? { disposition: verdict, reason: reason ?? null, confirm: true }
+          : { disposition: verdict, reason: reason ?? null }),
       })
       playBeep(true)
       setDamageTarget(null); setDamageReason(''); setDamageReasonError(false)
+      setRestockConfirm(null)
       await load()
     } catch (e: unknown) {
       playBeep(false)
+      // S5: the backend asks for the confirm (e.g. the row's hint wasn't loaded yet) — show it instead of an error.
+      if (e instanceof ApiError && e.body?.code === 'RESTOCK_CONFIRM_REQUIRED') {
+        const r = e.body.details?.reason
+        setRestockConfirm({ pieceId, reason: r === 'replacement_damaged' ? 'replacement_damaged' : 'outgoing_exchange_piece' })
+        return
+      }
       setError(errorText(e, t))
     } finally {
       setDispositioning(null)
@@ -1088,10 +1114,45 @@ function OpenSessionScreen({ sessionId, onExit, onStartNew }: {
           }
           // V247: the untracked units this label could be — the link action comes first.
           const candidates = item.linkCandidates ?? []
+          // S5 — D1: a damaged replacement → Damaged first, Restock asks; D2: the exchange's outgoing piece → a warning,
+          // and Restock asks once the replacement was delivered.
+          const defect = item.replacementDefect
+          const outgoing = item.outgoingExchange
+          const confirmReason: RestockConfirm['reason'] | null = defect ? 'replacement_damaged'
+            : outgoing?.confirmRequired ? 'outgoing_exchange_piece' : null
+          const restockButton = (
+            <span key="restock" className="contents" data-testid={`restock-${item.piece_id}`}>
+            <Button
+              variant="secondary" size="sm"
+              loading={dispositioning === item.piece_id}
+              onClick={() => confirmReason
+                ? setRestockConfirm({ pieceId: item.piece_id, reason: confirmReason })
+                : disposition(item.piece_id, 'restock')}
+            >
+              {t('returns.openSession.restock')}
+            </Button>
+            </span>
+          )
+          const damageButton = (
+            <span key="damage" className="contents" data-testid={`damage-${item.piece_id}`}>
+            <Button
+              variant="destructive" size="sm"
+              onClick={() => {
+                setRestockConfirm(null)
+                setDamageTarget(item.piece_id)
+                if (defect && !damageReason.trim()) setDamageReason(t('returns.grading.customerReportedDamaged'))
+              }}
+            >
+              {t('returns.openSession.damage')}
+            </Button>
+            </span>
+          )
+          const confirming = restockConfirm?.pieceId === item.piece_id ? restockConfirm : null
           return (
             <div
               key={item.id}
-              className="border border-warning/30 bg-warning/5 rounded-xl px-3.5 py-3 flex items-center gap-3.5"
+              className={cn('border border-warning/30 bg-warning/5 rounded-xl px-3.5 py-3 flex items-center gap-3.5',
+                (defect || outgoing || confirming) && 'flex-wrap')}
               data-testid={`item-${item.piece_id}`}
             >
               <span className="w-2 h-2 rounded-full bg-warning shrink-0 animate-pulse" />
@@ -1119,23 +1180,7 @@ function OpenSessionScreen({ sessionId, onExit, onStartNew }: {
               </div>
               <Badge tone="warning" label={t('returns.openSession.needsDecision')} />
               <div className="flex gap-1.5 shrink-0">
-                {!isIllegal && (
-                  <>
-                    <Button
-                      variant="secondary" size="sm"
-                      loading={dispositioning === item.piece_id}
-                      onClick={() => disposition(item.piece_id, 'restock')}
-                    >
-                      {t('returns.openSession.restock')}
-                    </Button>
-                    <Button
-                      variant="destructive" size="sm"
-                      onClick={() => setDamageTarget(item.piece_id)}
-                    >
-                      {t('returns.openSession.damage')}
-                    </Button>
-                  </>
-                )}
+                {!isIllegal && (defect ? [damageButton, restockButton] : [restockButton, damageButton])}
                 {/* Mismatch stays owner / manager (backend: 403 NEEDS_MANAGER); a worker grades
                     restock / damaged only — an item only a mismatch can settle waits for a manager. */}
                 {canManage ? (
@@ -1165,6 +1210,44 @@ function OpenSessionScreen({ sessionId, onExit, onStartNew }: {
                 </button>
               </div>
 
+              {/* S5: full-width lines under the row (the row wraps only when it has one). */}
+              {defect && (
+                <p className="basis-full text-caption font-semibold text-critical-text" data-testid={`defect-note-${item.piece_id}`}>
+                  {t('returns.grading.defectNote', { ref: defect.requestReference ?? '' })}
+                </p>
+              )}
+              {outgoing && (
+                <div className="basis-full flex gap-2 rounded-lg border border-critical/40 bg-critical/[0.06] px-3 py-2"
+                     data-testid={`outgoing-${item.piece_id}`}>
+                  <AlertTriangle size={14} strokeWidth={2} className="mt-0.5 shrink-0 text-critical-text" />
+                  <div className="min-w-0">
+                    <p className="text-small font-semibold text-critical-text">{t('returns.grading.outgoingTitle')}</p>
+                    <p className="text-caption text-muted">
+                      {t(outgoing.confirmRequired ? 'returns.grading.outgoingDelivered' : 'returns.grading.outgoingNotDelivered', {
+                        order: outgoing.originalOrderNumber ?? '',
+                        ref: outgoing.requestReference ? ` · ${outgoing.requestReference}` : '',
+                      })}
+                    </p>
+                  </div>
+                </div>
+              )}
+              {confirming && (
+                <div className="basis-full rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 flex flex-wrap items-center gap-2"
+                     data-testid={`restock-confirm-${item.piece_id}`}>
+                  <span className="text-small text-primary">
+                    {t(confirming.reason === 'replacement_damaged' ? 'returns.grading.confirmDamaged' : 'returns.grading.confirmOutgoing')}
+                  </span>
+                  <button className="btn-outline btn" disabled={dispositioning === item.piece_id}
+                    onClick={() => { void disposition(item.piece_id, 'restock', undefined, true) }}
+                    data-testid={`restock-confirm-yes-${item.piece_id}`}>
+                    {t('returns.grading.restockAnyway')}
+                  </button>
+                  <button className="text-small text-muted hover:text-primary underline px-1"
+                    onClick={() => setRestockConfirm(null)} data-testid={`restock-confirm-cancel-${item.piece_id}`}>
+                    {t('common.cancel')}
+                  </button>
+                </div>
+              )}
               {damageTarget === item.piece_id && (
                 <div className="basis-full mt-2 pt-2.5 border-t border-warning/30 flex gap-2">
                   <input

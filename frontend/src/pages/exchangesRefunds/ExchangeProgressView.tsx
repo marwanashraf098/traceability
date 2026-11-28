@@ -7,7 +7,7 @@ import { Check } from 'lucide-react'
 import { bookExchangeNow, ReturnRequestDetail, TransferCommandError } from '../../api'
 import { Button, cn, useToast } from '../../components/ui'
 import { dateTimeLabel } from './requestFormat'
-import { CloseDialog, UntrackedArrivedControls } from './RequestLifecycle'
+import { CloseDialog, ReplacementCameBack, UntrackedArrivedControls } from './RequestLifecycle'
 import { BookingState } from './ReturnRequestDrawer'
 import CustomerRefundChoice from './CustomerRefundChoice'
 import ManualCourierPanel from './ManualCourierPanel'
@@ -108,6 +108,8 @@ export default function ExchangeProgressView({
   return (
     <>
       <div className="flex-1 overflow-y-auto p-6 space-y-5" data-testid="exchange-progress-body">
+        {/* S5: the replacement came back after it was delivered — until the request ends. */}
+        {['approved', 'pickup_booked', 'received'].includes(detail.status) && <ReplacementCameBack detail={detail} />}
         {item && (
           <section className="rounded-xl border border-line bg-elevated px-4 py-3 space-y-1" data-testid="exchange-summary-card">
             <p className="text-body font-semibold text-primary">

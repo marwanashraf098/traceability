@@ -209,6 +209,10 @@ public class ReturnSessionController {
             @PathVariable String pieceId,
             @RequestBody DispositionRequest req,
             @AuthenticationPrincipal CustomUserDetails principal) {
+        // S5: a confirmed restock ("Restock it anyway?") goes through its own entry; everything else is unchanged.
+        if (req.confirmedRestock()) {
+            return sessionService.restockConfirmed(sessionId, pieceId, req.locationId(), principal.userId(), principal.role());
+        }
         return sessionService.disposition(
             sessionId, pieceId, req.disposition(), req.reason(), req.locationId(), principal.userId(),
             principal.role());
@@ -311,5 +315,8 @@ public class ReturnSessionController {
     public record CreateSessionRequest(String note) {}
     /** relayEventId: optional — the phone relay event this scan arrived as (Q2); never trusted as-is. */
     public record ScanRequest(String scan, UUID locationId, UUID relayEventId) {}
-    public record DispositionRequest(String disposition, String reason, UUID locationId) {}
+    public record DispositionRequest(String disposition, String reason, UUID locationId, Boolean confirm) {
+        /** S5: the worker confirmed a restock ("Restock it anyway?") — routed to ReturnSessionService.restockConfirmed. */
+        boolean confirmedRestock() { return Boolean.TRUE.equals(confirm) && "restock".equals(disposition); }
+    }
 }

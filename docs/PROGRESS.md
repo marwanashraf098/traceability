@@ -4,6 +4,54 @@
 
 ## Current state
 
+**Defect replacement S5 — the returned piece + the courier-swap warning (2026-11-28; branch `feat/s5-returned-piece` rebased on
+origin/main 14a09b23, worktree ../trace-s5; NO migration; PR open, NOT merged, NOT deployed). S0–S4 + S6 (PR #6, V248)
+are merged and deployed (prod V248 since 2026-11-28 18:16, live-checked on The Snouts, RR-M6EP33).**
+- **THE rules — `inventory.ReturnGradingHints`** (never re-derive them):
+  - **D1 — a damaged replacement:** the scan is attributed to an item of a `exchange_kind = 'replacement'` request whose
+    reason is `damaged` → the Scan returns row says so ("Replacement RR-… — the customer said this item is damaged"),
+    **Damaged comes first** (its reason prefilled "Customer reported: damaged"), Restock asks "The customer said this item
+    is damaged. Restock it anyway?". wrong_item and every swap: unchanged.
+  - **D2 — the outgoing piece of a live exchange:** the piece's live allocation is on an `internal:exchange:` order NAMED
+    as a replacement (exchanges.outbound_order_id, or an exchange request's replacement_order_id — Step 5a's naming) and
+    the exchange is live (request approved / pickup_booked / received; a dashboard exchange: its row not return_received /
+    reconciled / cancelled / dismissed). ALL exchange kinds: portal swap + replacement, dashboard, other courier, Lookup.
+    Decided ONCE in `ReturnSessionService.scanPiece`, BEFORE the G3 marking (which turns a delivered generic leg
+    'returned'), and recorded on the scan's `return_received` piece event as `metadata.outgoing_exchange`
+    {order_id, request_id, exchange_id, delivered}; every reader uses that record. A scan the request rules attributed
+    (a genuine return of the replacement) is never one. `unexpected` stays false; return_kind unchanged.
+    `delivered` (the replacement's newest forward leg was 'delivered' at the scan) → Restock asks + the alert + the
+    request event; with the courier / returning / returned → the warning only.
+  - Deviation from the Step 0 wording, deliberately: "live" for a request is approved / pickup_booked / **received**
+    without "an item still awaiting" — otherwise the outcome would depend on whether the old item or the new piece was
+    scanned first in the session.
+- **The confirm is enforced by the backend:** `DispositionRequest.confirm` (optional); a restock that needs it without
+  `confirm: true` → 409 `RESTOCK_CONFIRM_REQUIRED` {details.reason: replacement_damaged | outgoing_exchange_piece}, EN + AR,
+  checked before anything is written (`dispositionInternal` untouched). The confirmed restock is its own entry,
+  `ReturnSessionService.restockConfirmed(…, actorRole)` (the controller routes `confirm: true` + restock there), so every
+  callable `disposition*` keeps the 7-parameter role-taking shape ReturnsDispositionEntryGuardTest pins. Damaged,
+  mismatch and every other restock unchanged; the request body is unchanged unless confirming.
+- **Session rows:** `replacementDefect` {reason, requestReference} / `outgoingExchange` {orderNumber, originalOrderNumber,
+  requestReference, confirmRequired} — only on a pending item at return_pending_inspection where they apply.
+- **Screen (Returns.tsx `renderItem` only; NO SAFETY-CRITICAL / focusPaused edits):** the note / warning / inline confirm
+  are full-width lines under the row (the row wraps only when it has one); the confirm is buttons only (MismatchConfirm
+  pattern) so it never takes focus from the scan input; a 409 from the backend opens the same confirm. The shared
+  `Button` takes no data-testid — the two buttons sit in `display: contents` spans.
+- **Alert `exchange_replacement_returned`** (MEDIUM, condition-only + resolvable, no migration — alerts are computed;
+  one per scan, keyed `exchange_replacement_returned:event:<piece event id>`): "Customer didn't get the replacement —
+  rebook or refund" naming the piece, the original order and the request; Go → the request drawer (a dashboard
+  exchange: the original order). order_id = the ORIGINAL order (ORDER_LINK DIRECT, reason group return_to_handle). Clears
+  when the request ends / the dashboard exchange settles, or a manager resolves it. Help: alerts-returns (EN + AR).
+- **Request:** event `outgoing_piece_returned` {piece_id, session_id} (`ReturnRequestLifecycle.outgoingPieceReturned`,
+  delivered only); detail key `replacementCameBack` (present only then) → the drawer note "The customer didn't get the
+  replacement" at the top of the exchange view while the request is live; timeline row.
+- **Tests:** `ReturnGradingHintsTest` (10, revert-checked rule by rule), `returnsGradingHints.test.tsx` (8 jsdom,
+  revert-checked), `returnsGradingLayout.browser.test.tsx` (390 px, EN + AR, Chromium + WebKit; `VITE_S5_SHOTS=<dir>`
+  saves the screenshots — the dir must be inside the project, Vite's fs.strict). No existing test edited.
+- **Follow-ups (not built):** Shopify-native exchanges (`internal:shopify-exchange:` shadows) — S4's
+  `shopifyReturnExpects` resolves a shadow's piece through `restockOrderId`, so a same-variant shadow piece may already
+  pass as the returned item; needs its own look. D1 on the untracked "Arrived" buttons (session + drawer) and the phone
+  feedback line — LATER, by decision.
 **Link from a closed session — a "Not the real piece" label can still be linked to the untracked unit it is
 (2026-11-28; branch `feat/returns-link-from-closed` off main d046f352, worktree `/Users/marawan/Documents/trace-link-closed`;
 NO migration; NOT merged, NOT deployed).** Follow-up of PR #5 (V247 link-unit). **PR #5 is DEPLOYED (prod V247 since

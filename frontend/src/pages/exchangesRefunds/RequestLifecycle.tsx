@@ -173,6 +173,32 @@ export function UnexpectedItems({ detail }: { detail: ReturnRequestDetail }) {
   )
 }
 
+/**
+ * Defect replacement S5 (D2) — the replacement was delivered, then its new piece came back in Scan returns: the
+ * customer didn't get it (a courier swap). Shown until the request ends; the alert exchange_replacement_returned
+ * carries the same fact to the Alerts page.
+ */
+export function ReplacementCameBack({ detail }: { detail: ReturnRequestDetail }) {
+  const { t } = useTranslation()
+  const items = detail.replacementCameBack ?? []
+  if (items.length === 0) return null
+  return (
+    <div className="flex gap-3 rounded-lg px-4 py-3.5 border border-critical/40 bg-critical/[0.06]" data-testid="replacement-came-back">
+      <AlertCircle size={18} strokeWidth={2} className="flex-shrink-0 mt-0.5 text-critical-text" />
+      <div className="min-w-0 space-y-1">
+        <p className="text-body font-semibold text-critical-text">{t('exchangesRefunds.requests.drawer.replacementCameBackTitle')}</p>
+        {items.map(u => (
+          <p key={u.pieceId} className="text-body text-primary">
+            <bdi>{[u.productTitle, u.variantTitle].filter(Boolean).join(' · ')}</bdi>
+            {u.shortCode && <>{' · '}<span className="font-mono" dir="ltr"><bdi>{u.shortCode}</bdi></span></>}
+            {' '}{t('exchangesRefunds.requests.drawer.replacementCameBackBody')}
+          </p>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 /** "Linen Shirt EGP 850 + Flipped Pants ×2 EGP 600". */
 function suggestionParts(s: RefundSuggestion, t: ReturnType<typeof useTranslation>['t']): string {
   // F2: from the frozen amounts — "items EGP 500 − return fee EGP 50".
@@ -453,7 +479,7 @@ export function RefundsList({
 const TIMELINE_EVENTS = new Set([
   'requested', 'approved', 'rejected', 'pickup_booked', 'leg_linked', 'received', 'refund_pending',
   'refund_recorded', 'refund_voided', 'refunded', 'rest_not_coming', 'closed', 'item_substituted',
-  'unexpected_item_received',
+  'unexpected_item_received', 'outgoing_piece_returned',
 ])
 
 function eventTitle(t: ReturnType<typeof useTranslation>['t'], e: ReturnRequestEvent): ReactNode {

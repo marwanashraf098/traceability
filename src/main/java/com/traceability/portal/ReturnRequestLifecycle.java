@@ -321,6 +321,16 @@ public class ReturnRequestLifecycle {
     }
 
     /**
+     * Defect replacement S5 (D2): the replacement of exchange request {@code requestId} was delivered and its piece has
+     * just been scanned back in Scan returns — the customer didn't get it (a courier swap). Event
+     * {@code outgoing_piece_returned} {piece_id, session_id}: the drawer's note. No binding or status changes.
+     */
+    public void outgoingPieceReturned(UUID tenantId, UUID requestId, String pieceId, UUID actor, UUID sessionId) {
+        event(tenantId, requestId, "outgoing_piece_returned", actor, meta("piece_id", pieceId,
+            "session_id", sessionId == null ? null : sessionId.toString()));
+    }
+
+    /**
      * The piece of an arrived item got a FINAL disposition (restocked / damaged): the item →
      * 'done' and its reservation is released at once, even while other items are awaited.
      */
