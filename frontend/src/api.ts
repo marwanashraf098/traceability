@@ -4074,6 +4074,8 @@ export interface ReturnRequestDetail {
   refundedByName?: string | null
   returnTrackingNumber?: string | null
   unexpectedItems?: Array<{ pieceId: string; shortCode: string | null; productTitle: string; variantTitle: string | null }>
+  /** Defect replacement S5 (D2) — present only when the replacement's new piece came back after it was delivered. */
+  replacementCameBack?: Array<{ pieceId: string; shortCode: string | null; productTitle: string; variantTitle: string | null; at: string }>
   linkableParcels?: LinkableParcel[]
   /** Step 5b — the customer agreed to a refund if the replacement sells out first. */
   refundFallbackOk?: boolean

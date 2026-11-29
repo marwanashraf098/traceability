@@ -334,6 +334,11 @@ public class ReturnSessionService {
                 return result;
             }
         }
+        // Defect replacement S5 (D2): is this the OUTGOING piece of a live exchange (the replacement the customer
+        // should have)? Decided here, before the G3 marking below can turn a delivered generic leg into 'returned';
+        // recorded on the return_received event (ReturnGradingHints). A scan attributed to a request is never one.
+        ReturnGradingHints.Outgoing outgoing = (current == PieceStatus.WITH_COURIER || current == PieceStatus.DELIVERED)
+            ? ReturnGradingHints.outgoing(jdbc, tenantId, pieceId) : null;
         // G3: a piece of an order whose GENERIC forward leg is with the courier or delivered — the scan is the
         // return evidence (same rule as its waybill): the leg becomes 'returned', the piece is expected back.
         // Never a Bosta leg (returnableGenericLeg reads provider = 'generic' only).
@@ -375,7 +380,8 @@ public class ReturnSessionService {
                 // CRP return leg / matched exchange in flight. ShipmentLinkService.isExpectedBack
                 // is the one rule; detectUnexpectedReturn uses it too.
                 unexpected = !shipmentLinkService.isExpectedBack(shipmentId, orderId, tenantId, pieceId, pieceVariantId);
-                String meta = "{\"return_kind\":\"rto\"," + metaSuffix + "}";
+                String meta = "{\"return_kind\":\"rto\"," + metaSuffix
+                    + (outgoing == null ? "" : "," + outgoing.metaFragment()) + "}";
                 ledger.transition(pieceId, PieceStatus.WITH_COURIER, PieceStatus.RETURN_PENDING_INSPECTION,
                     "return_received", actorUserId, new TransitionContext(orderId, shipmentId, locationId, orderId, meta));
             }
@@ -431,7 +437,9 @@ public class ReturnSessionService {
                         : "customer_after_delivery";
                     String requestMeta = attribution == null ? ""
                         : ",\"request_id\":\"" + attribution.requestId() + "\",\"request_item_id\":\"" + attribution.itemId() + "\"";
-                    String meta = "{\"return_kind\":\"" + returnKind + "\"," + metaSuffix + requestMeta + "}";
+                    if (attribution != null) outgoing = null;   // a genuine return of the replacement
+                    String meta = "{\"return_kind\":\"" + returnKind + "\"," + metaSuffix + requestMeta
+                        + (outgoing == null ? "" : "," + outgoing.metaFragment()) + "}";
                     ledger.transition(pieceId, PieceStatus.DELIVERED, PieceStatus.RETURN_PENDING_INSPECTION,
                         "return_received", actorUserId, new TransitionContext(orderId, shipmentId, locationId, orderId, meta));
                     if (attribution != null) {
@@ -479,6 +487,11 @@ public class ReturnSessionService {
             itemId, tenantId, sessionId, pieceId, actorUserId, unexpected,
             attribution == null ? null : attribution.itemId());
         if (attribution != null) requests.reevaluate(tenantId, attribution.requestId(), actorUserId);
+        // S5 (D2): the replacement was delivered and its piece came back — the customer didn't get it. The request
+        // records it (drawer note); the alert exchange_replacement_returned reads the piece event.
+        if (legal && outgoing != null && outgoing.delivered() && outgoing.requestId() != null) {
+            requests.outgoingPieceReturned(tenantId, outgoing.requestId(), pieceId, actorUserId, sessionId);
+        }
         // S4: which Shopify return line this piece satisfies (oldest open line of its order + variant). A Traced
         // request that took the scan first is recorded with it — the Shopify line is covered by that scan.
         if (legal) {
@@ -598,6 +611,32 @@ public class ReturnSessionService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Map<String, Object> disposition(UUID sessionId, String pieceId, String disposition,
                                            String reason, UUID locationId, UUID actorUserId, String actorRole) {
+        return dispositionConfirmable(sessionId, pieceId, disposition, reason, locationId, actorUserId, actorRole, false);
+    }
+
+    /**
+     * Defect replacement S5: a RESTOCK the worker confirmed ("Restock it anyway?") — needed for a damaged replacement or
+     * a delivered exchange's outgoing piece (ReturnGradingHints). A separate entry, not a flag on
+     * {@link #disposition}, so every callable disposition entry keeps exactly the role-taking shape
+     * (ReturnsDispositionEntryGuardTest). Takes the caller's role too; restock has no role rule today.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Map<String, Object> restockConfirmed(UUID sessionId, String pieceId, UUID locationId, UUID actorUserId,
+                                                String actorRole) {
+        return dispositionConfirmable(sessionId, pieceId, "restock", null, locationId, actorUserId, actorRole, true);
+    }
+
+    /**
+     * The checked entry's body. Without {@code confirmed}, a restock that needs the worker's confirm (ReturnGradingHints)
+     * answers 409 RESTOCK_CONFIRM_REQUIRED (details.reason) before anything is written. Every other disposition ignores it.
+     */
+    private Map<String, Object> dispositionConfirmable(UUID sessionId, String pieceId, String disposition,
+                                                       String reason, UUID locationId, UUID actorUserId,
+                                                       String actorRole, boolean confirmed) {
+        if ("restock".equals(disposition) && !confirmed) {
+            String needed = ReturnGradingHints.confirmRequired(jdbc, TenantContext.require(), sessionId, pieceId);
+            if (needed != null) throw ReturnGradingHints.confirmException(needed);
+        }
         if ("mismatch".equals(disposition)
                 && !"owner".equalsIgnoreCase(actorRole) && !"manager".equalsIgnoreCase(actorRole)) {
             throw new ReturnSessionException(ReturnSessionException.Code.NEEDS_MANAGER,
@@ -1371,6 +1410,7 @@ public class ReturnSessionService {
             sessionId, tenantId);
         List<Map<String, Object>> expected = fetchExpectedPieces(sessionId, tenantId);
         addLinkInfo(items, sessionId, tenantId, "closed".equals(rows.get(0).get("status")));
+        addGradingHints(items, sessionId, tenantId);
 
         Map<String, Object> result = new LinkedHashMap<>(rows.get(0));
         result.put("items", items);
@@ -1386,6 +1426,25 @@ public class ReturnSessionService {
             "rss.session_id = ? AND rss.tenant_id = ?", sessionId, tenantId));
         addParcelView(result, sessionId, tenantId, items, expected);
         return result;
+    }
+
+    /**
+     * Defect replacement S5 — on a pending item at return_pending_inspection, only where it applies (every other row's
+     * keys are unchanged): {@code replacementDefect} {reason, requestReference} (D1) or {@code outgoingExchange}
+     * {orderNumber, originalOrderNumber, requestReference, confirmRequired} (D2). ReturnGradingHints is the rule.
+     */
+    private void addGradingHints(List<Map<String, Object>> items, UUID sessionId, UUID tenantId) {
+        for (Map<String, Object> it : items) {
+            if (!"pending".equals(it.get("disposition")) || !"return_pending_inspection".equals(it.get("status"))) continue;
+            String pieceId = String.valueOf(it.get("piece_id"));
+            UUID requestItemId = jdbc.query(
+                "SELECT request_item_id FROM return_session_items WHERE id = ? AND tenant_id = ?",
+                rs -> rs.next() ? rs.getObject(1, UUID.class) : null, it.get("id"), tenantId);
+            Map<String, Object> defect = ReturnGradingHints.replacementDefectHint(jdbc, tenantId, requestItemId);
+            if (defect != null) { it.put("replacementDefect", defect); continue; }
+            Map<String, Object> out = ReturnGradingHints.outgoingHint(jdbc, tenantId, sessionId, pieceId);
+            if (out != null) it.put("outgoingExchange", out);
+        }
     }
 
     /**

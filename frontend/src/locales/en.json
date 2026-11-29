@@ -1651,6 +1651,17 @@
     }
   },
   "returns": {
+    "grading": {
+      "customerReportedDamaged": "Customer reported: damaged",
+      "defectNote": "Replacement {{ref}} — the customer said this item is damaged",
+      "outgoingTitle": "This is the new piece sent to the customer, not the one coming back.",
+      "outgoingDelivered": "It's the replacement for order {{order}}{{ref}}. Bosta marked it delivered, but it came back — the customer didn't get it. Check the parcel; Traced raises an alert for a manager.",
+      "outgoingDeliveredCourier": "It's the replacement for order {{order}}{{ref}}. The courier marked it delivered, but it came back — the customer didn't get it. Check the parcel; Traced raises an alert for a manager.",
+      "outgoingNotDelivered": "It's the replacement for order {{order}}{{ref}}. It was never delivered — it came back with the courier.",
+      "confirmDamaged": "The customer said this item is damaged. Restock it anyway?",
+      "confirmOutgoing": "This is the new piece sent to the customer, not the one coming back. Restock it anyway?",
+      "restockAnyway": "Restock anyway"
+    },
     "needsManager": "This needs a manager or owner",
     "title": "Scan returns",
     "landing": {
@@ -2189,6 +2200,8 @@
         "itemsArrived": "Items ({{arrived}} of {{count}} arrived)",
         "unexpectedTitle": "A different product came back in this parcel",
         "unexpectedTitle_other": "Different products came back in this parcel",
+        "replacementCameBackTitle": "The customer didn't get the replacement",
+        "replacementCameBackBody": "— the new piece came back in Scan returns. Rebook the exchange or refund.",
         "unexpectedBody": "isn't part of this request. Check it before refunding.",
         "parcel": "Parcel",
         "returned": "Returned",
@@ -2324,6 +2337,7 @@
         "rest_not_coming": "The rest isn't coming",
         "closed": "Closed",
         "item_substituted": "Another piece of the same item came back",
+        "outgoing_piece_returned": "The new piece came back — the customer didn't get the replacement",
         "unexpected_item_received": "A different product came back",
         "viaPortal": "customer, via the returns portal",
         "scannedBy": "scanned by {{name}}",

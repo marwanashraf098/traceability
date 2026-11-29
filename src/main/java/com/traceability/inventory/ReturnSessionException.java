@@ -23,7 +23,9 @@ public class ReturnSessionException extends RuntimeException {
         /** returns-expected-back: a mismatch decision by a role below manager (403). */
         NEEDS_MANAGER,
         /** V247: "link this label to the untracked unit" refused — details.reason says why (EN + AR message). */
-        LINK_REFUSED
+        LINK_REFUSED,
+        /** Defect replacement S5: a restock that needs the worker's confirm — details.reason says which (ReturnGradingHints). */
+        RESTOCK_CONFIRM_REQUIRED
     }
 
     private final Code                code;

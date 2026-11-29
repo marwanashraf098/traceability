@@ -4,7 +4,7 @@ topic: alerts
 title: تنبيهات المرتجعات
 roles: [owner, manager]
 related: [scan-returns, return-to-receive, untracked-returns, portal-requests]
-alerts: [never_received, return_leg_unscanned, return_in_transit_stuck, return_to_receive, request_item_to_receive, return_link_ambiguous, pickup_booking_problem, refund_pending_overdue, return_items_overdue, return_mismatch, return_needs_review]
+alerts: [never_received, return_leg_unscanned, return_in_transit_stuck, return_to_receive, request_item_to_receive, return_link_ambiguous, pickup_booking_problem, refund_pending_overdue, return_items_overdue, return_mismatch, return_needs_review, exchange_replacement_returned]
 screens: [/exceptions, /returns, /exchanges]
 video:
 ---
@@ -53,3 +53,7 @@ video:
 ## مرتجع بحاجة إلى مراجعة
 
 مُسحت قطعة في جلسة مرتجعات دون أن تكون متوقعة، وأُغلقت الجلسة قبل أن يقرر أحد ما هي. افتح الجلسة من **الإجراء**. إذا كان الملصق هو العنصر غير المتتبَّع الذي عاد في ذلك الطرد، اختر **هذا هو العنصر**. إذا لم تكن القطعة الصحيحة، اختر **ليست القطعة الصحيحة**. إذا لم يكن هناك ما يُفعل، اختر **لا يوجد ما يُفعل**.
+
+## لم يستلم العميل البديل
+
+تم توصيل البديل المرسل في عملية الاستبدال، لكن قطعته الجديدة عادت في **مسح المرتجعات** — غالبًا أعاد المندوب القطعة الجديدة بدل منتج العميل. تواصل مع العميل، ثم أعِد حجز الاستبدال أو استرد المبلغ. **الإجراء** يفتح الطلب (أو الطلب الأصلي لاستبدال أُنشئ من لوحة بوسطة). عالِج التنبيه بعد التعامل معه؛ ويختفي تلقائيًا عند استرداد المبلغ أو إتمام الاستبدال أو إغلاق الطلب.
