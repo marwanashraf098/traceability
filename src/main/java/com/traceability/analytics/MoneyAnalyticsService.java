@@ -670,7 +670,8 @@ public class MoneyAnalyticsService {
         }
 
         // By SKU: each leg's fee split over its order's lines by line value share (qty × net unit
-        // price, raw price else variants.price). An exchange trip's order is its original
+        // price: the REST net price, else the paid price; 2026-11-28 never variants.price — a line with no
+        // price has no value, so with every line unknown the fee splits evenly). An exchange trip's order is its original
         // (SettlementSql.moneyOrder), else its own EXC- order.
         String sql = finishedLegs() + """
             , extra AS (
@@ -683,7 +684,7 @@ public class MoneyAnalyticsService {
             line_values AS (
                 SELECT e.id AS leg_id, e.kind, e.fee, e.estimated, oi.variant_id,
                        GREATEST(COALESCE(oi.current_qty, oi.quantity), 0)
-                         * COALESCE(oi.unit_price, v.price, 0) AS value
+                         * GREATEST(COALESCE(oi.net_unit_price, analytics_num(oi.raw ->> 'paid_unit_price'), 0), 0) AS value
                 FROM extra e
                 JOIN order_items oi ON oi.order_id = e.order_id
                 JOIN variants v ON v.id = oi.variant_id

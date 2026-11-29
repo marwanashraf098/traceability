@@ -326,7 +326,7 @@ class AnalyticsSalesTest {
     }
 
     @Test
-    void missingRawPrice_usesVariantPrice_andCountsApproximate() {
+    void missingRawPrice_isPriceUnknown_countsZero_andIsFlagged() {
         T t = new T("An-Approx");
         UUID v = t.variant("Approx", "300.00");
         UUID noPrice = t.variant("NoPriceAnywhere", null);
@@ -338,7 +338,7 @@ class AnalyticsSalesTest {
         Map<String, Object> body = variants(t, "from=2026-09-01&to=2026-09-30");
         Map<String, Object> row = rowFor(body, v);
         assertThat(num(row.get("soldUnits"))).isEqualTo(3);
-        assertThat(dec(row.get("grossRevenue"))).isEqualByComparingTo("880.00");   // 2 × 300 + 280
+        assertThat(dec(row.get("grossRevenue"))).isEqualByComparingTo("280.00");   // 2 × price unknown (0) + 280 — never the catalog 300 (2026-11-28)
         assertThat(num(row.get("approximateLines"))).isEqualTo(1);
         assertThat(dec(rowFor(body, noPrice).get("grossRevenue"))).isEqualByComparingTo("0.00");
         assertThat(num(totals(body).get("approximateLines"))).isEqualTo(2);

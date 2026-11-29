@@ -28,7 +28,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Analytics remaining bugs (2026-11-28, branch analytics/remaining-bugs), one section per slice:
- * 1 COD not-fulfilled orders are netted of Bosta's fee; 3 multi-item dashboard exchanges count their items. Realistic fixtures: bare 10-digit tracking
+ * 1 COD not-fulfilled orders are netted of Bosta's fee; 3 multi-item dashboard exchanges count their items;
+ * 4 a line with no price is "price unknown" (never the catalog price) and V249 repairs lines from the order's REST raw. Realistic fixtures: bare 10-digit tracking
  * numbers, settlement columns written by the real writer, two tenants + a same-tenant positive control.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -382,5 +383,109 @@ class AnalyticsRemainingBugsTest {
 
         Map<String, Map<String, Object>> stockB = byVariant(ok(other, "/api/v1/analytics/stock/variants"), "variants");
         assertThat(n(stockB.get(bx.a().toString()), "exchangedUnits90")).isEqualTo(2);
+    }
+
+    // ── slice 4: line prices — repaired from the order's REST raw (V249), never the catalog price ─────
+
+    /** A line as the pre-V156 GraphQL re-import left it: {gid, quantity, variantGid} — no price. */
+    UUID graphqlLine(T t, UUID order, UUID variant, long lineId, int qty, String extraJson) {
+        UUID li = UUID.randomUUID();
+        jdbc.update("INSERT INTO order_items (id, tenant_id, order_id, variant_id, quantity, external_id, raw) " +
+                    "VALUES (?, ?, ?, ?, ?, ?, ?::jsonb)", li, t.id, order, variant, qty, "gid://shopify/LineItem/" + lineId,
+                    "{\"gid\":\"gid://shopify/LineItem/" + lineId + "\",\"quantity\":" + qty +
+                    ",\"variantGid\":\"gid://shopify/ProductVariant/" + lineId + "\"" + extraJson + "}");
+        return li;
+    }
+
+    /** The order's REST payload (orders/* webhook): its line_items, shipping 90, COD. */
+    static String restOrder(long[] lineIds, String[] prices) {
+        StringBuilder sb = new StringBuilder("{\"payment_gateway_names\":[\"Cash on Delivery (COD)\"],")
+            .append("\"current_shipping_price_set\":{\"shop_money\":{\"amount\":\"90.00\"}},\"line_items\":[");
+        for (int i = 0; i < lineIds.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append("{\"id\":").append(lineIds[i]).append(",\"admin_graphql_api_id\":\"gid://shopify/LineItem/")
+              .append(lineIds[i]).append("\",\"price\":\"").append(prices[i])
+              .append("\",\"quantity\":1,\"current_quantity\":1,\"discount_allocations\":[]}");
+        }
+        return sb.append("]}").toString();
+    }
+
+    int runV249() throws Exception {
+        try (var in = getClass().getClassLoader().getResourceAsStream("db/migration/V249__order_item_rest_line_raw.sql")) {
+            return jdbc.update(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        }
+    }
+
+    Map<String, Object> orderRow(T t, UUID order) {
+        String number = jdbc.queryForObject("SELECT number FROM orders WHERE id = ?", String.class, order);
+        return list(ok(t, "/api/v1/analytics/orders?" + last30() + "&size=200"), "orders").stream()
+            .filter(r -> number.equals(r.get("name"))).findFirst().orElseThrow();
+    }
+
+    @Test
+    void s4_unpricedLine_isPriceUnknownNotCatalog_thenV249RepairsItFromTheOrdersRestRaw() throws Exception {
+        T t = new T("Prices-A");
+        t.bostaAccount();
+        UUID a = t.variant("SN-A"), b = t.variant("SN-B");
+        jdbc.update("UPDATE variants SET price = 550 WHERE id = ?", a);       // today's catalog prices — never used
+        jdbc.update("UPDATE variants SET price = 500 WHERE id = ?", b);
+        long la = SEQ.incrementAndGet(), lb = SEQ.incrementAndGet();
+        // #2212125474's shape: Shopify charged 392.86 + 357.14 + 90 shipping = 840.
+        UUID o = t.orderRaw(ago(Duration.ofDays(5)), "new", restOrder(new long[]{la, lb}, new String[]{"392.86", "357.14"}));
+        graphqlLine(t, o, a, la, 1, "");
+        graphqlLine(t, o, b, lb, 1, "");
+        // A GraphQL line carrying Shopify's paid price (the import's paid_unit_price key) is priced, not unknown.
+        UUID paid = t.variant("AS-PAID");
+        jdbc.update("UPDATE variants SET price = 999 WHERE id = ?", paid);
+        UUID op = t.orderRaw(ago(Duration.ofDays(5)), "new", "{\"lineItems\":{\"edges\":[]}}");
+        graphqlLine(t, op, paid, SEQ.incrementAndGet(), 1, ",\"paid_unit_price\":\"1700.0\"");
+        // No price anywhere (order raw is GraphQL-shaped too): unknown, 0 — the Little Toes case.
+        UUID none = t.variant("LT-NONE");
+        UUID on = t.orderRaw(ago(Duration.ofDays(5)), "new", "{\"lineItems\":{\"edges\":[]}}");
+        graphqlLine(t, on, none, SEQ.incrementAndGet(), 1, "");
+        // Same-tenant control: a normal REST line keeps its price.
+        UUID rest = t.variant("REST-OK");
+        UUID orr = t.orderRaw(ago(Duration.ofDays(5)), "new", "{}");
+        t.line(orr, rest, 1, "280.00");
+        // A GDPR-redacted order is never touched by the repair.
+        UUID red = t.variant("RED");
+        long lr = SEQ.incrementAndGet();
+        UUID ored = t.orderRaw(ago(Duration.ofDays(5)), "new", restOrder(new long[]{lr}, new String[]{"410.00"}));
+        UUID redLine = graphqlLine(t, ored, red, lr, 1, "");
+        jdbc.update("UPDATE orders SET pii_redacted_at = now() WHERE id = ?", ored);
+        // Another tenant's unpriced line.
+        T other = new T("Prices-B");
+        UUID ob = other.variant("B-1");
+        long lob = SEQ.incrementAndGet();
+        UUID oo = other.orderRaw(ago(Duration.ofDays(5)), "new", restOrder(new long[]{lob}, new String[]{"120.00"}));
+        graphqlLine(other, oo, ob, lob, 1, "");
+
+        // Before the repair: never the catalog price — unknown lines count 0 and are flagged.
+        Map<String, Map<String, Object>> sales = byVariant(ok(t, "/api/v1/analytics/sales/variants?" + last30()), "variants");
+        assertThat(dec(sales.get(a.toString()), "grossRevenue")).isEqualByComparingTo("0");
+        assertThat(n(sales.get(a.toString()), "approximateLines")).isEqualTo(1);
+        assertThat(dec(sales.get(paid.toString()), "grossRevenue")).isEqualByComparingTo("1700.00");
+        assertThat(n(sales.get(paid.toString()), "approximateLines")).isZero();
+        assertThat(dec(sales.get(none.toString()), "grossRevenue")).isEqualByComparingTo("0");
+        assertThat(n(sales.get(none.toString()), "approximateLines")).isEqualTo(1);
+        assertThat(dec(sales.get(rest.toString()), "grossRevenue")).isEqualByComparingTo("280.00");
+        assertThat(dec(orderRow(t, o), "total")).isEqualByComparingTo("90.00");      // lines unknown + shipping
+
+        // V249: every unpriced line its order's REST raw holds is filled, in every tenant; idempotent.
+        assertThat(runV249()).isEqualTo(3);                                            // A's two + B's one
+        assertThat(runV249()).isZero();
+        assertThat(jdbc.queryForObject("SELECT unit_price FROM order_items WHERE id = ?", BigDecimal.class, redLine)).isNull();
+
+        sales = byVariant(ok(t, "/api/v1/analytics/sales/variants?" + last30()), "variants");
+        assertThat(dec(sales.get(a.toString()), "grossRevenue")).isEqualByComparingTo("392.86");
+        assertThat(dec(sales.get(b.toString()), "grossRevenue")).isEqualByComparingTo("357.14");
+        assertThat(n(sales.get(a.toString()), "approximateLines")).isZero();
+        assertThat(n(sales.get(none.toString()), "approximateLines")).isEqualTo(1);    // still unknown
+        Map<String, Object> fin = orderRow(t, o);
+        assertThat(dec(fin, "lines")).isEqualByComparingTo("750.00");
+        assertThat(dec(fin, "total")).isEqualByComparingTo("840.00");
+        Map<String, Map<String, Object>> salesB = byVariant(ok(other, "/api/v1/analytics/sales/variants?" + last30()), "variants");
+        assertThat(dec(salesB.get(ob.toString()), "grossRevenue")).isEqualByComparingTo("120.00");
+        assertThat(salesB).doesNotContainKey(a.toString());
     }
 }

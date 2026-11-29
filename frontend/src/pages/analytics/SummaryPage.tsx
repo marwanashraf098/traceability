@@ -238,7 +238,7 @@ function TopSkus({ rows, daily, stock, mode, rtl, onOpen }: {
                 <td className="py-[9px] px-2.5 text-end tabular-nums">{fmt.num(r.soldUnits)}</td>
                 <td className="py-[9px] px-2.5 text-end tabular-nums">
                   {fmt.moneyK(mode === 'realized' ? r.netRevenue : r.grossRevenue)}
-                  {r.approximateLines > 0 && <span className="ms-1.5 align-middle"><SourceChip title={t('analytics.chip.approximateTip')}>{t('analytics.chip.approximate')}</SourceChip></span>}
+                  {r.approximateLines > 0 && <span className="ms-1.5 align-middle" data-testid="price-unknown-chip"><SourceChip title={t('analytics.chip.priceUnknownTip', { count: r.approximateLines })}>{t('analytics.chip.priceUnknown')}</SourceChip></span>}
                 </td>
                 {stock && (
                   <td className="py-[9px] ps-2.5 pe-0 text-end tabular-nums" title={s ? t('analytics.summary.top.onHand', { count: s.stockUsed }) : undefined}>
@@ -330,7 +330,7 @@ export default function SummaryPage() {
             value={revenue.error && !revenue.data ? '—' : realizedUnmeasured ? '—' : fmt.moneyK(revValue)}
             delta={realizedUnmeasured ? null : relDelta(fmt, revValue, revPrev)}
             foot={realizedUnmeasured ? t('analytics.kpi.realizedNeedsBosta') : revPrev != null ? vsPrev : noPrevious}
-            chip={cur && cur.approximateLines > 0 ? <SourceChip title={t('analytics.chip.approximateTip')}>{t('analytics.chip.approximate')}</SourceChip> : undefined}
+            chip={cur && cur.approximateLines > 0 ? <span data-testid="price-unknown-chip"><SourceChip title={t('analytics.chip.priceUnknownTip', { count: cur.approximateLines })}>{t('analytics.chip.priceUnknown')}</SourceChip></span> : undefined}
             to={analyticsLink('revenue', s.search)} />
           <Kpi testId="kpi-orders" icon={ShoppingBag} tone="blue" label={t('analytics.kpi.orders')} loading={!revenue.data && !revenue.error}
             value={fmt.num(cur?.orders)} delta={relDelta(fmt, cur?.orders, prev?.orders)} foot={prev ? vsPrev : noPrevious} />

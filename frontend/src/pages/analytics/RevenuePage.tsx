@@ -162,7 +162,7 @@ export default function RevenuePage() {
             value={fmt.moneyK(cur?.grossSales)} delta={relDelta(fmt, cur?.grossSales, prev?.grossSales)} foot={t('analytics.revenue.kpi.grossFoot')} />
           <Kpi testId="kpi-booked" icon={ShoppingBag} tone="blue" label={t('analytics.revenue.kpi.booked')} loading={loadingRev}
             value={fmt.moneyK(cur?.booked)} delta={relDelta(fmt, cur?.booked, prev?.booked)} foot={t('analytics.kpi.afterDiscounts')}
-            chip={cur && cur.approximateLines > 0 ? <SourceChip title={t('analytics.chip.approximateTip')}>{t('analytics.chip.approximate')}</SourceChip> : undefined} />
+            chip={cur && cur.approximateLines > 0 ? <span data-testid="price-unknown-chip"><SourceChip title={t('analytics.chip.priceUnknownTip', { count: cur.approximateLines })}>{t('analytics.chip.priceUnknown')}</SourceChip></span> : undefined} />
           <Kpi testId="kpi-realized" icon={Banknote} tone={merchant.noBosta ? 'grey' : 'good'} hero={!merchant.noBosta} label={t('analytics.revenue.kpi.realized')} loading={loadingRev}
             value={merchant.noBosta ? '—' : fmt.moneyK(cur?.realized)} delta={merchant.noBosta ? null : relDelta(fmt, cur?.realized, prev?.realized)}
             foot={merchant.noBosta ? t('analytics.kpi.realizedNeedsBosta') : t('analytics.revenue.kpi.realizedFoot')} />

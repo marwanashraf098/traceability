@@ -4723,8 +4723,8 @@
     },
     "chip": {
       "v2": "V2",
-      "approximate": "approximate",
-      "approximateTip": "Some lines have no stored price; their value uses the current variant price.",
+      "priceUnknown": "price unknown",
+      "priceUnknownTip": "{{count}} order lines have no stored price — they count 0 here, never today's catalog price.",
       "estimated": "estimated",
       "estimatedTip": "Some fees are Bosta quotes, not settled amounts yet."
     },

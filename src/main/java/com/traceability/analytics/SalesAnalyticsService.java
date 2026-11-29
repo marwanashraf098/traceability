@@ -127,8 +127,11 @@ public class SalesAnalyticsService {
      * Slice 8: no raw jsonb is read here — every field comes from the V149 generated columns
      * (orders.raw_cancelled / refund_lines / discount_types, order_items.unit_price / original_qty /
      * current_qty / line_discount / alloc_amounts / alloc_indexes / line_key), which Postgres keeps
-     * in step with raw on every write. Only variants.price (the fallback for a line with no raw
-     * price) is read from another table.
+     * in step with raw on every write. A line's price (2026-11-28, approved): its REST raw price (less its
+     * discount), else the line raw's paid_unit_price key (Shopify's price after all discounts — the GraphQL
+     * import / write-back, order_line_paid_unit_price's tier 2), else PRICE UNKNOWN: 0 in revenue and counted
+     * in approximateLines ("price unknown"). Never variants.price — today's catalog price is not what the
+     * customer paid.
      *   bounds  — the period, [p_start, p_end).
      *   floors  — per store: orders_ingest_from, else the override day at 00:00 Cairo, else NULL.
      *   all_lines — every cohort line (CancelledOrders.countsSql: a cancelled order only when Bosta picked
@@ -142,7 +145,7 @@ public class SalesAnalyticsService {
      *             lines; unit_price / revenue are computed for those only (NULL otherwise).
      *             MATERIALIZED so the grouping works on these narrow rows.
      *   gross / disc_code / disc_auto (slice 5, period lines only) — qty × the pre-discount unit price
-     *             (raw price, else variants.price), and the part of the line's discount allocations that
+     *             (raw price, else the paid price, else 0), and the part of the line's discount allocations that
      *             came from a discount code / an automatic discount (discount_types[index]), scaled like
      *             unit_price (÷ the original quantity). gross − revenue is the line's whole discount;
      *             what is neither code nor automatic (manual / draft-order) is the remainder.
@@ -177,7 +180,7 @@ public class SalesAnalyticsService {
                 SELECT oi.id AS order_item_id, oi.variant_id, oi.order_id, o.placed_at, q.qty,
                        o.shipping_carrier_class AS carrier_class,
                        (o.placed_at >= b.p_start AND o.placed_at < b.p_end) AS in_period,
-                       (q.raw_price IS NULL) AS approximate,
+                       (q.raw_price IS NULL AND q.paid_price IS NULL) AS approximate,
                        rf.shopify_returned, rf.unverified_no_restock,
                        cx.cancelled AS revived,
                        up.unit_price,
@@ -199,19 +202,20 @@ public class SalesAnalyticsService {
                     SELECT CASE WHEN cx.cancelled THEN """ + CancelledOrders.shippedQtySql("o", "oi") + """
                                 ELSE COALESCE(oi.current_qty, oi.quantity) + rf.added_back END AS qty,
                            COALESCE(oi.original_qty, oi.quantity)                AS original_qty,
-                           oi.unit_price                                         AS raw_price
+                           oi.unit_price                                         AS raw_price,
+                           analytics_num(oi.raw ->> 'paid_unit_price')           AS paid_price
                 ) q
                 CROSS JOIN LATERAL (
                     SELECT CASE WHEN o.placed_at >= b.p_start AND o.placed_at < b.p_end THEN
                                CASE
-                                   WHEN q.raw_price IS NULL THEN COALESCE(v.price, 0)
+                                   WHEN q.raw_price IS NULL THEN COALESCE(q.paid_price, 0)
                                    ELSE q.raw_price - oi.line_discount / NULLIF(GREATEST(q.original_qty, q.qty), 0)
                                END
                            END AS unit_price
                 ) up
                 CROSS JOIN LATERAL (
                     SELECT CASE WHEN o.placed_at >= b.p_start AND o.placed_at < b.p_end
-                                THEN q.qty * COALESCE(q.raw_price, v.price, 0) END AS gross,
+                                THEN q.qty * COALESCE(q.raw_price, q.paid_price, 0) END AS gross,
                            CASE WHEN o.placed_at >= b.p_start AND o.placed_at < b.p_end THEN
                                COALESCE(q.qty * a.code_amt / NULLIF(GREATEST(q.original_qty, q.qty), 0), 0) END AS disc_code,
                            CASE WHEN o.placed_at >= b.p_start AND o.placed_at < b.p_end THEN
