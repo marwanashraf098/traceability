@@ -8,7 +8,7 @@ alerts: []
 screens: [/analytics/summary, /analytics/money]
 video:
 ---
-Cash on delivery that Bosta collected but hasn't paid out yet is shown as **Delivered, awaiting payout** on the **Summary** page in **Analytics**. The **Bosta & payouts** page lets you check each payout and lists deliveries that are late to be paid.
+Cash on delivery that Bosta collected but hasn't paid out yet is shown as **Delivered, awaiting payout** on the **Summary** page in **Finances**. The **Bosta & payouts** page lets you check each payout and lists deliveries that are late to be paid.
 
 ## On the Summary page
 
@@ -30,4 +30,4 @@ Cash on delivery that Bosta collected but hasn't paid out yet is shown as **Deli
 
 - All of this needs Bosta connected. Orders shipped with another courier aren't in these figures.
 - Some fees can be Bosta quotes rather than settled amounts; they're marked **estimated**.
-- Analytics is for the account owner only.
+- Finances is for the account owner only.

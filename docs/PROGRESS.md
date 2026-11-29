@@ -4,6 +4,27 @@
 
 ## Current state
 
+**"Analytics" → "Finances" rename, copy only (ClickUp 123ru7v3dff, 2026-11-29; branch `copy/analytics-to-finances` off
+origin/main, NO migration, approved 2026-11-29, PR open, NOT merged, NOT deployed).**
+- **Step 0 findings:** every merchant-visible "Analytics" goes through 3 i18n keys (`nav.analytics` = the sidebar mode
+  tab, also the phone drawer and the rail tooltip; `analytics.crumb` = the label above every analytics page title; the
+  help center topic `analytics`) + 4 help articles' bodies. No hardcoded copy, no email / digest / onboarding / tour /
+  landing / document.title mention; Bazar says "report", never "analytics". No test asserts the label text
+  (sidebarReorg reads `en.nav.analytics`).
+- **Decisions (approved):** routes stay `/analytics/*` (option a — no route, localStorage, pageSeen, help `screens:` or
+  backend alert-link change); BETA tag stays; AR tab = المالية and, to avoid two المالية in a row, the AR section
+  heading `nav.analyticsSections.money` المالية → الأموال (EN "Money" unchanged); "Order finances" / "مالية الطلبات"
+  unchanged.
+- **Built:** en/ar.json `nav.analytics`, `analytics.crumb`, help topic `analytics` → Finances / المالية; ar
+  `nav.analyticsSections.money` → الأموال; help bodies of booked-vs-realized, bosta-owes, inventory-value, roles (EN
+  "Finances", AR "قسم المالية"). Keys, ids, test ids, Mode values, slugs, titles, `topic: analytics`, APIs, tables,
+  audit actions and the `VITE_ANALYTICS_ENABLED` flag untouched.
+- **Checks:** tsc + vite build clean; vitest 2441/2443 — the 2 reds are timing: analyticsSummary r2 passes alone 3/3;
+  bazarC1 "network failure: Checking…" flakes on clean origin/main too (1 of 3). Headless-Chromium screenshots (mocked
+  API) EN + AR: expanded switch, rail tooltip, phone drawer, page crumb, help topic chip — no truncation.
+- **Gotcha:** `bazarC1.test.tsx` › "network failure: Checking… keeps the camera closed" is a pre-existing flake (fails
+  about 1 run in 3 alone, on main too) — now in the known-flakes list below (ClickUp 123ru7v3kny).
+
 **Analytics remaining bugs — 6 slices of the 2026-11-28 Step 0 (2026-11-29; branch `analytics/remaining-bugs`, worktree
 ../traceability-remaining-bugs, rebased on main 761d1792; MIGRATION V249 (data only; free on main, every remote branch
 and prod at V248 when checked); NOT merged, NOT deployed — waiting for Marawan's review).**
@@ -37,6 +58,9 @@ and prod at V248 when checked); NOT merged, NOT deployed — waiting for Marawan
   separately): expected SUCCESS, was NOT_FOUND at :567, only when the whole class runs. 2026-11-29: failed on clean
   origin/main 9f251fac too (whole class, 1 of 2 runs); e1 alone 9/9 green on main and on the S5 branch.
 - `DemoStartTest` — errors in the full run only (7 errors seen 2026-11-28); green alone.
+- `bazarC1.test.tsx` › "network failure: \"Checking…\" keeps the camera closed; once the server answers, a clear view
+  un-pauses (no Scan next)" — timing flake (ClickUp 123ru7v3kny): `sell-card-checking` not found; fails about 1 run in 3
+  even alone, on clean origin/main too (2026-11-29).
 - Browser suite: the 6 "unhandled errors" (TourCard → `tourState.ts:75` `getMe().then` on a mocked `getMe` returning
   undefined) reported while `scannerBurst.browser.test.tsx` runs — on main too; every test passes, not failures.
 - Plus the CLAUDE.md list (ExchangeBackfillTest expected red, GenericG3IsolationGoldenTest DST hour, BostaPollJobTest.p6).

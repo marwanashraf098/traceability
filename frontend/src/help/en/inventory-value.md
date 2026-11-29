@@ -8,7 +8,7 @@ alerts: []
 screens: [/analytics/stock]
 video:
 ---
-**Stock health** in **Analytics** values the pieces on your shelves two ways: at selling price, and at cost. The cost comes from the **Cost per item** you set on each variant in Shopify; Traced reads it from there.
+**Stock health** in **Finances** values the pieces on your shelves two ways: at selling price, and at cost. The cost comes from the **Cost per item** you set on each variant in Shopify; Traced reads it from there.
 
 ## The two values
 
@@ -34,4 +34,4 @@ If nothing is costed, the card says why: no cost per item in Shopify yet, Shopif
 
 - These figures need pieces in Traced. With no pieces yet, the page asks you to receive stock first.
 - If only a few of your orders are packed through Traced, the page warns you and some stock figures use Shopify's count instead.
-- Analytics is for the account owner only.
+- Finances is for the account owner only.

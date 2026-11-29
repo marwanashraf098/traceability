@@ -16,7 +16,7 @@ Everything a manager can do, plus the account-level settings:
 
 - Connect or disconnect Shopify and Bosta, and switch on other couriers.
 - Change the business details and the Pick & Pack mode.
-- See **Analytics** and Shopify customer data requests (**Privacy**).
+- See **Finances** and Shopify customer data requests (**Privacy**).
 - Give someone the owner role — only the current owner can.
 
 ## Manager
@@ -30,7 +30,7 @@ Everything a manager can do, plus the account-level settings:
 
 - Signs in at a shared warehouse tablet with their name and a 4-digit PIN — no email or password needed. See [Set up the warehouse tablet](/help/tablet-setup).
 - Lands on a home screen with their tasks: **Pick & Pack**, **Scan returns**, **Pickups**, **Lookup**, and putting pieces on shelves.
-- Doesn't see Settings, Orders, Inventory, Analytics or refunds.
+- Doesn't see Settings, Orders, Inventory, Finances or refunds.
 
 ## Adding someone
 
