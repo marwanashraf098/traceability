@@ -249,6 +249,11 @@ function ExceptionRow({ item, onAck, onAction, highlighted = false }: {
         <p className="text-body text-primary leading-snug">
           {isAr ? item.descriptionAr : item.descriptionEn}
         </p>
+        {item.labelUrl && (
+          <p className="text-small text-primary mt-1" data-testid={`exc-label-note-${item.subject_key}`}>
+            {t('exc.returnToReceive.labelFound')}
+          </p>
+        )}
         {/* Onboarding O6 — the Help article that explains this alert type. */}
         <Link to={`/help/${articleForAlert(item.type)}`} data-testid={`alert-help-${item.type}`}
           className="inline-block mt-1 text-small text-trace-blue hover:text-trace-blue-hover">
@@ -323,17 +328,20 @@ function ExceptionRow({ item, onAck, onAction, highlighted = false }: {
           </>
         )}
         {/* O6-fixes: the Go target is mapped to a real page (alertTargets.ts); no target → no button. */}
-        {goTarget && item.type !== 'blocked_customer' && (
-          <Button size="sm" onClick={() => navigate(withReturnSource(goTarget, item.returnSource))}>
-            {isAr ? 'الإجراء' : 'Go →'}
-          </Button>
-        )}
+        {/* A scanned label that may be this unit → check it first: it is the primary action, Go → steps back. */}
         {item.labelUrl && (
-          // raw <button> — Button doesn't spread data-testid
-          <button className="btn-outline btn text-small px-3 py-1.5" data-testid={`exc-label-${item.subject_key}`}
+          // raw <button> — Button doesn't spread data-testid; classes = Button primary / sm (ui.tsx BTN_VARIANT, BTN_SIZE)
+          <button className="btn rounded-xl transition-colors bg-trace-blue hover:bg-trace-blue-hover hover:shadow-glow active:bg-trace-blue-active active:shadow-none text-white px-3 py-1.5 text-small gap-1.5"
+            data-testid={`exc-label-${item.subject_key}`}
             onClick={() => navigate(item.labelUrl!)}>
             {isAr ? 'موجود بالفعل في المخزون كملصق ممسوح ←' : 'Already in stock as a scanned label →'}
           </button>
+        )}
+        {goTarget && item.type !== 'blocked_customer' && (
+          <Button size="sm" variant={item.labelUrl ? 'secondary' : 'primary'}
+            onClick={() => navigate(withReturnSource(goTarget, item.returnSource))}>
+            {isAr ? 'الإجراء' : 'Go →'}
+          </Button>
         )}
         {item.unpackUrl && (
           <Button size="sm" variant="secondary" onClick={() => navigate(item.unpackUrl!)}>

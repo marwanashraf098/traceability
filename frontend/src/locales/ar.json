@@ -4449,7 +4449,8 @@
     },
     "returnToReceive": {
       "markedBy": "سجّلها {{name}} كمستلمة في الجلسة {{session}}",
-      "noShopifyRestock": "لا تُعِدها إلى المخزون في Shopify أيضًا."
+      "noShopifyRestock": "لا تُعِدها إلى المخزون في Shopify أيضًا.",
+      "labelFound": "وجد Traced ملصقًا ممسوحًا قد يكون هذا العنصر — راجِعه قبل استلامه مرة أخرى."
     },
     "cancelled_live_shipment": "طلب ملغي وشحنة ما زالت نشطة",
     "cancelled_but_delivered": "ملغي لكن تم توصيله — للمراجعة"

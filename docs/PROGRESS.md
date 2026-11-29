@@ -18,7 +18,9 @@ item became needs_review, the piece stayed available, and "Nothing to do" resolv
 - **Return To Receive (unit):** `labelUrl` = `/returns?session=<sid>&piece=<pieceId>` — present only when
   `UntrackedUnitLinks.SCANNED_LABEL_FOR_UNIT_SQL` finds a label: the newest mismatch / needs_review item of a CLOSED session
   that scanned the unit's parcel AWB, piece available at Main with no live allocation, same variant, neither linked, the
-  unit not taken by a Receiving line. Alerts page: "Already in stock as a scanned label →" (EN + AR) next to Go.
+  unit not taken by a Receiving line. Alerts page (EN + AR, review fix 2026-11-29): with a label, "Already in stock as a
+  scanned label →" is the primary (blue) button, Go → secondary, and the note "Traced found a scanned label that may be
+  this item — check it before receiving it again." sits under the alert text; no label → the alert is unchanged.
 - **Summary screen:** a manager sees "Marked not the real piece — but this label may be an untracked item…" and "This is
   that item" on such a row (EN + AR); workers see the plain row.
 - **Out of scope:** a unit whose piece was never scanned in ANY session (no session item to link — the link table needs

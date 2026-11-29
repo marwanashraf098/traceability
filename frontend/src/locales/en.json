@@ -4311,7 +4311,8 @@
     },
     "returnToReceive": {
       "markedBy": "Marked received by {{name}} in session {{session}}",
-      "noShopifyRestock": "Don't restock it in Shopify as well."
+      "noShopifyRestock": "Don't restock it in Shopify as well.",
+      "labelFound": "Traced found a scanned label that may be this item — check it before receiving it again."
     },
     "cancelled_live_shipment": "Cancelled order, shipment still active",
     "cancelled_but_delivered": "Cancelled but delivered — reconcile"
