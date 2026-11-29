@@ -46,6 +46,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *   o4 a Lookup exchange still with the courier: the warning only — Restock without confirm works, no alert, no event
  *   o5 the request already exchanged, or a genuine request on the replacement order: no hint, no alert
  *   o6 the alert clears when the request ends (closed)
+ *   o7 the alert is raised by the SCAN — still there after Damaged, and after Not the real piece
+ *   e1 restockConfirmed refuses exactly like disposition(): no / another tenant, piece not in the session, item not
+ *      pending (no second write), session not open; a worker may restock on both
  *   k1 an ordinary return: the row and the request detail carry none of the new keys
  *   a1 app_user: hints, the confirm and the alert work under RLS; another tenant sees nothing
  */
@@ -169,7 +172,8 @@ class ReturnGradingHintsTest {
         Map<String, Object> row = row(t, s, r.piece());
         assertThat(row.get("unexpected")).as("D2 pieces stay unexpected=false").isEqualTo(false);
         Map<String, Object> hint = (Map<String, Object>) row.get("outgoingExchange");
-        assertThat(hint).containsEntry("confirmRequired", true).containsEntry("originalOrderNumber", "#O1")
+        assertThat(hint).containsEntry("confirmRequired", true).containsEntry("courier", "bosta")
+            .containsEntry("originalOrderNumber", "#O1")
             .containsEntry("requestReference", reference(rr));
         assertThat(hint.get("orderNumber")).isEqualTo(number(r.order()));
         assertThat(returnKind(r.piece())).as("the label is unchanged").isEqualTo("customer_after_delivery");
@@ -241,6 +245,9 @@ class ReturnGradingHintsTest {
         scan(t, s, r.piece());
         assertThat(jdbc.queryForObject("SELECT internal_state::text FROM shipments WHERE id = ?", String.class, r.shipment()))
             .as("G3 still marks the generic leg returned").isEqualTo("returned");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> hint = (Map<String, Object>) row(t, s, r.piece()).get("outgoingExchange");
+        assertThat(hint).as("not Bosta → \"the courier\"").containsEntry("courier", "other");
         assertThatThrownBy(() -> grade(t, s, r.piece(), "restock", null, false))
             .isInstanceOfSatisfying(ReturnSessionException.class,
                 e -> assertThat(e.details()).containsEntry("reason", "outgoing_exchange_piece"));
@@ -310,6 +317,34 @@ class ReturnGradingHintsTest {
         assertThat(alerts(t)).isEmpty();
     }
 
+    @Test
+    void o7_alertRaisedByTheScan_whateverTheGrading_damagedOrNotTheRealPiece() {
+        T t = tenant("o7");
+        UUID original = order(t, "#O7");
+        String old = deliveredPiece(t, original);
+        UUID rr = request(t, original, "pickup_booked", "replacement");
+        item(t, rr, old, "damaged");
+        R damaged = bostaReplacement(t, original, "delivered", "delivered");
+        jdbc.update("UPDATE exchanges SET return_request_id = ? WHERE id = ?", rr, damaged.exchange());
+        R mismatch = bostaReplacement(t, original, "delivered", "delivered");
+
+        UUID s = session(t);
+        assertThat(alerts(t)).isEmpty();
+        scan(t, s, damaged.piece());
+        assertThat(alerts(t)).as("the scan raises it, nothing graded yet").hasSize(1);
+
+        grade(t, s, damaged.piece(), "damaged", "Torn seam", false);
+        assertThat(status(damaged.piece())).isEqualTo("damaged");
+        assertThat(alerts(t)).as("Damaged doesn't clear it").hasSize(1);
+
+        scan(t, s, mismatch.piece());
+        assertThat(alerts(t)).as("a second new piece, its own alert").hasSize(2);
+        grade(t, s, mismatch.piece(), "mismatch", null, false);
+        assertThat(row(t, s, mismatch.piece()).get("disposition")).isEqualTo("mismatch");
+        assertThat(alerts(t)).as("Not the real piece doesn't clear it").hasSize(2)
+            .extracting(a -> a.get("piece_id")).containsExactlyInAnyOrder(damaged.piece(), mismatch.piece());
+    }
+
     // ── k1: no new keys elsewhere ──────────────────────────────────────────────
 
     @Test
@@ -326,6 +361,72 @@ class ReturnGradingHintsTest {
         assertThat(TenantContext.runAs(t.id(), () -> requestService.detail(rr))).doesNotContainKey("replacementCameBack");
         assertThat(eventMeta(piece)).doesNotContain(ReturnGradingHints.META_KEY);
         grade(t, s, piece, "restock", null, false);
+    }
+
+    // ── e1: restockConfirmed has disposition()'s entry checks ──────────────────
+
+    @Test
+    void e1_restockConfirmed_sameEntryChecksAsDisposition() throws Exception {
+        // Shape: public, the same @Transactional isolation as disposition(), the caller's role last.
+        java.lang.reflect.Method confirmed = ReturnSessionService.class.getMethod("restockConfirmed",
+            UUID.class, String.class, UUID.class, UUID.class, String.class);
+        java.lang.reflect.Method plain = ReturnSessionService.class.getMethod("disposition",
+            UUID.class, String.class, String.class, String.class, UUID.class, UUID.class, String.class);
+        var tx = org.springframework.transaction.annotation.Transactional.class;
+        assertThat(confirmed.getAnnotation(tx)).isNotNull();
+        assertThat(confirmed.getAnnotation(tx).isolation()).isEqualTo(plain.getAnnotation(tx).isolation());
+
+        T t = tenant("e1");
+        T other = tenant("e1x");
+        UUID original = order(t, "#E1");
+        UUID rr = request(t, original, "approved", "swap");
+        jdbc.update("UPDATE return_requests SET type = 'refund' WHERE id = ?", rr);
+        String a = deliveredPiece(t, original), b = deliveredPiece(t, original), stray = deliveredPiece(t, original);
+        item(t, rr, a, "damaged");
+        item(t, rr, b, "damaged");
+        UUID s = session(t);
+        scan(t, s, a);
+        scan(t, s, b);
+
+        // Tenant: no tenant context, or another tenant → refused alike. A piece not in the session → refused alike.
+        same(() -> sessions.restockConfirmed(s, a, t.location(), t.owner(), "owner"),
+             () -> sessions.disposition(s, a, "restock", null, t.location(), t.owner(), "owner"));
+        same(() -> TenantContext.runAs(other.id(), () -> sessions.restockConfirmed(s, a, t.location(), t.owner(), "owner")),
+             () -> TenantContext.runAs(other.id(), () -> sessions.disposition(s, a, "restock", null, t.location(), t.owner(), "owner")));
+        same(() -> TenantContext.runAs(t.id(), () -> sessions.restockConfirmed(s, stray, t.location(), t.owner(), "owner")),
+             () -> TenantContext.runAs(t.id(), () -> sessions.disposition(s, stray, "restock", null, t.location(), t.owner(), "owner")));
+        assertThat(status(a)).as("nothing moved").isEqualTo("return_pending_inspection");
+
+        // Role: restock has no role rule on either entry — a worker restocks.
+        TenantContext.runAs(t.id(), () -> sessions.restockConfirmed(s, a, t.location(), t.owner(), "worker"));
+        assertThat(status(a)).isEqualTo("available");
+
+        // Idempotency: the item isn't pending any more → refused alike, nothing written twice.
+        int events = jdbc.queryForObject("SELECT count(*) FROM piece_events WHERE piece_id = ?", Integer.class, a);
+        same(() -> TenantContext.runAs(t.id(), () -> sessions.restockConfirmed(s, a, t.location(), t.owner(), "owner")),
+             () -> TenantContext.runAs(t.id(), () -> sessions.disposition(s, a, "restock", null, t.location(), t.owner(), "owner")));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM piece_events WHERE piece_id = ?", Integer.class, a)).isEqualTo(events);
+
+        // Session not open → refused alike, the pending item stays pending.
+        jdbc.update("UPDATE return_sessions SET status = 'closed', closed_at = now() WHERE id = ?", s);
+        same(() -> TenantContext.runAs(t.id(), () -> sessions.restockConfirmed(s, b, t.location(), t.owner(), "owner")),
+             () -> TenantContext.runAs(t.id(), () -> sessions.disposition(s, b, "restock", null, t.location(), t.owner(), "owner")));
+        assertThat(status(b)).isEqualTo("return_pending_inspection");
+    }
+
+    /** Both calls throw the same exception class and, for an HTTP error, the same status and reason. */
+    private static void same(org.assertj.core.api.ThrowableAssert.ThrowingCallable confirmed,
+                             org.assertj.core.api.ThrowableAssert.ThrowingCallable plain) {
+        Throwable c = org.assertj.core.api.Assertions.catchThrowable(confirmed);
+        Throwable p = org.assertj.core.api.Assertions.catchThrowable(plain);
+        assertThat(c).as("restockConfirmed refuses").isNotNull();
+        assertThat(p).as("disposition refuses").isNotNull();
+        assertThat(c.getClass()).isEqualTo(p.getClass());
+        if (c instanceof org.springframework.web.server.ResponseStatusException rc) {
+            var rp = (org.springframework.web.server.ResponseStatusException) p;
+            assertThat(rc.getStatusCode()).isEqualTo(rp.getStatusCode());
+            assertThat(rc.getReason()).isEqualTo(rp.getReason());
+        }
     }
 
     // ── a1: app_user ───────────────────────────────────────────────────────────

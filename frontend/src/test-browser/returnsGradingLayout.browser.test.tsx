@@ -45,7 +45,7 @@ const row = (id: string, over: Record<string, unknown> = {}) => ({ id: `it-${id}
 const ITEMS = [
   row('d', { barcode: 'G004211', replacementDefect: { reason: 'damaged', requestReference: 'RR-7K3F9M' } }),
   row('o', { barcode: 'G004212', order_number: 'EXC-4955034034',
-    outgoingExchange: { orderNumber: 'EXC-4955034034', originalOrderNumber: '#1047', requestReference: 'RR-7K3F9M', confirmRequired: true } }),
+    outgoingExchange: { orderNumber: 'EXC-4955034034', originalOrderNumber: '#1047', requestReference: 'RR-7K3F9M', confirmRequired: true, courier: 'bosta' } }),
   row('w', { barcode: 'G004213', order_number: 'EXC-RR-1',
     outgoingExchange: { orderNumber: 'EXC-RR-1', originalOrderNumber: '#1052', requestReference: 'RR-2B8D4Q', confirmRequired: false } }),
 ]

@@ -99,8 +99,8 @@ public final class ReturnGradingHints {
 
     /**
      * The session row's {@code outgoingExchange} hint (null when the scan recorded none): replacement order number,
-     * the original order number, the request reference (none for a dashboard exchange) and {@code confirmRequired}
-     * (= delivered).
+     * the original order number, the request reference (none for a dashboard exchange), {@code confirmRequired}
+     * (= delivered) and {@code courier} ('bosta' | 'other' — the replacement's newest forward leg, for the wording).
      */
     public static Map<String, Object> outgoingHint(JdbcTemplate jdbc, UUID tenantId, UUID sessionId, String pieceId) {
         List<Map<String, Object>> rows = jdbc.queryForList(
@@ -108,12 +108,14 @@ public final class ReturnGradingHints {
             "SELECT (ox.ox->>'delivered')::boolean AS delivered, " +
             "       (SELECT mo.number FROM merchant_orders mo WHERE mo.id = (ox.ox->>'order_id')::uuid AND mo.tenant_id = ?) AS replacement_number, " +
             "       rr.reference, " +
+            "       (SELECT s.provider FROM shipments s WHERE s.order_id = (ox.ox->>'order_id')::uuid AND s.tenant_id = ? " +
+            "          AND " + OrderLineFreeze.newestForwardLegSql("s") + ") AS provider, " +
             "       (SELECT mo.number FROM merchant_orders mo WHERE mo.tenant_id = ? " +
             "          AND mo.id = COALESCE(rr.order_id, x.matched_order_id)) AS original_number " +
             "FROM ox " +
             "LEFT JOIN return_requests rr ON rr.id = (ox.ox->>'request_id')::uuid AND rr.tenant_id = ? " +
             "LEFT JOIN exchanges x ON x.id = (ox.ox->>'exchange_id')::uuid AND x.tenant_id = ?",
-            pieceId, tenantId, sessionId.toString(), tenantId, tenantId, tenantId, tenantId);
+            pieceId, tenantId, sessionId.toString(), tenantId, tenantId, tenantId, tenantId, tenantId);
         if (rows.isEmpty()) return null;
         Map<String, Object> r = rows.get(0);
         Map<String, Object> hint = new LinkedHashMap<>();
@@ -121,6 +123,8 @@ public final class ReturnGradingHints {
         hint.put("originalOrderNumber", r.get("original_number"));
         hint.put("requestReference", r.get("reference"));
         hint.put("confirmRequired", Boolean.TRUE.equals(r.get("delivered")));
+        // Who said "delivered": the replacement's newest forward leg — 'bosta' names Bosta, anything else "the courier".
+        hint.put("courier", "bosta".equals(r.get("provider")) ? "bosta" : "other");
         return hint;
     }
 

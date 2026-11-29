@@ -169,6 +169,8 @@ interface SessionItem {
     requestReference: string | null
     /** The replacement was delivered: Restock asks first (the backend refuses it without confirm). */
     confirmRequired: boolean
+    /** Who marked it delivered — 'bosta' names Bosta in the warning, 'other' says "the courier". */
+    courier?: 'bosta' | 'other'
   }
 }
 
@@ -1223,7 +1225,8 @@ function OpenSessionScreen({ sessionId, onExit, onStartNew }: {
                   <div className="min-w-0">
                     <p className="text-small font-semibold text-critical-text">{t('returns.grading.outgoingTitle')}</p>
                     <p className="text-caption text-muted">
-                      {t(outgoing.confirmRequired ? 'returns.grading.outgoingDelivered' : 'returns.grading.outgoingNotDelivered', {
+                      {t(!outgoing.confirmRequired ? 'returns.grading.outgoingNotDelivered'
+                        : outgoing.courier === 'bosta' ? 'returns.grading.outgoingDelivered' : 'returns.grading.outgoingDeliveredCourier', {
                         order: outgoing.originalOrderNumber ?? '',
                         ref: outgoing.requestReference ? ` · ${outgoing.requestReference}` : '',
                       })}

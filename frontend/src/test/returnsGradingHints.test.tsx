@@ -65,7 +65,8 @@ beforeEach(() => {
   refuse = null
   items = [
     row('d', { replacementDefect: { reason: 'damaged', requestReference: 'RR-7K3F9M' } }),
-    row('o', { outgoingExchange: { orderNumber: 'EXC-4955', originalOrderNumber: '#1047', requestReference: 'RR-7K3F9M', confirmRequired: true } }),
+    row('o', { outgoingExchange: { orderNumber: 'EXC-4955', originalOrderNumber: '#1047', requestReference: 'RR-7K3F9M', confirmRequired: true, courier: 'bosta' } }),
+    row('g', { outgoingExchange: { orderNumber: 'EXC-RR-2', originalOrderNumber: '#1049', requestReference: 'RR-5H2K7P', confirmRequired: true, courier: 'other' } }),
     row('w', { outgoingExchange: { orderNumber: 'EXC-RR-1', originalOrderNumber: '#1048', requestReference: 'RR-2B8D4Q', confirmRequired: false } }),
     row('p'),
   ]
@@ -118,7 +119,10 @@ describe('D2 — the exchange\'s outgoing piece', () => {
     const user = await open()
     const r = screen.getByTestId('item-piece-o')
     expect(within(r).getByTestId('outgoing-piece-o')).toHaveTextContent('This is the new piece sent to the customer, not the one coming back.')
-    expect(within(r).getByTestId('outgoing-piece-o')).toHaveTextContent('replacement for order #1047 · RR-7K3F9M, delivered to the customer')
+    expect(within(r).getByTestId('outgoing-piece-o')).toHaveTextContent(
+      "replacement for order #1047 · RR-7K3F9M. Bosta marked it delivered, but it came back — the customer didn't get it.")
+    expect(screen.getByTestId('outgoing-piece-g')).toHaveTextContent(
+      "replacement for order #1049 · RR-5H2K7P. The courier marked it delivered, but it came back — the customer didn't get it.")
     expect(before(within(r).getByTestId('restock-piece-o'), within(r).getByTestId('damage-piece-o'))).toBe(true)
     await user.click(btn(r, 'restock-piece-o'))
     expect(within(r).getByTestId('restock-confirm-piece-o')).toHaveTextContent('Restock it anyway?')
