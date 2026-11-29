@@ -218,7 +218,7 @@ A customer whose item arrived damaged / faulty or wrong can ask for the SAME var
   locales do. Vite browser mode can only write screenshots inside the project (server.fs).
 
 **Encryption key rotation K3 — legacy key removed, v2 only (2026-11-29; branch `feat/k3-remove-legacy-key` off
-origin/main 761d1792, worktree ../traceability-k3; NO migration; NOT merged, NOT deployed).** Pre-state (Marawan, prod
+origin/main 761d1792; merged to main ed3f581c; NO migration; DEPLOYED + VERIFIED 2026-11-29 17:34).** Pre-state (Marawan, prod
 DB 2026-11-29 16:07): 0 legacy values in every encrypted column incl. shopify_pending_links, 0 Bosta auth failures since
 K2, no stuck webhooks; prod has `APP_ENCRYPTION_WRITE_VERSION=v2` + `APP_ENCRYPTION_KEY_V2`, no `APP_ENCRYPTION_KEY`.
 - `EncryptionService`: one key (`app.encryption-key-v2` / `APP_ENCRYPTION_KEY_V2`), constructor takes only it. Writes are
@@ -240,9 +240,15 @@ K2, no stuck webhooks; prod has `APP_ENCRYPTION_WRITE_VERSION=v2` + `APP_ENCRYPT
   still polls; legacy refund golden refused through `RefundDetailsCipher`.
 - **Gotcha: local dev `.env` needs its own `APP_ENCRYPTION_KEY_V2`** (the main checkout's .env has none) or the app
   won't start; old local zero-key rows then read as "legacy format no longer supported" (reconnect locally).
-- **Next:** deploy per the K3 runbook (pre-check legacy = 0 → deploy → startup line + 0 "Decryption failed" at 15 / 60
-  min → drop APP_ENCRYPTION_WRITE_VERSION from .env + recreate → `step=drop`). Rollback target: 1ddae462 or later
-  (reads v2); never below K1.
+- **LIVE (Marawan, 2026-11-29):** main ed3f581c deployed 17:34 — only K3 shipped (V249 was already applied earlier).
+  Startup: `Encryption key ring: v2 only (legacy format refused), V2 key configured: yes`. 15-min check: 0 "Decryption
+  failed"; DB since deploy: 20 Bosta accounts polled, 289 shipment updates, 333 Shopify webhooks, 0 Bosta auth failures,
+  0 stuck webhooks, 0 legacy values. Backup table `ops_backup_20261128_ciphertexts` dropped (`step=drop`,
+  backup_dropped = t), confirmed gone. Rollback target: 1ddae462 or later (reads v2); never below K1 — a rollback to a
+  K2 image needs `APP_ENCRYPTION_WRITE_VERSION=v2` back in .env first.
+- **Key rotation workstream (K1 → K2 → K3) COMPLETE**, except one line:
+  - **Pending (tonight):** remove `APP_ENCRYPTION_WRITE_VERSION` from the prod .env, then
+    `docker compose -f deploy/docker-compose.yml up -d --force-recreate app` (the var is already ignored by K3).
 
 **Encryption key rotation K2b — one-off re-encryption (2026-11-28; branch `feat/re-encryption` off origin/main
 8736f2ef; NO migration; merged to main 1ddae462; LIVE IN PROD and verified 2026-11-28).** K1 is live in prod since
@@ -367,7 +373,7 @@ K1 key ring (this) → K2 writes v2 + one-off re-encryption job → K3 legacy ke
   run under ~97 load from three other worktrees' suites lost PortalCustomAddressTest to a 3393 s class run; green on
   the quiet machine.)
 - **Done:** K1 deployed (V2 key added to .env on the server, recreated, verified by length / log line only, key stored
-  offline). K2 built, deployed and verified — see the K2b entry above. **K3:** remove the legacy path (next).
+  offline). K2 built, deployed and verified — see the K2b entry above. **K3:** deployed + verified 2026-11-29 (see the K3 entry) — workstream complete except the .env cleanup.
 - Exposure (Step 0): anyone with a DB copy could decrypt everything above. Recommended: rotate Bosta API keys; check
   for remaining custom-app `api_secret_encrypted` rows (rotate or upgrade to OAuth); Shopify OAuth tokens rotate on
   refresh (to confirm). Open: where DB copies exist (decides whether refund details need a formal assessment).
