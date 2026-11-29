@@ -4,6 +4,35 @@
 
 ## Current state
 
+**S0 — security hygiene before billing (2026-11-29; branch `feat/s0-security-hygiene`, worktree ../traceability-s0,
+from origin/main 63085a90; NO migration; NOT committed, NOT merged, NOT deployed — runbook
+`docs/runbooks/s0-security-hygiene-deploy.md`).** EncryptionService untouched.
+- **`TRACED_ENVIRONMENT`** (`traced.environment`, production | local, default local; any other value refuses):
+  `security.TracedEnvironmentPostProcessor` (EnvironmentPostProcessor, META-INF/spring.factories — runs before any
+  bean / DB / logging). Production refuses when JWT_SECRET or SHOPIFY_CLIENT_SECRET is blank, the application.yml dev
+  default or < 32 chars, or APP_DB_PASSWORD / FLYWAY_DB_PASSWORD is blank / `postgres` (a non-default `password=` in
+  the JDBC URL counts). Message names the variable + reason, never the value.
+- **Logging:** production → `com.traceability` INFO (added after the OS env, so an explicit
+  LOGGING_LEVEL_COM_TRACEABILITY still wins); local stays DEBUG.
+- **Mail:** `EmailGatewayConfig.loggingEmailGateway` refuses in production (no SPRING_MAIL_HOST → the log-only gateway
+  would log sign-in links / reset codes).
+- **Provider bodies:** `ApiExceptionHandler` SHOPIFY_NEEDS_REAUTH / SHOPIFY_STORE_DISCONNECTED now return a fixed
+  message + `correlationId` (= X-Request-Id); the exception text (it carried Shopify's response body) goes to the log
+  only. The `error` codes are unchanged (the frontend reads only those; Fulfill shows the new generic text).
+- **nginx:** `location ~ ^/billing/return/?$` proxies like `/`, logs with `log_format billing_return` (`$uri`, no query,
+  no referer), Referrer-Policy no-referrer, server headers re-added. Tested in nginx:1.27-alpine on deploy_internal.
+- **Magic link log (added on approval, 2026-11-30):** `SmtpEmailGateway.sendMagicLink` logs only "magic link email
+  requested" (no URL, token or address); it still never sends (only caller `MagicLinkService.issueMagicLink`, no
+  application caller — dead).
+- **Tests:** TracedEnvironmentGuardTest (11), EmailGatewayProductionTest (3), ProviderErrorBodyTest (2),
+  SmtpMagicLinkLogTest (1); revert-to-confirm R1–R8 each went red. Full suite 5153 run: ExchangeBackfillTest
+  (expected) + 2 class errors (FulfillmentTrackingCaptureTest, ReturnLegScanAsTruthTest — Flyway "connection attempt
+  failed" in a 1h45 loaded run; both 17/17 green alone).
+- **Merged to main 2026-11-30, NOT deployed.**
+- **Findings (not changed):** the nginx error_log can still carry the request
+  line on an upstream error; whether prod has SPRING_MAIL_HOST is unknown — if not, reset codes are logged today and
+  the new build refuses (runbook pre-check catches it).
+
 **Analytics remaining bugs — 6 slices of the 2026-11-28 Step 0 (2026-11-29; branch `analytics/remaining-bugs`, worktree
 ../traceability-remaining-bugs, rebased on main 761d1792; MIGRATION V249 (data only; free on main, every remote branch
 and prod at V248 when checked); NOT merged, NOT deployed — waiting for Marawan's review).**

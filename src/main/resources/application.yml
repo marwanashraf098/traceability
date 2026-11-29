@@ -116,6 +116,10 @@ portal:
 # One-time all-statuses catalog re-import for stores connected before 2026-09-29
 # (CatalogBackfillJob). Kill switch: TRACED_CATALOG_BACKFILL_ENABLED=false.
 traced:
+  # TRACED_ENVIRONMENT: production | local (default local). Production refuses to start on a missing / dev-default /
+  # too-short JWT_SECRET or SHOPIFY_CLIENT_SECRET, a dev-default DB password, or no mail (spring.mail.host), and logs
+  # com.traceability at INFO instead of the DEBUG below (TracedEnvironmentPostProcessor, EmailGatewayConfig).
+  environment: ${TRACED_ENVIRONMENT:local}
   # Bazar B9a (BazarSignup): gates the bazar setup wizard for a signup with intent 'bazar' (/signup?for=bazar, or
   # "Sell at a bazar" in the App Store onboarding form). Off = /bazar-setup answers 404. tenants.bazar_enabled itself
   # is on by default since V244 (not set at signup any more).
@@ -549,6 +553,7 @@ org:
 
 logging:
   level:
+    # DEBUG for local only — TRACED_ENVIRONMENT=production sets INFO (TracedEnvironmentPostProcessor).
     com.traceability: DEBUG
     org.flywaydb: INFO
   pattern:

@@ -35,7 +35,8 @@ public class SmtpEmailGateway implements EmailGateway {
     public void sendMagicLink(String toEmail, String magicLink) {
         // Left as a log-only stub deliberately — not rerouted through send() this pass
         // (that touches a working auth path; a separate follow-up).
-        log.info("SMTP send magic link to={} from={} link={}", toEmail, fromAddress, magicLink);
+        // S0 (2026-11-30): never log the link, its token or the address — SmtpMagicLinkLogTest.
+        log.info("magic link email requested");
     }
 
     @Override

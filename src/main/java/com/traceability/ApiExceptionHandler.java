@@ -60,7 +60,17 @@ public class ApiExceptionHandler {
 
     record CommittedErrorBody(String error, String orderId, String orderNumber) {}
 
-    record ReauthErrorBody(String error, String message, String shop) {}
+    // S0 (2026-11-29): `message` is a fixed text — never the exception's message, which can carry a provider
+    // response body (e.g. Shopify's client-credentials rejection). The detail is logged with the correlation id
+    // (X-Request-Id, CorrelationIdFilter), which the body also carries so support can find the log line.
+    record ReauthErrorBody(String error, String message, String shop, String correlationId) {}
+
+    static final String REAUTH_MESSAGE = "Shopify needs this store to be reconnected.";
+    static final String DISCONNECTED_MESSAGE = "This Shopify store is disconnected.";
+
+    private static String correlationId() {
+        return org.slf4j.MDC.get(com.traceability.web.CorrelationIdFilter.MDC_KEY);
+    }
 
     record AwbMismatchBody(
             String code,
@@ -236,17 +246,17 @@ public class ApiExceptionHandler {
     }
 
     // Shopify token is stale or lacks required scopes. Returning 403 with JSON so the UI can
-    // display a reconnect prompt instead of a generic error screen. The message field forwards
-    // the exception detail (e.g. which scope was missing or why Shopify rejected the token)
-    // so the root cause is visible in the response without digging through server logs.
+    // display a reconnect prompt instead of a generic error screen. The detail (which scope was
+    // missing, why Shopify rejected the token) is in the log line only — see ReauthErrorBody.
     @ExceptionHandler(ShopifyStoreNeedsReauthException.class)
     ResponseEntity<ReauthErrorBody> handleShopifyNeedsReauth(ShopifyStoreNeedsReauthException ex) {
         log.warn("Shopify store needs reauth: {}", ex.getMessage());
         return ResponseEntity.status(HttpStatus.FORBIDDEN)
             .body(new ReauthErrorBody(
                 "SHOPIFY_NEEDS_REAUTH",
-                ex.getMessage(),
-                ex.getShopDomain()));
+                REAUTH_MESSAGE,
+                ex.getShopDomain(),
+                correlationId()));
     }
 
     // Mirrors ShopifyStoreNeedsReauthException above — thrown by ShopifyTokenProvider.getValidToken()
@@ -258,8 +268,9 @@ public class ApiExceptionHandler {
         return ResponseEntity.status(HttpStatus.CONFLICT)
             .body(new ReauthErrorBody(
                 "SHOPIFY_STORE_DISCONNECTED",
-                ex.getMessage(),
-                ex.getShopDomain()));
+                DISCONNECTED_MESSAGE,
+                ex.getShopDomain(),
+                correlationId()));
     }
 
     // Shopify session-token exchange returned 4xx — the session token was rejected by Shopify.
