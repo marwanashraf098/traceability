@@ -652,7 +652,7 @@ class AnalyticsOutcomesTest {
 
         UUID approx = t.variant("Approx", "300.00");
         UUID o2 = t.order("bosta");
-        UUID oi2 = t.line(o2, approx, SEQ.incrementAndGet(), 2, 2, null);            // no REST price → 300
+        UUID oi2 = t.line(o2, approx, SEQ.incrementAndGet(), 2, 2, null);            // no REST price → price unknown, 0
         t.forward(o2, 10, "delivered", "Cairo");
         t.untrackedItem(t.request(o2, "refund"), approx, oi2, 1, "done");
 
@@ -662,9 +662,9 @@ class AnalyticsOutcomesTest {
         assertThat(dec(r, "returnedRevenue")).isEqualByComparingTo("450.00");
         assertThat(dec(r, "netRevenue")).isEqualByComparingTo("450.00");
         Map<String, Object> a = row(body, approx);
-        assertThat(dec(a, "returnedRevenue")).isEqualByComparingTo("300.00");
+        assertThat(dec(a, "returnedRevenue")).isEqualByComparingTo("0.00");
         assertThat(n(a, "approximateLines")).isEqualTo(1);
-        assertThat(dec(totals(body), "returnedRevenue")).isEqualByComparingTo("750.00");
+        assertThat(dec(totals(body), "returnedRevenue")).isEqualByComparingTo("450.00");
     }
 
     // ── Shopify refunds vs sold quantity ─────────────────────────────────────

@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { getConnections } from '../../api'
+import { getConnections, getCourierSettings } from '../../api'
 import {
   getInventorySyncStatus, getSalesVariants, type CostCoverage, type InventorySyncStatus, type PeriodParams,
 } from '../../analyticsApi'
@@ -16,10 +16,21 @@ export const OTHER_CARRIER_BANNER_SHARE = 0.05
 
 export function useMerchant() {
   const connections = useAnalyticsQuery('connections', () => getConnections())
+  const noBosta = connections.data != null && !connections.data.bosta.connected
+  // 2026-11-28: only a store without Bosta asks whether it ships with its own courier (Settings → Couriers) — a
+  // Bosta store makes no extra request and sees exactly what it saw before.
+  const couriers = useAnalyticsQuery(noBosta ? 'courier-settings' : null, () => getCourierSettings())
+  const couriersKnown = !noBosta || couriers.data != null || couriers.error != null
+  const ownCourier = noBosta && couriers.data?.enabled === true
+  const ready = connections.data != null && couriersKnown
   return {
-    /** Known only once /connections answered. */
-    ready: connections.data != null,
-    noBosta: connections.data != null && !connections.data.bosta.connected,
+    /** Known only once /connections (and, without Bosta, the courier settings) answered. */
+    ready,
+    noBosta,
+    /** No Bosta account, but the other-couriers switch is on: deliveries are measured from its own courier's legs. */
+    ownCourier,
+    /** Known and nothing measures deliveries (no Bosta, no own courier): realized figures can't be shown. */
+    deliveryUnmeasured: ready && noBosta && !ownCourier,
   }
 }
 

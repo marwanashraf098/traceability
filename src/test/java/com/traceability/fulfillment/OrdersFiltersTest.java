@@ -548,4 +548,68 @@ class OrdersFiltersTest {
             att.size(), (t1 - t0) / 1_000_000, (t2 - t1) / 1_000_000, (t3 - t2) / 1_000_000, (t4 - t3) / 1_000_000);
         assertThat(page.counts().all()).isPositive();
     }
+
+    // ── f9: cancelled in Shopify after the parcel came back (2026-11-28) ─────
+
+    private UUID cancelledInShopify(Shop s, String number, String status) {
+        return jdbc.queryForObject(
+            "INSERT INTO orders (tenant_id, store_id, external_id, number, status, customer_name, customer_phone, " +
+            "    payment_method, cod_amount, placed_at, raw) " +
+            "VALUES (?, ?, ?, ?, ?::order_status, 'Mona Said', '01022334455', 'cod', 540, now() - interval '3 days', " +
+            "    '{\"cancelled_at\":\"2026-11-20T10:15:00+02:00\",\"cancel_reason\":\"customer\"}'::jsonb) RETURNING id",
+            UUID.class, s.id(), s.store(), "gid://shopify/Order/" + RND.nextInt(1_000_000_000), number, status);
+    }
+
+    @Test
+    void f9_cancelledInShopifyAfterReturn_isInCancelled_withItsCancelTime_otherLegsKeepTheirTab() {
+        Shop a = shop("OF-f9-A"), b = shop("OF-f9-B");
+        // Refused → Return to Origin → cancelled in Shopify: status stays new / awaiting_pickup.
+        UUID rto = cancelledInShopify(a, "#RC1", "awaiting_pickup"); leg(a, rto, "bosta", "returned", false);
+        UUID cxl = cancelledInShopify(a, "#RC2", "new"); leg(a, cxl, "bosta", "cancelled", false);
+        UUID lost = cancelledInShopify(a, "#RC3", "awaiting_pickup"); leg(a, lost, "bosta", "lost", false);
+        // Still with the courier / delivered / never shipped: keep their tab (the alerts need action there).
+        UUID flying = cancelledInShopify(a, "#RC4", "awaiting_pickup"); leg(a, flying, "bosta", "with_courier", false);
+        UUID deliv = cancelledInShopify(a, "#RC5", "awaiting_pickup"); leg(a, deliv, "bosta", "delivered", false);
+        UUID noLeg = cancelledInShopify(a, "#RC6", "new");
+        UUID gen = cancelledInShopify(a, "#RC7", "awaiting_pickup"); leg(a, gen, "generic", "returned", false);
+        // Same-tenant controls: a returned order Shopify did NOT cancel; an order Traced cancelled.
+        UUID ret = order(a, "#R9", "awaiting_pickup"); leg(a, ret, "bosta", "returned", false);
+        UUID own = cancelledInShopify(a, "#C9", "cancelled");
+        // Another tenant's refused-and-cancelled order.
+        UUID other = cancelledInShopify(b, "#RCB", "awaiting_pickup"); leg(b, other, "bosta", "returned", false);
+
+        Map<String, Set<String>> byTab = new HashMap<>();
+        for (String t : SHIPPING) byTab.put(t, idsOf(list(a, t, null, null, null, null, "all", null, null, false)));
+        Map<UUID, String> expect = new LinkedHashMap<>();
+        expect.put(rto, "cancelled"); expect.put(cxl, "cancelled"); expect.put(lost, "cancelled");
+        expect.put(flying, "inTransit"); expect.put(deliv, "delivered"); expect.put(noLeg, "toShip");
+        expect.put(gen, "cancelled"); expect.put(ret, "returned"); expect.put(own, "cancelled");
+        expect.forEach((id, tab) -> {
+            List<String> in = SHIPPING.stream().filter(t -> byTab.get(t).contains(id.toString())).toList();
+            assertThat(in).as("order %s", id).containsExactly(tab);
+        });
+        assertThat(byTab.get("cancelled")).doesNotContain(other.toString());
+
+        // Counts == list, both tenants.
+        OrderTabCounts ca = as(a, () -> controller.counts(null, null, null, null, "all", true));
+        assertThat(ca.cancelled()).isEqualTo(5);
+        assertThat(ca.returned()).isEqualTo(1);
+        assertThat(list(a, "cancelled", null, null, null, null, "all", null, null, true).total()).isEqualTo(5);
+        assertThat(as(b, () -> controller.counts(null, null, null, null, "all", true)).cancelled()).isEqualTo(1);
+
+        // The chip's cancel time: only on rows in Cancelled through Shopify's cancel (never on a Traced-cancelled one,
+        // never on rows in another tab).
+        Map<String, Instant> chip = new HashMap<>();
+        list(a, "all", null, null, null, null, "all", null, null, false).items()
+            .forEach(i -> chip.put(i.id(), i.shopifyCancelledAt()));
+        Instant at = Instant.parse("2026-11-20T08:15:00Z");
+        assertThat(chip.get(rto.toString())).isEqualTo(at);
+        assertThat(chip.get(cxl.toString())).isEqualTo(at);
+        assertThat(chip.get(lost.toString())).isEqualTo(at);
+        assertThat(chip.get(gen.toString())).isEqualTo(at);
+        for (UUID none : List.of(flying, deliv, noLeg, ret, own)) assertThat(chip.get(none.toString())).as("%s", none).isNull();
+
+        // Never pickable: the status is untouched and the latest forward leg is past 'created'.
+        assertThat(jdbc.queryForObject("SELECT status::text FROM orders WHERE id = ?", String.class, rto)).isEqualTo("awaiting_pickup");
+    }
 }

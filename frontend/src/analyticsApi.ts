@@ -239,6 +239,8 @@ export interface StockSummary {
   valueAtPrice: number; valueAtCost: number | null; costedVariants: number; variantsInStock: number
   avgDaysInStock: number | null; ageBuckets: AgeBucket[]; onHold: number; damaged: Valued; lostThisPeriod: Valued
   piecesMovedFourPlus: number; trust: StockTrust; lowTrust: boolean
+  /** 2026-11-28: available pieces with a cost — valueAtCost covers only these. */
+  costedPieces: number
 }
 export type StockSource = 'pieces' | 'shopify'
 export interface VariantStock {
@@ -248,6 +250,8 @@ export interface VariantStock {
   returnedUnits90: number; exchangedUnits90: number; topReturnReason: string | null; runningLow: boolean
   /** V248 — defect replacements (the same item again), counted apart from exchanges. */
   replacedUnits90?: number
+  /** 2026-11-28 — delivered units over the same 90 days as the returns (absent when 0). */
+  deliveredUnits90?: number
   deadStock: boolean; stockValue: number | null; valueAtCost: boolean; shopifyAvailable: number | null
   stockUsed: number; stockSource: StockSource
 }
@@ -256,6 +260,8 @@ export type StockFilter = 'all' | 'running_low' | 'dead_stock'
 export interface StockVariants {
   hasPieces: boolean; asOf: string; trustLevel: TrustLevel; stockSource: StockSource; sort: string; filter: string
   total: number; variants: VariantStock[]
+  /** 2026-11-28: dead-stock variants over every variant (not only the rows returned). */
+  deadStockCount: number
 }
 export interface RestockItem {
   variantId: string; productTitle: string; variantTitle: string; sku: string | null; velocityPerDay: number | null
@@ -433,7 +439,11 @@ export interface SkuProfit {
   shippingIncome: number
 }
 export type SkuProfitSort = 'trueNet' | 'realized' | 'margin'
-export interface ProfitSkus { range: Range; coverage: CostCoverage; sort: string; total: number; skus: SkuProfit[] }
+export interface ProfitSkus {
+  range: Range; coverage: CostCoverage; sort: string; total: number; skus: SkuProfit[]
+  /** 2026-11-28: over every SKU (not only the rows returned) — best absent when nothing is costed. */
+  best?: SkuProfit; losingCount: number
+}
 
 export type SyncFieldStatus = 'never' | 'ok' | 'access_denied' | 'error'
 export interface InventorySyncStatus {

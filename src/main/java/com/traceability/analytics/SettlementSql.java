@@ -43,17 +43,30 @@ final class SettlementSql {
      * that booked it (by its tracking number, or by the exchanges row's return_request_id). Only a
      * real merchant order counts (never an internal:* order, never a portal pre-connect row) and
      * never the leg's own order. NULL = not an exchange trip, or no original found ("unmatched" —
-     * it stays on its EXC order). Callers never re-derive this.
+     * it stays on its EXC order). Since 2026-11-28 also a leg on a Shopify-native exchange's shadow order
+     * ({@link #shadowOriginal}). Callers never re-derive this.
      */
     static String exchangeOriginal(String s) {
         String match = "xe.tenant_id = " + s + ".tenant_id AND xe.tracking_number = " + s + ".tracking_number";
-        return " (CASE WHEN " + s + ".type_code = '30' THEN (SELECT xo.id FROM merchant_orders xo WHERE xo.id = COALESCE("
+        return " COALESCE((CASE WHEN " + s + ".type_code = '30' THEN (SELECT xo.id FROM merchant_orders xo WHERE xo.id = COALESCE("
             + "(SELECT xe.matched_order_id FROM exchanges xe WHERE " + match + "), "
             + "(SELECT xr.order_id FROM return_requests xr WHERE xr.tenant_id = " + s + ".tenant_id "
             + "    AND xr.bosta_tracking_number = " + s + ".tracking_number), "
             + "(SELECT xr.order_id FROM exchanges xe JOIN return_requests xr ON xr.id = xe.return_request_id "
             + "    WHERE " + match + ")) "
-            + " AND xo.external_id NOT LIKE 'internal:%' AND xo.id <> " + s + ".order_id) END) ";
+            + " AND xo.external_id NOT LIKE 'internal:%' AND xo.id <> " + s + ".order_id) END), "
+            + shadowOriginal(s) + ") ";
+    }
+
+    /**
+     * 2026-11-28 (#16, approved): a Bosta leg on a Shopify-native exchange's shadow order
+     * ({@code internal:shopify-exchange:}, S3d links its Send / exchange trip there) belongs to the shadow's ORIGINAL
+     * order (shopify_exchange_shadows.original_order_id) — a real merchant order only. NULL for any other leg.
+     */
+    static String shadowOriginal(String s) {
+        return " (SELECT so.id FROM shopify_exchange_shadows sh JOIN merchant_orders so ON so.id = sh.original_order_id "
+            + " WHERE sh.tenant_id = " + s + ".tenant_id AND sh.order_id = " + s + ".order_id "
+            + "   AND so.external_id NOT LIKE 'internal:%') ";
     }
 
     /** The order a leg's money is shown on: its exchange original ({@link #exchangeOriginal}), else its own order. */
@@ -69,7 +82,8 @@ final class SettlementSql {
     static final String EXCHANGE_TRIPS =
         " AS MATERIALIZED (SELECT t.shipment_id, t.original_id FROM ("
         + " SELECT s.id AS shipment_id, " + exchangeOriginal("s") + " AS original_id "
-        + " FROM shipments s WHERE s.tenant_id = ? AND s.provider = 'bosta' AND s.type_code = '30') t "
+        + " FROM shipments s WHERE s.tenant_id = ? AND s.provider = 'bosta' AND (s.type_code = '30' "
+        + "   OR EXISTS (SELECT 1 FROM shopify_exchange_shadows sx WHERE sx.tenant_id = s.tenant_id AND sx.order_id = s.order_id))) t "
         + " WHERE t.original_id IS NOT NULL) ";
 
     /** Bosta charges for the leg (slice 7's rule): settled, or not cancelled / terminated before pickup. */
@@ -104,11 +118,23 @@ final class SettlementSql {
      * (text[] each). Use with {@link #POST_FLOOR}.
      */
     static String floorJoin(String s) {
-        return " JOIN merchant_orders fo ON fo.id = " + s + ".order_id "
+        return " JOIN merchant_orders fo ON fo.id = " + s + ".order_id " + FLOOR_STORE_JOIN;
+    }
+
+    /**
+     * {@link #floorJoin} for the Money pages (2026-11-28, #16): over {@code warehouse_orders} — every order but the
+     * returns-portal pre-connect rows — so a Bosta leg on a Shopify-native exchange's shadow order is not dropped (its
+     * money is shown on the original, {@link #shadowOriginal}). Portal pre-connect rows stay out. SettlementRefreshJob
+     * keeps {@link #floorJoin}.
+     */
+    static String moneyFloorJoin(String s) {
+        return " JOIN warehouse_orders fo ON fo.id = " + s + ".order_id " + FLOOR_STORE_JOIN;
+    }
+
+    private static final String FLOOR_STORE_JOIN = ""
             + " JOIN stores fst ON fst.id = fo.store_id "
             + " LEFT JOIN unnest(?::text[], ?::text[]) AS fov(shop_domain, floor_day) "
             + "        ON fov.shop_domain = lower(fst.shop_domain) ";
-    }
 
     static final String POST_FLOOR =
         " (COALESCE(fst.orders_ingest_from, (fov.floor_day::date::timestamp AT TIME ZONE 'Africa/Cairo')) IS NULL "
@@ -152,9 +178,14 @@ final class SettlementSql {
             + " AND " + lastChange + " < " + now + " - interval '7 days') ";
     }
 
-    /** Booked, never picked up (slice 3): a forward leg still 'created' 7 days after it was booked. */
+    /**
+     * Booked, never picked up (slice 3): a forward leg still 'created' 7 days after it was booked. 2026-11-28 (#19,
+     * approved): never a leg Bosta no longer has — confirmed deleted (provider_deleted_at) or suspected
+     * (provider_not_found_at); such a leg leaves this list only (one that is with the courier stays in transit).
+     */
     static String neverPickedUp(String s, String now) {
         return " (" + s + ".shipment_leg = 'forward' AND " + s + ".internal_state = 'created' "
+            + " AND " + s + ".provider_not_found_at IS NULL AND " + s + ".provider_deleted_at IS NULL "
             + " AND " + s + ".created_at < " + now + " - interval '7 days') ";
     }
 

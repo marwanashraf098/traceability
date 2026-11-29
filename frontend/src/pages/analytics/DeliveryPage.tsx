@@ -87,13 +87,16 @@ export default function DeliveryPage() {
   const label = useGroupLabel()
   const ck = JSON.stringify({ ...s.params, c: s.compare })
   const cq = { ...s.params, compare: s.compare }
-  const on = merchant.ready && !merchant.noBosta
+  // 2026-11-28: a store shipping with its own courier gets the page too (its legs decide the outcome); the Bosta-only
+  // customers-to-watch list keeps needing Bosta.
+  const on = merchant.ready && !merchant.deliveryUnmeasured
+  const bostaOn = merchant.ready && !merchant.noBosta
 
   const summary = useAnalyticsQuery(on ? `delivery-summary:${ck}` : null, sig => getDeliverySummary(cq, sig))
   const reasons = useAnalyticsQuery(on ? `failure-reasons:${ck}` : null, sig => getFailureReasons(cq, sig))
   const byGov = useAnalyticsQuery(on ? `breakdown:governorate:${ck}` : null, sig => getRevenueBreakdown({ ...cq, by: 'governorate' }, sig))
   const extras = useAnalyticsQuery(on ? `product-extras:${ck}` : null, sig => getProductExtras(cq, sig))
-  const watch = useAnalyticsQuery(on ? 'customer-watch' : null, sig => getCustomerWatch(sig))
+  const watch = useAnalyticsQuery(bostaOn ? 'customer-watch' : null, sig => getCustomerWatch(sig))
 
   const cur = summary.data?.current, prev = summary.data?.previous
   const loading = !summary.data && !summary.error
@@ -107,7 +110,7 @@ export default function DeliveryPage() {
     <div data-testid="analytics-delivery" className="max-w-[1400px]">
       <AnalyticsPageHeader title={t('analytics.pages.delivery.title')} subtitle={t('analytics.pages.delivery.subtitle')} showMode={on} />
       <AnalyticsGrid>
-        {merchant.noBosta ? <ConnectBostaCard /> : (
+        {merchant.deliveryUnmeasured ? <ConnectBostaCard /> : (
           <>
             <OtherCarrierBanner params={s.params} />
             <KpiRow>
@@ -179,9 +182,11 @@ export default function DeliveryPage() {
             </AnalyticsCard>
 
             <AnalyticsCard span="s7" title={t('analytics.delivery.watch')} desc={t('analytics.delivery.watchDesc')} testId="card-watch">
-              <QueryBlock q={watch} isEmpty={d => d.customers.length === 0} empty={t('analytics.delivery.watchEmpty')}>
-                {d => <WatchTable customers={d.customers} fromShopify={d.refusedCodFromShopify} />}
-              </QueryBlock>
+              {merchant.noBosta ? <CardEmpty>{t('analytics.customers.watchNeedsBosta')}</CardEmpty> : (
+                <QueryBlock q={watch} isEmpty={d => d.customers.length === 0} empty={t('analytics.delivery.watchEmpty')}>
+                  {d => <WatchTable customers={d.customers} fromShopify={d.refusedCodFromShopify} />}
+                </QueryBlock>
+              )}
             </AnalyticsCard>
 
             <AnalyticsCard span="s5" title={t('analytics.delivery.speed')} desc={t('analytics.delivery.speedDesc')} testId="card-speed">

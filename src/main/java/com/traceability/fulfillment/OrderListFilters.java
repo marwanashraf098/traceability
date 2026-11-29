@@ -18,9 +18,16 @@ import java.util.Map;
  *
  * <p>Shipping tabs are EXCLUSIVE, in priority Cancelled → To ship → In transit → Delivered → Returned; each
  * predicate below already excludes the ones before it, so an order is in at most one. An order whose leg is
- * lost / terminated / cancelled is in none (All only). Needs attention and All overlap them by design.
+ * lost / terminated / cancelled is in none (All only) — unless Shopify cancelled the order (below). Needs attention
+ * and All overlap them by design.
  * <ul>
- *   <li>cancelled — {@code o.status = 'cancelled'}, whatever its leg (the deriver already shows "Cancelled").</li>
+ *   <li>cancelled — {@code o.status = 'cancelled'}, whatever its leg (the deriver already shows "Cancelled"); OR
+ *       (2026-11-28, approved) {@link #CANCELLED_IN_SHOPIFY_SQL}: Shopify cancelled it (raw cancelled_at) and its
+ *       latest forward leg is finished without a delivery — returned / terminated / cancelled / lost (refused →
+ *       Return to Origin → cancelled in Shopify: the cancel webhook can't cancel an order that left with the
+ *       courier, so its status stays new / awaiting_pickup). Filter only — no status write, the deriver's badge is
+ *       unchanged (the list row carries {@code shopifyCancelledAt} for a "Cancelled in Shopify" chip). An order
+ *       still with the courier, or delivered, keeps its tab (shopify_cancel_vs_inflight / cancelled_but_delivered).</li>
  *   <li>toShip — not cancelled, not handed over (status delivered), no leg or a 'created' one; an order Shopify
  *       shows fulfilled with no leg was shipped outside Traced — not to ship.</li>
  *   <li>inTransit — not cancelled, the leg is with the courier either way: with_courier, exception, returning.</li>
@@ -37,12 +44,22 @@ public final class OrderListFilters {
 
     public static final ZoneId CAIRO = ZoneId.of("Africa/Cairo");
 
-    private static final String NOT_CANCELLED = "o.status <> 'cancelled'";
+    /**
+     * Cancelled in Shopify after the parcel left and came back (2026-11-28) — over {@code o} and the latest forward
+     * leg {@code s}; false (never NULL) when there is no leg, so {@link #NOT_CANCELLED} stays its exact negation.
+     */
+    static final String CANCELLED_IN_SHOPIFY_SQL =
+        "(o.status <> 'cancelled' AND COALESCE(o.raw_cancelled, false)"
+        + " AND COALESCE(s.internal_state IN ('returned', 'terminated', 'cancelled', 'lost'), false))";
+
+    private static final String CANCELLED = "(o.status = 'cancelled' OR " + CANCELLED_IN_SHOPIFY_SQL + ")";
+
+    private static final String NOT_CANCELLED = "NOT " + CANCELLED;
 
     /** Tab key → predicate. Insertion order = priority. */
     public static final Map<String, String> SHIPPING_TABS = new java.util.LinkedHashMap<>();
     static {
-        SHIPPING_TABS.put("cancelled", "o.status = 'cancelled'");
+        SHIPPING_TABS.put("cancelled", CANCELLED);
         SHIPPING_TABS.put("toShip", NOT_CANCELLED + " AND o.status <> 'delivered'"
             + " AND (s.id IS NULL OR s.internal_state IS NULL OR s.internal_state = 'created')"
             + " AND NOT (s.id IS NULL AND COALESCE(o.shopify_fulfilled, false))");

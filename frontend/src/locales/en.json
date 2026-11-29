@@ -465,7 +465,9 @@
       "cancelled": "Cancelled"
     },
     "badge": {
-      "notTraced": "Not traced"
+      "notTraced": "Not traced",
+      "cancelledInShopify": "Cancelled in Shopify",
+      "cancelledInShopifyTip": "Shopify cancelled this order on {{date}}"
     },
     "empty": "No orders found",
     "prev": "Previous",
@@ -4721,8 +4723,8 @@
     },
     "chip": {
       "v2": "V2",
-      "approximate": "approximate",
-      "approximateTip": "Some lines have no stored price; their value uses the current variant price.",
+      "priceUnknown": "price unknown",
+      "priceUnknownTip": "{{count}} order lines have no stored price — they count 0 here, never today's catalog price.",
       "estimated": "estimated",
       "estimatedTip": "Some fees are Bosta quotes, not settled amounts yet."
     },
@@ -4738,7 +4740,8 @@
         "valuePrice": "Stock value at selling price",
         "valuePriceFoot": "what it sells for",
         "valueCost": "Stock value at cost",
-        "costCoverage": "cash tied up · costed {{costed}} of {{total}} SKUs",
+        "costCoverage": "cash tied up · all {{total}} pieces have a cost",
+        "costCoveragePartial": "Partial: {{costed}} of {{total}} pieces have a cost",
         "age": "Average days in stock",
         "ageFoot": "pieces in the warehouse",
         "moved": "Pieces moved 4+ times",
@@ -4777,7 +4780,7 @@
         "cash": "Cash tied up"
       },
       "returned": "Most exchanged and returned",
-      "returnedDesc": "Last 90 days, SKUs with {{min}}+ sold in 30 days, with the top reason",
+      "returnedDesc": "Last 90 days, SKUs with {{min}}+ delivered in those 90 days, with the top reason",
       "returnedUnits": "{{returns}} ret · {{exchanges}} exch",
       "dead": "Dead stock",
       "deadDesc": "No sale in 60 days, with the cash sitting in it",
@@ -4811,7 +4814,7 @@
       "successRate": "Delivery success rate",
       "successFoot": "delivered ÷ attempted",
       "costPerDelivery": "Bosta cost per delivery",
-      "costPerDeliveryFoot": "all fees ÷ delivered",
+      "costPerDeliveryFoot": "shipping fees ÷ delivered",
       "payoutLag": "Payout lag",
       "payoutLagFoot": "delivered → paid (median)",
       "vsPrevious": "vs previous {{days}} days",
@@ -4836,8 +4839,8 @@
       "cashInDesc": "Awaiting payout + in transit, by when it should reach your bank",
       "pipe": {
         "notFulfilled": "Not yet fulfilled",
-        "expectedCalc": "Expected value at the order's delivery success rate",
-        "expectedCalcPrepaid": "Expected value at the order's delivery success rate; for prepaid orders, just Bosta's fee",
+        "expectedCalc": "Expected value at the order's delivery success rate, after Bosta fees",
+        "expectedCalcPrepaid": "Expected value at the order's delivery success rate, after Bosta fees; for prepaid orders, just Bosta's fee",
         "feesEstimatedTip": "Includes Bosta fees Bosta hasn't settled yet — Traced uses the quoted fee (or your usual fee) until it does.",
         "feesToDeduct": "Bosta fees still to be deducted: {{amount}}",
         "feesToDeductParts": "returns to origin {{returning}} · return pickups {{returns}} · finished, not settled yet {{finished}}",

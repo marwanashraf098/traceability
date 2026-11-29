@@ -118,7 +118,26 @@ public class OrderController {
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) AttentionGroup attentionGroup,
         // V248: the replacement order of a defect replacement (the same item again) — true only then, absent otherwise
         // (every other row is byte-identical); the list's "Replacement" badge in place of "Exchange".
-        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Boolean isReplacement) {
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Boolean isReplacement,
+        // 2026-11-28: Shopify's cancel time, ONLY on a row in the Cancelled tab through
+        // OrderListFilters.CANCELLED_IN_SHOPIFY_SQL (status not cancelled — its badge still reads the leg); absent
+        // otherwise, so every other row is byte-identical. The list's "Cancelled in Shopify" chip.
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Instant shopifyCancelledAt) {
+
+        public OrderSummary(String id, String number, String customerName, String customerPhone,
+                            String status, boolean onHold, BigDecimal codAmount,
+                            Instant placedAt, String trackingNumber,
+                            String deliveryState, String exceptionReason, String bostaLinkStatus,
+                            int failedDeliveryAttempts, Boolean isDelayed, Boolean slaBreached,
+                            Instant notTracedAt, boolean isExchange,
+                            OrderStatusDeriver.DerivedOrderStatus derivedStatus, OrderShippingBadge shippingBadge,
+                            List<String> attentionReasons, ReturnStateSummary returnState, AttentionGroup attentionGroup,
+                            Boolean isReplacement) {
+            this(id, number, customerName, customerPhone, status, onHold, codAmount, placedAt, trackingNumber,
+                deliveryState, exceptionReason, bostaLinkStatus, failedDeliveryAttempts, isDelayed, slaBreached,
+                notTracedAt, isExchange, derivedStatus, shippingBadge, attentionReasons, returnState, attentionGroup,
+                isReplacement, null);
+        }
 
         public OrderSummary(String id, String number, String customerName, String customerPhone,
                             String status, boolean onHold, BigDecimal codAmount,
@@ -130,21 +149,21 @@ public class OrderController {
                             List<String> attentionReasons, ReturnStateSummary returnState, AttentionGroup attentionGroup) {
             this(id, number, customerName, customerPhone, status, onHold, codAmount, placedAt, trackingNumber,
                 deliveryState, exceptionReason, bostaLinkStatus, failedDeliveryAttempts, isDelayed, slaBreached,
-                notTracedAt, isExchange, derivedStatus, shippingBadge, attentionReasons, returnState, attentionGroup, null);
+                notTracedAt, isExchange, derivedStatus, shippingBadge, attentionReasons, returnState, attentionGroup, null, null);
         }
 
         OrderSummary withReturnState(ReturnStateSummary r) {
             return new OrderSummary(id, number, customerName, customerPhone, status, onHold, codAmount, placedAt,
                 trackingNumber, deliveryState, exceptionReason, bostaLinkStatus, failedDeliveryAttempts, isDelayed,
                 slaBreached, notTracedAt, isExchange, derivedStatus, shippingBadge, attentionReasons, r, attentionGroup,
-                isReplacement);
+                isReplacement, shopifyCancelledAt);
         }
 
         OrderSummary withReplacement(boolean replacement) {
             return new OrderSummary(id, number, customerName, customerPhone, status, onHold, codAmount, placedAt,
                 trackingNumber, deliveryState, exceptionReason, bostaLinkStatus, failedDeliveryAttempts, isDelayed,
                 slaBreached, notTracedAt, isExchange, derivedStatus, shippingBadge, attentionReasons, returnState,
-                attentionGroup, replacement ? Boolean.TRUE : null);
+                attentionGroup, replacement ? Boolean.TRUE : null, shopifyCancelledAt);
         }
     }
 
@@ -852,7 +871,9 @@ public class OrderController {
                    o.is_self_pickup, o.shipping_carrier_class, o.shipping_carrier_name,
                    s.provider AS forward_provider, s.carrier_name AS forward_carrier_name,
                    """ + OrderShippingBadge.bostaLinkProblemSql(badgeLinkGraceMinutes) + """
-                   AS bosta_link_problem
+                   AS bosta_link_problem,
+                   CASE WHEN """ + OrderListFilters.CANCELLED_IN_SHOPIFY_SQL + """
+                        THEN analytics_ts(o.raw ->> 'cancelled_at') END AS shopify_cancelled_at
             """ + baseJoin + LIST_ORDER_SQL + """
              LIMIT ? OFFSET ?
             """,
@@ -897,7 +918,9 @@ public class OrderController {
                         rs.getString("forward_provider"), rs.getString("forward_carrier_name")),
                     attentionByOrder.getOrDefault(rs.getObject("id", UUID.class), List.of()),
                     null,
-                    attentionGroup(attentionByOrder.get(rs.getObject("id", UUID.class)))
+                    attentionGroup(attentionByOrder.get(rs.getObject("id", UUID.class))),
+                    null,
+                    rs.getTimestamp("shopify_cancelled_at") != null ? rs.getTimestamp("shopify_cancelled_at").toInstant() : null
                 );
             },
             pageParams.toArray()));

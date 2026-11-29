@@ -22,7 +22,7 @@ import { HBars } from '../../components/analytics/charts/HBars'
 import { CHART } from '../../components/analytics/charts/chartUtils'
 import { cn } from '../../components/ui'
 import { alertLink, analyticsLink } from './links'
-import { OtherCarrierBanner, ptsDelta, relDelta } from './shared'
+import { OtherCarrierBanner, ptsDelta, relDelta, useMerchant } from './shared'
 import { useDrawerParams } from './drawers'
 
 const TOP_SKUS = 5
@@ -238,7 +238,7 @@ function TopSkus({ rows, daily, stock, mode, rtl, onOpen }: {
                 <td className="py-[9px] px-2.5 text-end tabular-nums">{fmt.num(r.soldUnits)}</td>
                 <td className="py-[9px] px-2.5 text-end tabular-nums">
                   {fmt.moneyK(mode === 'realized' ? r.netRevenue : r.grossRevenue)}
-                  {r.approximateLines > 0 && <span className="ms-1.5 align-middle"><SourceChip title={t('analytics.chip.approximateTip')}>{t('analytics.chip.approximate')}</SourceChip></span>}
+                  {r.approximateLines > 0 && <span className="ms-1.5 align-middle" data-testid="price-unknown-chip"><SourceChip title={t('analytics.chip.priceUnknownTip', { count: r.approximateLines })}>{t('analytics.chip.priceUnknown')}</SourceChip></span>}
                 </td>
                 {stock && (
                   <td className="py-[9px] ps-2.5 pe-0 text-end tabular-nums" title={s ? t('analytics.summary.top.onHand', { count: s.stockUsed }) : undefined}>
@@ -281,6 +281,8 @@ export default function SummaryPage() {
   const stock = useAnalyticsQuery('stock-variants:500', sig => getStockVariants({ limit: 500 }, sig))
 
   const noBosta = connections.data != null && !connections.data.bosta.connected
+  // 2026-11-28: realized needs measured deliveries — Bosta, or a no-Bosta store's own courier (money stays Bosta-only).
+  const { deliveryUnmeasured } = useMerchant()
   const top = useMemo(() => {
     const v = sales.data?.variants ?? []
     const val = (r: VariantSales) => (s.mode === 'realized' ? r.netRevenue : r.grossRevenue)
@@ -300,20 +302,21 @@ export default function SummaryPage() {
   const aov = cur && cur.orders > 0 ? cur.booked / cur.orders : null
   const aovPrev = prev && prev.orders > 0 ? prev.booked / prev.orders : null
   const dCur = delivery.data?.current, dPrev = delivery.data?.previous
-  const costPerDelivery = fees.data && fees.data.deliveredCount > 0 ? fees.data.total.amount / fees.data.deliveredCount : null
+  // 2026-11-28 (#11): the Money page's own figure (shipping fees of delivered Sends ÷ delivered) — one definition.
+  const costPerDelivery = fees.data?.costPerSuccessfulDelivery ?? null
   const lag = forecast.data?.forecast?.method.medianLagDays ?? null
 
   const lowTrust = stockSummary.data?.hasPieces && stockSummary.data.lowTrust
 
   // Realized counts Bosta deliveries only (other carriers are their own leak), so with no Bosta
   // account it is always 0 — show that it can't be measured rather than a green EGP 0.
-  const realizedUnmeasured = noBosta && s.mode === 'realized'
+  const realizedUnmeasured = deliveryUnmeasured && s.mode === 'realized'
   const vsPrev = t('analytics.kpi.vsPrevious', { days: s.days })
   const noPrevious = revenue.data && !revenue.data.previous && s.days > 92 ? t('analytics.kpi.noCompare') : undefined
 
   return (
     <div data-testid="analytics-summary" className="max-w-[1400px]">
-      <AnalyticsPageHeader title={t('analytics.pages.summary.title')} subtitle={t('analytics.pages.summary.subtitle')} showMode />
+      <AnalyticsPageHeader title={t('analytics.pages.summary.title')} subtitle={t('analytics.pages.summary.subtitle')} showMode={!deliveryUnmeasured} />
       <AnalyticsGrid>
         <OtherCarrierBanner params={s.params} />
 
@@ -330,7 +333,7 @@ export default function SummaryPage() {
             value={revenue.error && !revenue.data ? '—' : realizedUnmeasured ? '—' : fmt.moneyK(revValue)}
             delta={realizedUnmeasured ? null : relDelta(fmt, revValue, revPrev)}
             foot={realizedUnmeasured ? t('analytics.kpi.realizedNeedsBosta') : revPrev != null ? vsPrev : noPrevious}
-            chip={cur && cur.approximateLines > 0 ? <SourceChip title={t('analytics.chip.approximateTip')}>{t('analytics.chip.approximate')}</SourceChip> : undefined}
+            chip={cur && cur.approximateLines > 0 ? <span data-testid="price-unknown-chip"><SourceChip title={t('analytics.chip.priceUnknownTip', { count: cur.approximateLines })}>{t('analytics.chip.priceUnknown')}</SourceChip></span> : undefined}
             to={analyticsLink('revenue', s.search)} />
           <Kpi testId="kpi-orders" icon={ShoppingBag} tone="blue" label={t('analytics.kpi.orders')} loading={!revenue.data && !revenue.error}
             value={fmt.num(cur?.orders)} delta={relDelta(fmt, cur?.orders, prev?.orders)} foot={prev ? vsPrev : noPrevious} />
@@ -365,9 +368,9 @@ export default function SummaryPage() {
                   labels={d.current.daily.map(x => fmt.day(x.date))}
                   series={[
                     { name: t('analytics.mode.booked'), color: CHART.booked, values: d.current.daily.map(x => x.booked), format: fmt.money },
-                    ...(noBosta ? [] : [{ name: t('analytics.mode.realized'), color: CHART.realized, values: d.current.daily.map(x => x.realized), area: true, format: fmt.money }]),
+                    ...(deliveryUnmeasured ? [] : [{ name: t('analytics.mode.realized'), color: CHART.realized, values: d.current.daily.map(x => x.realized), area: true, format: fmt.money }]),
                   ]} />
-                <Note>{noBosta ? t('analytics.kpi.realizedNeedsBosta') : t('analytics.summary.perDayNote')}</Note>
+                <Note>{deliveryUnmeasured ? t('analytics.kpi.realizedNeedsBosta') : t('analytics.summary.perDayNote')}</Note>
               </>
             )}
           </QueryBlock>

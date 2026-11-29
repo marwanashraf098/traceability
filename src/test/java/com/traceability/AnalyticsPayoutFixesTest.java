@@ -534,10 +534,11 @@ class AnalyticsPayoutFixesTest {
         Map<String, Object> nf = m(body, "notFulfilled");
         assertThat(n(nf, "count")).isEqualTo(4);
         assertThat(dec(nf, "value")).isEqualByComparingTo("1000.00");
-        assertThat(dec(nf, "expected")).isEqualByComparingTo("144.60");      // 120 − 57 − 68.40 + 150
+        // 2026-11-28: COD orders are netted of Bosta's fee too (120 − 57 typical, 150 − 57 its leg's quote).
+        assertThat(dec(nf, "expected")).isEqualByComparingTo("30.60");       // 63 − 57 − 68.40 + 93
         assertThat(n(nf, "prepaid")).isEqualTo(2);
-        assertThat(dec(nf, "fees")).isEqualByComparingTo("125.40");
-        assertThat(n(nf, "feesEstimated")).isEqualTo(2);
+        assertThat(dec(nf, "fees")).isEqualByComparingTo("239.40");
+        assertThat(n(nf, "feesEstimated")).isEqualTo(4);
 
         Map<String, Object> fd = m(body, "feesToDeduct");
         assertThat(n(m(fd, "returning"), "count")).isEqualTo(3);

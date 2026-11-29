@@ -127,8 +127,11 @@ public class SalesAnalyticsService {
      * Slice 8: no raw jsonb is read here — every field comes from the V149 generated columns
      * (orders.raw_cancelled / refund_lines / discount_types, order_items.unit_price / original_qty /
      * current_qty / line_discount / alloc_amounts / alloc_indexes / line_key), which Postgres keeps
-     * in step with raw on every write. Only variants.price (the fallback for a line with no raw
-     * price) is read from another table.
+     * in step with raw on every write. A line's price (2026-11-28, approved): its REST raw price (less its
+     * discount), else the line raw's paid_unit_price key (Shopify's price after all discounts — the GraphQL
+     * import / write-back, order_line_paid_unit_price's tier 2), else PRICE UNKNOWN: 0 in revenue and counted
+     * in approximateLines ("price unknown"). Never variants.price — today's catalog price is not what the
+     * customer paid.
      *   bounds  — the period, [p_start, p_end).
      *   floors  — per store: orders_ingest_from, else the override day at 00:00 Cairo, else NULL.
      *   all_lines — every cohort line (CancelledOrders.countsSql: a cancelled order only when Bosta picked
@@ -142,7 +145,7 @@ public class SalesAnalyticsService {
      *             lines; unit_price / revenue are computed for those only (NULL otherwise).
      *             MATERIALIZED so the grouping works on these narrow rows.
      *   gross / disc_code / disc_auto (slice 5, period lines only) — qty × the pre-discount unit price
-     *             (raw price, else variants.price), and the part of the line's discount allocations that
+     *             (raw price, else the paid price, else 0), and the part of the line's discount allocations that
      *             came from a discount code / an automatic discount (discount_types[index]), scaled like
      *             unit_price (÷ the original quantity). gross − revenue is the line's whole discount;
      *             what is neither code nor automatic (manual / draft-order) is the remainder.
@@ -177,7 +180,7 @@ public class SalesAnalyticsService {
                 SELECT oi.id AS order_item_id, oi.variant_id, oi.order_id, o.placed_at, q.qty,
                        o.shipping_carrier_class AS carrier_class,
                        (o.placed_at >= b.p_start AND o.placed_at < b.p_end) AS in_period,
-                       (q.raw_price IS NULL) AS approximate,
+                       (q.raw_price IS NULL AND q.paid_price IS NULL) AS approximate,
                        rf.shopify_returned, rf.unverified_no_restock,
                        cx.cancelled AS revived,
                        up.unit_price,
@@ -199,19 +202,20 @@ public class SalesAnalyticsService {
                     SELECT CASE WHEN cx.cancelled THEN """ + CancelledOrders.shippedQtySql("o", "oi") + """
                                 ELSE COALESCE(oi.current_qty, oi.quantity) + rf.added_back END AS qty,
                            COALESCE(oi.original_qty, oi.quantity)                AS original_qty,
-                           oi.unit_price                                         AS raw_price
+                           oi.unit_price                                         AS raw_price,
+                           analytics_num(oi.raw ->> 'paid_unit_price')           AS paid_price
                 ) q
                 CROSS JOIN LATERAL (
                     SELECT CASE WHEN o.placed_at >= b.p_start AND o.placed_at < b.p_end THEN
                                CASE
-                                   WHEN q.raw_price IS NULL THEN COALESCE(v.price, 0)
+                                   WHEN q.raw_price IS NULL THEN COALESCE(q.paid_price, 0)
                                    ELSE q.raw_price - oi.line_discount / NULLIF(GREATEST(q.original_qty, q.qty), 0)
                                END
                            END AS unit_price
                 ) up
                 CROSS JOIN LATERAL (
                     SELECT CASE WHEN o.placed_at >= b.p_start AND o.placed_at < b.p_end
-                                THEN q.qty * COALESCE(q.raw_price, v.price, 0) END AS gross,
+                                THEN q.qty * COALESCE(q.raw_price, q.paid_price, 0) END AS gross,
                            CASE WHEN o.placed_at >= b.p_start AND o.placed_at < b.p_end THEN
                                COALESCE(q.qty * a.code_amt / NULLIF(GREATEST(q.original_qty, q.qty), 0), 0) END AS disc_code,
                            CASE WHEN o.placed_at >= b.p_start AND o.placed_at < b.p_end THEN
@@ -228,6 +232,9 @@ public class SalesAnalyticsService {
                   AND (f.floor_at IS NULL OR o.placed_at >= f.floor_at)
                   AND """ + CancelledOrders.countsSql("o") + """
                   AND o.external_id NOT LIKE 'internal:exchange:%%'
+                  -- 2026-11-28 (approved): a Shopify-native exchange's replacement line (added to the original order
+                  -- by Shopify's exchange) is not a sale — like a dashboard exchange's internal:exchange: order.
+                  AND oi.shopify_exchange_line_gid IS NULL
                   %s
             ),
             lines AS (
@@ -301,6 +308,25 @@ public class SalesAnalyticsService {
                "AND g.shipment_leg = 'forward' AND g.internal_state NOT IN ('terminated', 'cancelled')) ";
     }
 
+    /*
+     * 2026-11-28 (approved, #3 / #14 / #18): the order's live generic (own-courier) forward leg, ONLY for a tenant with
+     * no active Bosta account — a Bosta store (or one with both) never gets a row here, so its outcomes are unchanged.
+     * Appended to ORDER_OUTCOMES as LEFT JOIN LATERAL gl (no bind parameter). delivered_at survives a return scan
+     * (GenericLegTransitions), so "returned after delivery" stays a delivery whose units come back through LINE_RETURNS.
+     */
+    static final String GENERIC_LEG = """
+            LEFT JOIN LATERAL (
+                SELECT g.internal_state::text AS state, g.delivered_at
+                FROM shipments g
+                WHERE g.order_id = po.order_id AND g.provider = 'generic' AND g.shipment_leg = 'forward'
+                  AND g.internal_state NOT IN ('terminated', 'cancelled')
+                  AND NOT EXISTS (SELECT 1 FROM courier_accounts ca
+                                  WHERE ca.tenant_id = g.tenant_id AND ca.provider = 'bosta' AND ca.status = 'active')
+                ORDER BY g.created_at DESC, g.id DESC
+                LIMIT 1
+            ) gl ON true
+        """;
+
     static final String LEG_OUTCOME_WHENS = """
                        WHEN leg.internal_state IN ('terminated', 'cancelled')
                             AND leg.collected_from_business_at IS NULL
@@ -325,8 +351,17 @@ public class SalesAnalyticsService {
                    CASE WHEN d.bosta_decides THEN leg.city END AS city,
                    CASE
                        WHEN NOT d.bosta_decides THEN
-                           CASE WHEN po.carrier_class = 'other_known' OR """ + liveGenericLeg("po.order_id") + """
-                                THEN 'wijha' ELSE 'not_shipped' END
+                           CASE
+                               -- 2026-11-28 (approved, #3): a store with NO active Bosta account that ships with its own courier —
+                               -- its generic leg decides (GENERIC_LEG). Never for a Bosta store.
+                               WHEN gl.state = 'delivered' OR (gl.state = 'returned' AND gl.delivered_at IS NOT NULL) THEN 'delivered'
+                               WHEN gl.state = 'returned' THEN 'refused'
+                               WHEN gl.state = 'with_courier' THEN 'in_transit'
+                               WHEN gl.state = 'created' THEN 'not_shipped'
+                               WHEN po.carrier_class = 'other_known' OR """ + liveGenericLeg("po.order_id") + """
+                                   THEN 'wijha'
+                               ELSE 'not_shipped'
+                           END
             """ + LEG_OUTCOME_WHENS + """
                    END AS outcome
             FROM period_orders po
@@ -351,6 +386,7 @@ public class SalesAnalyticsService {
                 WHERE hh.shipment_id = leg.shipment_id
                   AND hh.tenant_id = ?
             ) h ON true
+            """ + GENERIC_LEG + """
             CROSS JOIN LATERAL (
                 SELECT leg.shipment_id IS NOT NULL
                        AND NOT (leg.internal_state IN ('terminated', 'cancelled')
@@ -376,24 +412,55 @@ public class SalesAnalyticsService {
      * unit once, and Shopify only adds the units the scans / portal don't already account for, so a
      * unit present in all three sources counts once (precedence piece > portal > Shopify).
      *
+     * Shopify-native exchange (2026-11-28): a Return in Shopify (OPEN / CLOSED) that has exchange lines takes back
+     *                     up to its exchange lines' quantity from its return lines (in line order) — native_exchanged,
+     *                     per original order line; those units are taken off the line's returned. Its replacement
+     *                     line (order_items.shopify_exchange_line_gid) is not a sale (soldLines).
      * Exchanged units are not returns (slice 6), and ONLY those units are left out — never every
      * piece of an order that has an exchange (the scan labels every delivered piece of such an
      * order 'exchange_match', so the label alone over-excludes):
      *   portal exchange — the exchange request's own unit: a scan attributed to the request
      *                     (metadata request_id) or the piece bound to its item; exchange items never
      *                     enter (2), which reads refund requests only;
-     *   dashboard exchange (exchanges row with no request, matched to the order) — one unit per row:
+     *   dashboard exchange (exchanges row with no request, matched to the order) — one unit per row
+     *                     (a multi-item exchange: its exchange_items 'in' units, DASHBOARD_EXCHANGE_UNITS):
      *                     the order's 'exchange_match' scans are ranked (the exchange's inbound
      *                     variant first, then piece id) and the first N are left out, N = the
      *                     order's dashboard exchanges (dismissed / cancelled rows don't count).
      */
+    /*
+     * The units a dashboard exchange row (alias x) brings back, one row per (variant, units) — appended as
+     * {@code CROSS JOIN LATERAL (...) xu} after {@code FROM exchanges x}. 2026-11-28 (approved): a MULTI-ITEM exchange
+     * (its exchange_items 'in' rows total more than 1 — ExchangeInbound.MULTI_ITEM_SQL's own third arm) counts those
+     * rows (variant_id may be NULL: a unit whose variant isn't known); every other row is ONE unit of
+     * inbound_variant_id, exactly as before — single-item counts are unchanged, including a mapItems single and a
+     * multi-item exchange with no 'in' rows.
+     */
+    static final String DASHBOARD_EXCHANGE_UNITS = """
+        CROSS JOIN LATERAL (
+            SELECT COALESCE(SUM(ei.quantity), 0) AS in_units
+            FROM exchange_items ei
+            WHERE ei.exchange_id = x.id AND ei.tenant_id = x.tenant_id AND ei.direction = 'in'
+        ) xin
+        CROSS JOIN LATERAL (
+            SELECT ei.variant_id, ei.quantity AS units
+            FROM exchange_items ei
+            WHERE xin.in_units > 1
+              AND ei.exchange_id = x.id AND ei.tenant_id = x.tenant_id AND ei.direction = 'in'
+            UNION ALL
+            SELECT x.inbound_variant_id, 1
+            WHERE xin.in_units <= 1
+        ) xu
+        """;
+
     static final String LINE_RETURNS = """
         , dashboard_exchanges AS (
             SELECT x.matched_order_id AS order_id,
-                   COUNT(*)                                                         AS units,
-                   COALESCE(array_agg(x.inbound_variant_id)
-                            FILTER (WHERE x.inbound_variant_id IS NOT NULL), '{}')  AS variants
+                   SUM(xu.units)                                                    AS units,
+                   COALESCE(array_agg(xu.variant_id)
+                            FILTER (WHERE xu.variant_id IS NOT NULL), '{}')         AS variants
             FROM exchanges x
+            """ + DASHBOARD_EXCHANGE_UNITS + """
             JOIN period_orders po ON po.order_id = x.matched_order_id
             WHERE x.tenant_id = ?
               AND x.return_request_id IS NULL
@@ -464,17 +531,40 @@ public class SalesAnalyticsService {
                   SELECT order_item_id, 'unit:' || unit_no FROM untracked_units) u
             GROUP BY order_item_id
         ),
+        native_return_lines AS (
+            SELECT l.order_item_id, rl.quantity, xq.units AS exchange_units,
+                   SUM(rl.quantity) OVER (PARTITION BY r.id ORDER BY rl.line_gid) - rl.quantity AS before
+            FROM lines l
+            JOIN order_items oi          ON oi.id = l.order_item_id
+            JOIN shopify_return_lines rl ON rl.tenant_id = oi.tenant_id AND rl.order_line_gid = oi.external_id
+            JOIN shopify_returns r       ON r.id = rl.return_id AND r.tenant_id = rl.tenant_id
+            CROSS JOIN LATERAL (
+                SELECT COALESCE(SUM(xl.quantity), 0) AS units
+                FROM shopify_exchange_lines xl
+                WHERE xl.return_id = r.id AND xl.tenant_id = r.tenant_id
+            ) xq
+            WHERE r.status IN ('OPEN', 'CLOSED') AND xq.units > 0
+        ),
+        native_exchanged AS (
+            SELECT order_item_id, SUM(GREATEST(0, LEAST(quantity, exchange_units - before))) AS units
+            FROM native_return_lines
+            GROUP BY order_item_id
+        ),
         line_facts AS (
             SELECT l.variant_id, l.order_id, l.qty, l.unit_price, oo.outcome,
                    -- A counted cancelled order (CancelledOrders) is never realized: one Bosta delivered and
                    -- Shopify then cancelled is a full refund, every unit returned.
+                   -- 2026-11-28 (approved): the units a Shopify-native exchange took back (NATIVE_EXCHANGED) are
+                   -- exchanged, not customer returns — like a dashboard exchange's units.
                    CASE WHEN l.revived AND oo.outcome = 'delivered' THEN l.qty
-                        ELSE LEAST(l.qty, GREATEST(COALESCE(i.units, 0), l.shopify_returned)) END AS returned,
+                        ELSE GREATEST(0, LEAST(l.qty, GREATEST(COALESCE(i.units, 0), l.shopify_returned))
+                                         - COALESCE(nx.units, 0)) END AS returned,
                    l.placed_at, l.gross, l.disc_code, l.disc_auto, l.approximate,
                    oo.city_id, oo.city, oo.shipment_id, l.revived
             FROM lines l
             JOIN order_outcomes oo ON oo.order_id = l.order_id
             LEFT JOIN identified i ON i.order_item_id = l.order_item_id
+            LEFT JOIN native_exchanged nx ON nx.order_item_id = l.order_item_id
         )
         """;
 

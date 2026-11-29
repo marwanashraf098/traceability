@@ -4,6 +4,34 @@
 
 ## Current state
 
+**Analytics remaining bugs — 6 slices of the 2026-11-28 Step 0 (2026-11-29; branch `analytics/remaining-bugs`, worktree
+../traceability-remaining-bugs, rebased on main 761d1792; MIGRATION V249 (data only; free on main, every remote branch
+and prod at V248 when checked); NOT merged, NOT deployed — waiting for Marawan's review).**
+- **1 COD fee:** not-fulfilled COD orders = value × rate − fee (leg fee, else typical fee), like In transit.
+- **2 Cancelled tab:** `OrderListFilters.CANCELLED_IN_SHOPIFY_SQL` — Shopify cancelled + latest forward leg returned /
+  terminated / cancelled / lost → Cancelled tab (filter only, no status write, tabs exclusive); row field
+  `shopifyCancelledAt` → "Cancelled in Shopify" chip. BROEK all time Cancelled 523 → 1,409, Returned −884.
+- **3 Multi-item exchanges:** `SalesAnalyticsService.DASHBOARD_EXCHANGE_UNITS` — exchange_items 'in' units when they
+  total > 1, else 1 × inbound_variant_id (unchanged). BROEK 95 multi exchanges = 220 units.
+- **4 Line prices:** V249 merges each priceless line's REST element back from its order's raw (prod: 173 The Snouts
+  lines); analytics price = raw price, else paid_unit_price key, else PRICE UNKNOWN (0, `approximateLines`, UI "price
+  unknown") — never variants.price; by-SKU fee split on the net price. Little Toes 14 + test Account 1 stay unknown.
+- **5 Cleanup:** native Shopify exchanges (#10, replacement line not a sale, items back = exchanged); Money over
+  `SettlementSql.moneyFloorJoin` (warehouse_orders) + `shadowOriginal` (#16; SettlementRefreshJob keeps floorJoin);
+  Skus.best / losingCount, Variants.deadStockCount server-side (#17); neverPickedUp skips not-found / deleted legs
+  (#19); Summary.costedPieces (#9); Summary cost per delivery = Money's (#11); deliveredUnits90 for Most returned,
+  exchange counts only approved-or-later requests (#20). Cents rounding: not reproduced (0 fractional lines on prod).
+  Not done: `grossRevenue` rename (API key churn), Customers' 5 loads per page (needs a combined endpoint).
+- **6 Own-courier stores:** `SalesAnalyticsService.GENERIC_LEG` (no active Bosta account only) decides delivered /
+  refused / in transit / not shipped; stock trust counts generic deliveries; frontend `useMerchant` ownCourier /
+  deliveryUnmeasured (courier settings read only without Bosta). Stores with Bosta: byte-identical (goldens).
+- **Approved test edits:** AnalyticsPayoutFixesTest s3, AnalyticsMoneyTest pipeline, money-pipeline goldens (slice 1);
+  OrdersFiltersTest f9 added (2); AnalyticsSalesTest + AnalyticsOutcomesTest price-unknown, 76 goldens (Gql Hoodie +
+  net-price split only), MigrationSmokeTest 248, NotTracedBackfillTest 193 (4); ShadowOrderLeakTest SHOWS,
+  WarehouseOrdersAccessGuardTest allowlist, GenericAnalyticsIsolationTest + G4a goldens (new keys only),
+  analyticsFixtures.ts, analyticsSummary b2, PortalReplacementTest a1 via the approve endpoint (5).
+- **Follow-ups:** own-courier Delivery page copy still says "Bosta" in places; Summary's success KPI stays Bosta-only.
+
 **Known flakes (2026-11-29, approved as known — a red here is not a regression by itself):**
 - `PortalOnDemandLookupTest.e1_twoConcurrentLookups_oneRow` — class-level race (pre-existing since P4c; fix tracked
   separately): expected SUCCESS, was NOT_FOUND at :567, only when the whole class runs. 2026-11-29: failed on clean

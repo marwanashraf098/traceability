@@ -69,7 +69,9 @@ export default function StockPage() {
             value={sum?.valueAtCost == null ? '—' : fmt.moneyK(sum.valueAtCost)}
             foot={sum ? (sum.costedVariants === 0
               ? t('analytics.cost.missing')
-              : t('analytics.stock.kpi.costCoverage', { costed: fmt.num(sum.costedVariants), total: fmt.num(sum.variantsInStock) })) : undefined} />
+              : (sum.costedPieces < sum.inWarehouse
+                ? t('analytics.stock.kpi.costCoveragePartial', { costed: fmt.num(sum.costedPieces), total: fmt.num(sum.inWarehouse) })
+                : t('analytics.stock.kpi.costCoverage', { costed: fmt.num(sum.costedPieces), total: fmt.num(sum.inWarehouse) }))) : undefined} />
           <Kpi testId="kpi-age" icon={Clock} tone="warn" label={t('analytics.stock.kpi.age')} loading={!sum}
             value={sum?.avgDaysInStock == null ? '—' : t('analytics.kpi.days', { count: Math.round(sum.avgDaysInStock), value: fmt.num(sum.avgDaysInStock, 0) })}
             foot={t('analytics.stock.kpi.ageFoot')} />
@@ -153,7 +155,8 @@ export default function StockPage() {
         <AnalyticsCard span="s6" title={t('analytics.stock.returned')} desc={t('analytics.stock.returnedDesc', { min: MIN_SOLD_FOR_RETURNS })} testId="card-returned">
           <QueryBlock q={all}>
             {d => {
-              const rows = d.variants.filter(v => v.soldUnits30 >= MIN_SOLD_FOR_RETURNS && v.returnedUnits90 + v.exchangedUnits90 > 0)
+              // 2026-11-28 (#20): the threshold is on the same 90 days as the returns it ranks (it was 30-day sales).
+              const rows = d.variants.filter(v => (v.deliveredUnits90 ?? 0) >= MIN_SOLD_FOR_RETURNS && v.returnedUnits90 + v.exchangedUnits90 > 0)
                 .sort((a, b) => (b.returnedUnits90 + b.exchangedUnits90) - (a.returnedUnits90 + a.exchangedUnits90)).slice(0, 6)
               if (rows.length === 0) return <CardEmpty>{t('analytics.sku.noReturns')}</CardEmpty>
               return <HBars color={CHART.red} rows={rows.map(v => ({

@@ -369,8 +369,13 @@ class PortalReplacementTest {
     void a1_analytics_replacementsCountedApartFromSwaps() {
         T t = tenant(false, true, false, null);
         piece(t, t.shirtM(), "available", null);
-        submit(t, delivered(t, "#9901", true), t.shirtM(), "damaged").orElseThrow();
-        submit(t, delivered(t, "#9902", true), t.shirtL(), "wrong_size").orElseThrow();
+        UUID replacement = submit(t, delivered(t, "#9901", true), t.shirtM(), "damaged").orElseThrow();
+        UUID swap = submit(t, delivered(t, "#9902", true), t.shirtL(), "wrong_size").orElseThrow();
+        // #20 (2026-11-28): counted once approved — a request still 'requested' never exchanged anything.
+        for (UUID r : List.of(replacement, swap)) {
+            assertThat(http(t.ownerToken(), "/api/v1/return-requests/" + r + "/approve", HttpMethod.POST, Map.of())
+                .getStatusCode().is2xxSuccessful()).isTrue();
+        }
         java.time.LocalDate today = java.time.LocalDate.now(com.traceability.analytics.AnalyticsPeriod.CAIRO);
         List<com.traceability.analytics.ProductExtrasAnalyticsService.VariantRow> rows = TenantContext.runAs(t.id(),
             () -> extras.variantRows(new com.traceability.analytics.AnalyticsPeriod(today.minusDays(29), today)));

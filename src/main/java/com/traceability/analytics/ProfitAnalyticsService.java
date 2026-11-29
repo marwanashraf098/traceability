@@ -66,7 +66,15 @@ public class ProfitAnalyticsService {
                             BigDecimal shippingFees, BigDecimal otherFees, BigDecimal netBeforeCost, BigDecimal trueNet,
                             BigDecimal trueNetMargin, BigDecimal shippingIncome) {}
 
-    public record Skus(AnalyticsPeriod.Range range, Coverage coverage, String sort, long total, List<SkuProfit> skus) {}
+    /**
+     * 2026-11-28 (#17): best (highest true net, costed SKUs) and losingCount (costed SKUs with true net &lt; 0) are
+     * computed over EVERY SKU, before the list is cut to {@code limit} — the Products page reads them instead of
+     * summarising the first 500 rows. best is absent when no SKU is costed.
+     */
+    public record Skus(AnalyticsPeriod.Range range, Coverage coverage, String sort, long total, List<SkuProfit> skus,
+                       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                       SkuProfit best,
+                       long losingCount) {}
 
     /* Parameters: the shared 13, then tenant id (exchange trips), tenant id (the orders' legs). */
     private static final String PROFIT_SQL = SalesAnalyticsService.soldLines(false) + SalesAnalyticsService.ORDER_OUTCOMES
@@ -246,6 +254,11 @@ public class ProfitAnalyticsService {
             default -> Comparator.comparing(SkuProfit::trueNet, Comparator.nullsLast(Comparator.naturalOrder()));
         };
         out.sort(c.thenComparing(s -> s.variantId().toString()));
-        return new Skus(period.range(), coverage(rows), sort, out.size(), List.copyOf(out.subList(0, Math.min(limit, out.size()))));
+        SkuProfit best = out.stream().filter(x -> x.costed() && x.trueNet() != null)
+            .max(Comparator.comparing(SkuProfit::trueNet).thenComparing(x -> x.variantId().toString(), Comparator.reverseOrder()))
+            .orElse(null);
+        long losing = out.stream().filter(x -> x.costed() && x.trueNet() != null && x.trueNet().signum() < 0).count();
+        return new Skus(period.range(), coverage(rows), sort, out.size(), List.copyOf(out.subList(0, Math.min(limit, out.size()))),
+            best, losing);
     }
 }

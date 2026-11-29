@@ -267,7 +267,14 @@ class WarehouseOrdersAccessGuardTest {
         "places/PutAwayService.java#waiting",
             "put away 'came from' names a returned piece's order — a shadow included",
         "portal/RequestAmounts.java#collector",
-            "pre-connect test: warehouse_orders hides exactly the portal pre-connect rows (merchant_orders now also hides shadows)"
+            "pre-connect test: warehouse_orders hides exactly the portal pre-connect rows (merchant_orders now also hides shadows)",
+        // Analytics remaining bugs #16 (approved 2026-11-28) — Money only; sales / profit / revenue stay on merchant_orders
+        "analytics/SettlementSql.java#moneyFloorJoin",
+            "#16: the Money pages' leg ↔ order join — a Bosta leg on a Shopify-native exchange's shadow (S3d Send / exchange "
+            + "trip) is a real Bosta charge and payout; shown on the ORIGINAL (SettlementSql.shadowOriginal). Portal pre-connect "
+            + "rows stay out (warehouse_orders hides them). SettlementRefreshJob keeps merchant_orders (floorJoin)",
+        "analytics/MoneyAnalyticsService.java#extraFees",
+            "#16: the extra-fees list by AWB names the leg's order — a shadow's leg is listed under its original's number"
     );
 
     @Test

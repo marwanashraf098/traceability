@@ -16,7 +16,7 @@ import { CardEmpty, Kpi, Note, Pill, QueryBlock, SourceChip, type PillKind } fro
 import { LineChart } from '../../components/analytics/charts/LineChart'
 import { HBars } from '../../components/analytics/charts/HBars'
 import { CHART } from '../../components/analytics/charts/chartUtils'
-import { CostNote, useGroupLabel, useInventorySync } from './shared'
+import { CostNote, useGroupLabel, useInventorySync, useMerchant } from './shared'
 
 // The two analytics drawers, opened from the URL so they're linkable and survive a reload:
 //   ?sku=<variantId>                     the SKU drawer (any analytics page)
@@ -110,6 +110,7 @@ function SkuDrawerBody({ variantId }: { variantId: string }) {
   const profit = useAnalyticsQuery(`profit-skus:500:${pk}`, sig => getProfitSkus({ ...s.params, limit: 500 }, sig))
   const stock = useAnalyticsQuery('stock-variants:500', sig => getStockVariants({ limit: 500 }, sig))
   const extras = useAnalyticsQuery(`product-extras:${JSON.stringify({ ...s.params, c: false })}`, sig => getProductExtras(s.params, sig))
+  const merchant = useMerchant()
   const daily = useAnalyticsQuery(`sales-daily:${variantId}:${pk}`, sig => getSalesVariantsDaily([variantId], s.params, sig))
   const orders = useAnalyticsQuery(`variant-orders:${variantId}`, sig => getVariantOrders(variantId, sig))
   const pieces = useAnalyticsQuery(`variant-pieces:${variantId}`, sig => getVariantPieces(variantId, { limit: 50 }, sig))
@@ -131,7 +132,7 @@ function SkuDrawerBody({ variantId }: { variantId: string }) {
         <p className="text-[18px] font-semibold text-primary" data-testid="sku-title">{title ?? (sales.data ? t('analytics.sku.noSales') : '…')}</p>
         <p className="text-[12.5px] text-muted flex gap-2 flex-wrap items-center">
           {prof?.unitCost != null && <span>{t('analytics.sku.cost', { value: fmt.money(prof.unitCost) })}</span>}
-          {abc && <span>{t('analytics.sku.abc', { cls: abc.abcClass })}</span>}
+          {abc && !merchant.deliveryUnmeasured && <span>{t('analytics.sku.abc', { cls: abc.abcClass })}</span>}
         </p>
       </div>
       <div className="grid gap-3 grid-cols-[repeat(auto-fit,minmax(140px,1fr))]">

@@ -70,15 +70,27 @@ public class ProductExtrasAnalyticsService {
             FROM return_request_items rri
             JOIN return_requests rr ON rr.id = rri.request_id
             JOIN order_period op    ON op.order_id = rr.order_id
-            WHERE rri.tenant_id = ? AND rr.type = 'exchange' AND rr.exchange_kind = 'swap' AND rr.status <> 'rejected'
+            WHERE rri.tenant_id = ? AND rr.type = 'exchange' AND rr.exchange_kind = 'swap'
+              -- 2026-11-28 (#20): approved or later only — a request still 'requested', rejected or closed
+              -- (exchange_failed) never exchanged anything.
+              AND rr.status NOT IN ('requested', 'rejected', 'closed')
             GROUP BY op.is_current, rri.variant_id
             UNION ALL
-            SELECT op.is_current, x.inbound_variant_id, COUNT(*)
+            SELECT op.is_current, xu.variant_id, SUM(xu.units)
             FROM exchanges x
+            """ + SalesAnalyticsService.DASHBOARD_EXCHANGE_UNITS + """
             JOIN order_period op ON op.order_id = x.matched_order_id
             WHERE x.tenant_id = ? AND x.return_request_id IS NULL
-              AND x.status NOT IN ('dismissed', 'cancelled') AND x.inbound_variant_id IS NOT NULL
-            GROUP BY op.is_current, x.inbound_variant_id
+              AND x.status NOT IN ('dismissed', 'cancelled') AND xu.variant_id IS NOT NULL
+            GROUP BY op.is_current, xu.variant_id
+            UNION ALL
+            -- 2026-11-28: a Shopify-native exchange — the original line's variant, the units it took back.
+            SELECT op.is_current, l.variant_id, SUM(nx.units)
+            FROM native_exchanged nx
+            JOIN lines l         ON l.order_item_id = nx.order_item_id
+            JOIN order_period op ON op.order_id = l.order_id
+            WHERE nx.units > 0
+            GROUP BY op.is_current, l.variant_id
         ),
         exch_v AS (
             SELECT is_current, variant_id, SUM(units) AS units FROM exch GROUP BY is_current, variant_id
@@ -88,7 +100,8 @@ public class ProductExtrasAnalyticsService {
             FROM return_request_items rri
             JOIN return_requests rr ON rr.id = rri.request_id
             JOIN order_period op    ON op.order_id = rr.order_id
-            WHERE rri.tenant_id = ? AND rr.type = 'exchange' AND rr.exchange_kind = 'replacement' AND rr.status <> 'rejected'
+            WHERE rri.tenant_id = ? AND rr.type = 'exchange' AND rr.exchange_kind = 'replacement'
+              AND rr.status NOT IN ('requested', 'rejected', 'closed')
             GROUP BY op.is_current, rri.variant_id
         ),
         per_variant AS (

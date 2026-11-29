@@ -279,6 +279,7 @@ function stockSummary(hasPieces: boolean, lowTrust: boolean, pct: number | null)
       tracedAvailableTotal: 640, shopifyAvailableTotal: 702, variantsCompared: 41, variantsWithMismatch: 9, mismatchUnits: 62,
       mismatchShare: 0.22, variantsWithoutShopifyFigure: 0, shopifyFigureOldest: null, shopifyFigureNewest: null, shopifySource: 'variants.stock_available_shopify_traced' },
     lowTrust,
+    costedPieces: 0,   // 2026-11-28: no variant is costed here (costedVariants 0)
   }
 }
 
@@ -286,10 +287,12 @@ function stockVariants(hasPieces: boolean, source: 'pieces' | 'shopify', vs: Var
   return {
     hasPieces, asOf: '2026-10-09T09:40:00Z', trustLevel: source === 'shopify' ? 'low' : 'high', stockSource: source,
     sort: 'velocity', filter: 'all', total: hasPieces ? vs.length : 0,
+    deadStockCount: hasPieces && vs.length > 0 ? 1 : 0,   // 2026-11-28: server-side count (the last variant below)
     variants: hasPieces ? vs.map((v, i) => ({
       variantId: v.variantId, productTitle: v.productTitle, variantTitle: v.variantTitle, sku: v.sku, onHand: 20 - i * 3,
       comingBack: 0, velocityPerDay: 3, daysOfCover: i === 0 ? 3.2 : 14 + i, sellThrough: 0.5, avgPieceAgeDays: 20,
-      lastSoldAt: v.lastSoldAt, soldUnits30: v.soldUnits, deliveredUnits30: v.deliveredUnits, returnsRate: 0.02, returnedUnits90: 1,
+      lastSoldAt: v.lastSoldAt, soldUnits30: v.soldUnits, deliveredUnits30: v.deliveredUnits, deliveredUnits90: v.soldUnits,
+      returnsRate: 0.02, returnedUnits90: 1,
       exchangedUnits90: i < 3 ? 3 - i : 0, topReturnReason: i === 0 ? 'Size too small' : null, runningLow: i === 0, deadStock: i === vs.length - 1,
       stockValue: (20 - i * 3) * 650, valueAtCost: false,
       shopifyAvailable: 22 - i * 3, stockUsed: source === 'shopify' ? 22 - i * 3 : 20 - i * 3, stockSource: source,
@@ -336,7 +339,16 @@ function payouts(scale: number): Payouts {
 
 function profitSkus(vs: VariantSales[], costed: boolean): ProfitSkus {
   const cov = profitSummary(costed).coverage
-  return { range: RANGE, coverage: cov, sort: 'trueNet', total: vs.length, skus: vs.map((v, i) => {
+  const skus = profitSkuRows(vs, costed)
+  // 2026-11-28: best / losingCount are the server's, over every SKU — worked out here the way the page used to.
+  const priced = skus.filter(p => p.costed && p.trueNet != null)
+  const best = priced.length ? priced.reduce((a, b) => (b.trueNet! > a.trueNet! ? b : a)) : undefined
+  return { range: RANGE, coverage: cov, sort: 'trueNet', total: vs.length, skus, best,
+    losingCount: priced.filter(p => p.trueNet! < 0).length }
+}
+
+function profitSkuRows(vs: VariantSales[], costed: boolean): ProfitSkus['skus'] {
+  return vs.map((v, i) => {
     const c = costed && i < 2
     const cogs = c ? v.netSoldUnits * 400 : null
     const ship = v.deliveredUnits * 46, other = v.refusedUnits * 45
@@ -344,7 +356,7 @@ function profitSkus(vs: VariantSales[], costed: boolean): ProfitSkus {
       unitCost: c ? 400 : null, keptUnits: v.netSoldUnits, realized: v.netRevenue, cogs, shippingFees: ship, otherFees: other,
       netBeforeCost: v.netRevenue - ship - other, trueNet: c ? v.netRevenue - ship - other - cogs! : null,
       trueNetMargin: c ? (v.netRevenue - ship - other - cogs!) / v.netRevenue : null }
-  }) }
+  })
 }
 
 function orderRow(i: number, fin: string, total: number, hasBosta: boolean): OrderRow {
