@@ -4,6 +4,36 @@
 
 ## Current state
 
+**Link from a closed session — a "Not the real piece" label can still be linked to the untracked unit it is
+(2026-11-28; branch `feat/returns-link-from-closed` off main d046f352, worktree `/Users/marawan/Documents/trace-link-closed`;
+NO migration; NOT merged, NOT deployed).** Follow-up of PR #5 (V247 link-unit). **PR #5 is DEPLOYED (prod V247 since
+2026-11-28 16:10) and live-checked on The Snouts:** an unexpected piece no longer blocks Close — the session closed, the
+item became needs_review, the piece stayed available, and "Nothing to do" resolved the alert.
+- **linkUnit** also accepts a `mismatch` row: owner / manager only (worker → 403 NEEDS_MANAGER), a CLOSED session only
+  (open / abandoned → 409 LINK_REFUSED `mismatch_session_not_closed`); same guards (`UntrackedUnitLinks.refusal` +
+  `candidates`), same link table, same `return_unit_linked` event, damaged through PieceAdjustService as before. The row
+  becomes 'linked' → its `return_mismatch` alert clears; the unit's Return To Receive closes through
+  `UNIT_TO_RECEIVE_OPEN_SQL` (unchanged). No undo on a closed session (v1, unchanged: undo needs an open session).
+- **getSession:** `linkCandidates` also on 'mismatch' rows of a CLOSED session (open sessions unchanged).
+- **Return To Receive (unit):** `labelUrl` = `/returns?session=<sid>&piece=<pieceId>` — present only when
+  `UntrackedUnitLinks.SCANNED_LABEL_FOR_UNIT_SQL` finds a label: the newest mismatch / needs_review item of a CLOSED session
+  that scanned the unit's parcel AWB, piece available at Main with no live allocation, same variant, neither linked, the
+  unit not taken by a Receiving line. Alerts page (EN + AR, review fix 2026-11-29): with a label, "Already in stock as a
+  scanned label →" is the primary (blue) button, Go → secondary, and the note "Traced found a scanned label that may be
+  this item — check it before receiving it again." sits under the alert text; no label → the alert is unchanged.
+- **Summary screen:** a manager sees "Marked not the real piece — but this label may be an untracked item…" and "This is
+  that item" on such a row (EN + AR); workers see the plain row.
+- **Out of scope:** a unit whose piece was never scanned in ANY session (no session item to link — the link table needs
+  one); it is still received or resolved by hand. BROEK intake 0cef268f / session item 45faaee6 (session 308cb419) is
+  fixed by a manager pressing the button after deploy — no prod data change here.
+- **Tests:** ReturnUnitLinkClosedTest (8: k1 BROEK shape + both alerts close, k2 worker refused, k3a open / abandoned,
+  k3b other variant, k3c lost / other order / not at Main, k3d unit already linked / taken by Receiving, k4 no undo, x1
+  app_user), ReturnUnitLinkClosedHttpAppUserTest (1, whole app as app_user: labelUrl, worker 403, other tenant 404, owner
+  links, both alerts gone), returnsLinkClosed.test.tsx (5). Revert-checked: manager check, closed check, labelUrl,
+  closed-only candidates (both directions), label rule's variant / receipt / status / at-Main conditions; UI mismatch
+  row, manager-only, alert link. Not revert-checkable here: the label rule's live-allocation condition (a committed piece
+  is never 'available' in the fixture). No existing test edited.
+
 **Settlement refresh order — past-due deposits first, 24 h wait for 'none', limiter wait ≠ 429 (2026-11-28; branch
 `fix/settlement-refresh-order` off origin/main d046f352; no migration; merged to main 2026-11-28, NOT deployed).**
 Prod 2026-11-28 (17 h after fa5fc468): BROEK's 379 / Femine's 312 deposits past their `next_cashout_date` were never

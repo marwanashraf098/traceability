@@ -2914,6 +2914,15 @@ public class ExceptionService {
                     item.put("actionUrl", "/receiving");
                     // S1b: Receiving links the line to this return (the Shopify restock guard needs the order).
                     item.put("returnSource", "untracked_unit:" + item.get("unit_intake_id"));
+                    // Link from a closed session (2026-11-28): a label scanned in a closed session may BE this unit (already
+                    // in stock) — "Already in stock as a scanned label →" opens that session's summary at the row.
+                    // Present only when there is one (every other alert keeps its keys).
+                    List<Map<String, Object>> label = jdbc.queryForList(UntrackedUnitLinks.SCANNED_LABEL_FOR_UNIT_SQL,
+                        item.get("unit_intake_id"));
+                    if (!label.isEmpty()) {
+                        item.put("labelUrl", "/returns?session=" + label.get(0).get("session_id")
+                            + "&piece=" + label.get(0).get("piece_id"));
+                    }
                     return;
                 }
                 item.put("descriptionEn",

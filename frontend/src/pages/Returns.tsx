@@ -2276,6 +2276,19 @@ function SessionSummaryScreen({ sessionId, onBack, highlightPieceId = null }: {
   const renderSummaryItem = (item: SessionItem) => {
     const link = detail?.unitLinks?.find(l => l.pieceId === item.piece_id)
     const highlight = item.piece_id === highlightPieceId
+    // Link from a closed session (2026-11-28): a manager can still link a label marked "Not the real piece" when it
+    // could be an untracked unit of a parcel in this session (the server sends linkCandidates only on a closed session).
+    if (item.disposition === 'mismatch' && canManage && (item.linkCandidates ?? []).length > 0) {
+      return (
+        <DispositionedItemRow key={item.id} item={item} highlight={highlight}>
+          <p className="mt-2 text-caption text-muted" data-testid={`mismatch-relink-hint-${item.piece_id}`}>
+            {t('returns.link.mismatchRelinkHint')}
+          </p>
+          <LinkCandidates candidates={item.linkCandidates!} busy={busy === item.piece_id}
+            onLink={(c, condition) => linkReview(item, c, condition)} testId={`link-${item.piece_id}`} />
+        </DispositionedItemRow>
+      )
+    }
     if (item.disposition !== 'needs_review' || !canManage || item.reviewResolved) {
       return <DispositionedItemRow key={item.id} item={item} link={link} highlight={highlight} />
     }
