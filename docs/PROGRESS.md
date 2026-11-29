@@ -5,7 +5,7 @@
 ## Current state
 
 **"Analytics" → "Finances" rename, copy only (ClickUp 123ru7v3dff, 2026-11-29; branch `copy/analytics-to-finances` off
-origin/main, NO migration, approved 2026-11-29, PR open, NOT merged, NOT deployed).**
+origin/main, NO migration, merged to main 2026-11-29 (PR #9, 20e614ad), NOT deployed).**
 - **Step 0 findings:** every merchant-visible "Analytics" goes through 3 i18n keys (`nav.analytics` = the sidebar mode
   tab, also the phone drawer and the rail tooltip; `analytics.crumb` = the label above every analytics page title; the
   help center topic `analytics`) + 4 help articles' bodies. No hardcoded copy, no email / digest / onboarding / tour /
