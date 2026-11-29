@@ -14,3 +14,23 @@ frontend/.vitest-attachments/
 frontend/src/test-browser/__screenshots__/
 # Node downloaded by the Maven frontend build (frontend-maven-plugin)
 frontend/node/
+
+# Build / tool output — regenerated locally, never committed
+graphify-out/
+.DS_Store
+__pycache__/
+*.tsbuildinfo
+.claude/worktrees/
+.claude/scheduled_tasks.lock
+.claude/settings.local.json
+
+# Impeccable design context — read from the repo root by the Impeccable skill, kept local
+DESIGN.md
+PRODUCT.md
+.impeccable/
+
+# Locally installed agent skills / tool config — not part of the app
+.claude/skills/
+.agents/skills/
+.codex/
+skills-lock.json
