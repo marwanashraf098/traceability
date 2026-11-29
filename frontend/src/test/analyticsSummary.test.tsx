@@ -124,7 +124,7 @@ describe('summary — BROEK', () => {
     expect(pipe.textContent).not.toMatch(/short/i)
   })
 
-  test('b2 — KPIs with deltas vs the previous period; cost per delivery is all fees ÷ delivered, marked estimated', async () => {
+  test('b2 — KPIs with deltas vs the previous period; cost per delivery is shipping fees ÷ delivered, marked estimated', async () => {
     renderSummary()
     const rev = await screen.findByTestId('kpi-revenue')
     await waitFor(() => expect(rev).toHaveTextContent('EGP 1.03M'))
@@ -135,7 +135,7 @@ describe('summary — BROEK', () => {
     await waitFor(() => expect(screen.getByTestId('kpi-success')).toHaveTextContent('85.0%'))
     expect(screen.getByTestId('kpi-success')).toHaveTextContent('▲ 2.4 pts')
     const cost = screen.getByTestId('kpi-cost-per-delivery')
-    await waitFor(() => expect(cost).toHaveTextContent('EGP 113')) // 107,437 ÷ 952
+    await waitFor(() => expect(cost).toHaveTextContent('EGP 85')) // shipping 80,577.75 ÷ 952 (Money's costPerSuccessfulDelivery)
     expect(cost).toHaveTextContent('estimated')
     expect(cost.textContent).not.toMatch(/▲|▼/) // fees have no previous period → no delta
     await waitFor(() => expect(screen.getByTestId('kpi-payout-lag')).toHaveTextContent('4.2 days'))

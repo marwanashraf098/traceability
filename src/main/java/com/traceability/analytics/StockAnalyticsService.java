@@ -109,7 +109,10 @@ public class StockAnalyticsService {
                           List<LocationCount> byLocation, BigDecimal valueAtPrice, BigDecimal valueAtCost,
                           long costedVariants, long variantsInStock, BigDecimal avgDaysInStock,
                           List<AgeBucket> ageBuckets, long onHold, Valued damaged, Valued lostThisPeriod,
-                          long piecesMovedFourPlus, Trust trust, boolean lowTrust) {}
+                          long piecesMovedFourPlus, Trust trust, boolean lowTrust,
+                          // 2026-11-28 (#9): available pieces with a cost (> 0) — valueAtCost covers only these, so the
+                          // coverage is shown by pieces (valueAtCost is partial while costedPieces < inWarehouse).
+                          long costedPieces) {}
 
     public record VariantStock(UUID variantId, String productTitle, String variantTitle, String sku,
                                long onHand, long comingBack, BigDecimal velocityPerDay, BigDecimal daysOfCover,
@@ -118,7 +121,10 @@ public class StockAnalyticsService {
                                long returnedUnits90, long exchangedUnits90, String topReturnReason,
                                boolean runningLow, boolean deadStock, BigDecimal stockValue, boolean valueAtCost,
                                Integer shopifyAvailable, long stockUsed, String stockSource,
-                               @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) long replacedUnits90) {
+                               @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) long replacedUnits90,
+                               // 2026-11-28 (#20): delivered units over the same 90 days as returnedUnits90 — the
+                               // returns rate's own denominator, so "Most returned" filters on the window it shows.
+                               @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) long deliveredUnits90) {
         public VariantStock(UUID variantId, String productTitle, String variantTitle, String sku,
                             long onHand, long comingBack, BigDecimal velocityPerDay, BigDecimal daysOfCover,
                             BigDecimal sellThrough, BigDecimal avgPieceAgeDays, Instant lastSoldAt,
@@ -128,12 +134,13 @@ public class StockAnalyticsService {
                             Integer shopifyAvailable, long stockUsed, String stockSource) {
             this(variantId, productTitle, variantTitle, sku, onHand, comingBack, velocityPerDay, daysOfCover, sellThrough,
                 avgPieceAgeDays, lastSoldAt, soldUnits30, deliveredUnits30, returnsRate, returnedUnits90, exchangedUnits90,
-                topReturnReason, runningLow, deadStock, stockValue, valueAtCost, shopifyAvailable, stockUsed, stockSource, 0);
+                topReturnReason, runningLow, deadStock, stockValue, valueAtCost, shopifyAvailable, stockUsed, stockSource, 0, 0);
         }
     }
 
+    /** deadStockCount (2026-11-28, #17): dead-stock variants over EVERY variant — before the filter and the limit. */
     public record Variants(boolean hasPieces, Instant asOf, String trustLevel, String stockSource, String sort,
-                           String filter, long total, List<VariantStock> variants) {}
+                           String filter, long total, List<VariantStock> variants, long deadStockCount) {}
 
     public record RestockItem(UUID variantId, String productTitle, String variantTitle, String sku,
                               BigDecimal velocityPerDay, long onHand, long comingBack, BigDecimal daysOfCover,
@@ -274,6 +281,7 @@ public class StockAnalyticsService {
                COUNT(DISTINCT p.variant_id) FILTER (WHERE p.status = 'available')                      AS variants_in_stock,
                COUNT(DISTINCT p.variant_id) FILTER (WHERE p.status = 'available' AND v.unit_cost > 0)
                                                                                                         AS variants_costed,
+               COUNT(*) FILTER (WHERE p.status = 'available' AND v.unit_cost > 0)              AS pieces_costed,
                AVG(a.age) FILTER (WHERE p.status = 'available')                                        AS avg_age,
                COUNT(*) FILTER (WHERE p.status = 'available' AND a.age <= 30)                         AS b1,
                COUNT(*) FILTER (WHERE p.status = 'available' AND a.age BETWEEN 31 AND 60)             AS b2,
@@ -299,7 +307,7 @@ public class StockAnalyticsService {
         Instant now = clock.instant();
         if (!hasPieces(tid)) {
             return new Summary(false, period.range(), now, 0, List.of(), money(null), null, 0, 0, null, buckets(null),
-                0, new Valued(0, null, 0), new Valued(0, null, 0), 0, trust(tid, now), false);
+                0, new Valued(0, null, 0), new Valued(0, null, 0), 0, trust(tid, now), false, 0);
         }
         Timestamp t = Timestamp.from(now);
         Map<String, Object> r = jdbc.queryForMap(SUMMARY_SQL, t, tid);
@@ -329,7 +337,7 @@ public class StockAnalyticsService {
             avg == null ? null : new BigDecimal(avg.toString()).setScale(1, RoundingMode.HALF_UP),
             buckets(r), num(r, "on_hold"),
             new Valued(num(r, "damaged"), moneyOrNull(dec(r, "damaged_cost")), num(r, "damaged_costed")),
-            lost, moved == null ? 0 : moved, trust, trust.low());
+            lost, moved == null ? 0 : moved, trust, trust.low(), num(r, "pieces_costed"));
     }
 
     private static List<AgeBucket> buckets(Map<String, Object> r) {
@@ -448,7 +456,7 @@ public class StockAnalyticsService {
             out.add(new VariantStock(id, (String) r[1], (String) r[2], (String) r[3], onHand, comingBack, velocity,
                 cover, sellThrough, age, lastSold, sold, delivered, AnalyticsSql.rate(returned + exchanged + replaced, delivered90),
                 returned, exchanged, reasons.get(id), runningLow, dead, value, atCost, shopify, stock,
-                fromShopify ? "shopify" : "pieces", replaced));
+                fromShopify ? "shopify" : "pieces", replaced, delivered90));
         }
         return out;
     }
@@ -472,8 +480,9 @@ public class StockAnalyticsService {
         UUID tid = TenantContext.require();
         Instant now = clock.instant();
         Trust trust = trust(tid, now);
-        if ("none".equals(trust.level())) return new Variants(false, now, "none", "pieces", sort, filter, 0, List.of());
+        if ("none".equals(trust.level())) return new Variants(false, now, "none", "pieces", sort, filter, 0, List.of(), 0);
         List<VariantStock> all = new ArrayList<>(loadVariants(tid, now, trust.low()));
+        long deadStockCount = all.stream().filter(VariantStock::deadStock).count();
         if ("running_low".equals(filter)) all.removeIf(v -> !v.runningLow());
         if ("dead_stock".equals(filter)) all.removeIf(v -> !v.deadStock());
         Comparator<VariantStock> byName = Comparator.comparing(VariantStock::productTitle, Comparator.nullsLast(Comparator.naturalOrder()))
@@ -490,7 +499,7 @@ public class StockAnalyticsService {
         };
         all.sort(c.thenComparing(byName));
         return new Variants(true, now, trust.level(), trust.low() ? "shopify" : "pieces", sort, filter, all.size(),
-            List.copyOf(all.subList(0, Math.min(limit, all.size()))));
+            List.copyOf(all.subList(0, Math.min(limit, all.size()))), deadStockCount);
     }
 
     // ── /stock/restock ──────────────────────────────────────────────────────

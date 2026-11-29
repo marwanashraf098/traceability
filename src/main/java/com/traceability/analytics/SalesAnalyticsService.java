@@ -232,6 +232,9 @@ public class SalesAnalyticsService {
                   AND (f.floor_at IS NULL OR o.placed_at >= f.floor_at)
                   AND """ + CancelledOrders.countsSql("o") + """
                   AND o.external_id NOT LIKE 'internal:exchange:%%'
+                  -- 2026-11-28 (approved): a Shopify-native exchange's replacement line (added to the original order
+                  -- by Shopify's exchange) is not a sale — like a dashboard exchange's internal:exchange: order.
+                  AND oi.shopify_exchange_line_gid IS NULL
                   %s
             ),
             lines AS (
@@ -380,6 +383,10 @@ public class SalesAnalyticsService {
      * unit once, and Shopify only adds the units the scans / portal don't already account for, so a
      * unit present in all three sources counts once (precedence piece > portal > Shopify).
      *
+     * Shopify-native exchange (2026-11-28): a Return in Shopify (OPEN / CLOSED) that has exchange lines takes back
+     *                     up to its exchange lines' quantity from its return lines (in line order) — native_exchanged,
+     *                     per original order line; those units are taken off the line's returned. Its replacement
+     *                     line (order_items.shopify_exchange_line_gid) is not a sale (soldLines).
      * Exchanged units are not returns (slice 6), and ONLY those units are left out — never every
      * piece of an order that has an exchange (the scan labels every delivered piece of such an
      * order 'exchange_match', so the label alone over-excludes):
@@ -495,17 +502,40 @@ public class SalesAnalyticsService {
                   SELECT order_item_id, 'unit:' || unit_no FROM untracked_units) u
             GROUP BY order_item_id
         ),
+        native_return_lines AS (
+            SELECT l.order_item_id, rl.quantity, xq.units AS exchange_units,
+                   SUM(rl.quantity) OVER (PARTITION BY r.id ORDER BY rl.line_gid) - rl.quantity AS before
+            FROM lines l
+            JOIN order_items oi          ON oi.id = l.order_item_id
+            JOIN shopify_return_lines rl ON rl.tenant_id = oi.tenant_id AND rl.order_line_gid = oi.external_id
+            JOIN shopify_returns r       ON r.id = rl.return_id AND r.tenant_id = rl.tenant_id
+            CROSS JOIN LATERAL (
+                SELECT COALESCE(SUM(xl.quantity), 0) AS units
+                FROM shopify_exchange_lines xl
+                WHERE xl.return_id = r.id AND xl.tenant_id = r.tenant_id
+            ) xq
+            WHERE r.status IN ('OPEN', 'CLOSED') AND xq.units > 0
+        ),
+        native_exchanged AS (
+            SELECT order_item_id, SUM(GREATEST(0, LEAST(quantity, exchange_units - before))) AS units
+            FROM native_return_lines
+            GROUP BY order_item_id
+        ),
         line_facts AS (
             SELECT l.variant_id, l.order_id, l.qty, l.unit_price, oo.outcome,
                    -- A counted cancelled order (CancelledOrders) is never realized: one Bosta delivered and
                    -- Shopify then cancelled is a full refund, every unit returned.
+                   -- 2026-11-28 (approved): the units a Shopify-native exchange took back (NATIVE_EXCHANGED) are
+                   -- exchanged, not customer returns — like a dashboard exchange's units.
                    CASE WHEN l.revived AND oo.outcome = 'delivered' THEN l.qty
-                        ELSE LEAST(l.qty, GREATEST(COALESCE(i.units, 0), l.shopify_returned)) END AS returned,
+                        ELSE GREATEST(0, LEAST(l.qty, GREATEST(COALESCE(i.units, 0), l.shopify_returned))
+                                         - COALESCE(nx.units, 0)) END AS returned,
                    l.placed_at, l.gross, l.disc_code, l.disc_auto, l.approximate,
                    oo.city_id, oo.city, oo.shipment_id, l.revived
             FROM lines l
             JOIN order_outcomes oo ON oo.order_id = l.order_id
             LEFT JOIN identified i ON i.order_item_id = l.order_item_id
+            LEFT JOIN native_exchanged nx ON nx.order_item_id = l.order_item_id
         )
         """;
 

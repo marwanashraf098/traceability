@@ -300,7 +300,8 @@ export default function SummaryPage() {
   const aov = cur && cur.orders > 0 ? cur.booked / cur.orders : null
   const aovPrev = prev && prev.orders > 0 ? prev.booked / prev.orders : null
   const dCur = delivery.data?.current, dPrev = delivery.data?.previous
-  const costPerDelivery = fees.data && fees.data.deliveredCount > 0 ? fees.data.total.amount / fees.data.deliveredCount : null
+  // 2026-11-28 (#11): the Money page's own figure (shipping fees of delivered Sends ÷ delivered) — one definition.
+  const costPerDelivery = fees.data?.costPerSuccessfulDelivery ?? null
   const lag = forecast.data?.forecast?.method.medianLagDays ?? null
 
   const lowTrust = stockSummary.data?.hasPieces && stockSummary.data.lowTrust

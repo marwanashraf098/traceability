@@ -111,10 +111,10 @@ export default function ProductsPage() {
     })
   }, [sales.data, profit.data, stock.data, extras.data, sort, s.mode])
 
-  const costedSkus = (profit.data?.skus ?? []).filter(p => p.costed && p.trueNet != null)
-  const best = costedSkus.length ? costedSkus.reduce((a, b) => (b.trueNet! > a.trueNet! ? b : a)) : null
-  const losing = costedSkus.filter(p => p.trueNet! < 0)
-  const noSaleIn60 = stock.data?.hasPieces ? stock.data.variants.filter(v => v.deadStock).length : null
+  // 2026-11-28 (#17): computed by the server over every SKU / variant — never from the first 500 rows here.
+  const best = profit.data?.best ?? null
+  const losingCount = profit.data?.losingCount ?? 0
+  const noSaleIn60 = stock.data?.hasPieces ? stock.data.deadStockCount : null
   const source = stock.data?.stockSource
 
   return (
@@ -133,8 +133,8 @@ export default function ProductsPage() {
           <Kpi testId="kpi-best" icon={Star} tone={best ? 'good' : 'grey'} label={t('analytics.products.kpi.best')} loading={!profit.data}
             value={best ? <span className="text-[17px] leading-snug">{best.productTitle} · {best.variantTitle}</span> : '—'}
             foot={best ? t('analytics.products.kpi.bestFoot', { value: fmt.money(best.trueNet) }) : <CostNote coverage={profit.data?.coverage} sync={sync.data} testId="best-cost-note" />} />
-          <Kpi testId="kpi-losing" icon={AlertTriangle} tone={losing.length ? 'bad' : 'grey'} label={t('analytics.products.kpi.losing')} loading={!profit.data}
-            value={costed ? fmt.num(losing.length) : '—'}
+          <Kpi testId="kpi-losing" icon={AlertTriangle} tone={losingCount ? 'bad' : 'grey'} label={t('analytics.products.kpi.losing')} loading={!profit.data}
+            value={costed ? fmt.num(losingCount) : '—'}
             foot={costed ? t('analytics.products.kpi.losingFoot') : <CostNote coverage={profit.data?.coverage} sync={sync.data} testId="losing-cost-note" />} />
         </KpiRow>
 

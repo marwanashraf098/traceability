@@ -219,7 +219,7 @@ public class MoneyAnalyticsService {
                         AS fee,
                        """ + SettlementSql.settled("s") + """
                         AS settled
-                FROM shipments s""" + SettlementSql.floorJoin("s") + """
+                FROM shipments s""" + SettlementSql.moneyFloorJoin("s") + """
                 WHERE s.tenant_id = ? AND s.provider = 'bosta' AND """ + inTransitLeg("s");
 
     /**
@@ -267,7 +267,7 @@ public class MoneyAnalyticsService {
                     AS fee,
                    """ + SettlementSql.terminalAt("s") + """
                     AS terminal_at
-            FROM shipments s""" + SettlementSql.floorJoin("s") + """
+            FROM shipments s""" + SettlementSql.moneyFloorJoin("s") + """
             WHERE s.tenant_id = ? AND s.provider = 'bosta' AND """ + SettlementSql.POST_FLOOR + """
               AND NOT """ + SettlementSql.settled("s") + """
               AND ( (s.internal_state IN ('with_courier', 'exception', 'returning') AND NOT """ + inTransitLeg("s") + """
@@ -395,7 +395,7 @@ public class MoneyAnalyticsService {
             "       COUNT(*) FILTER (WHERE " + AWAITING_UNSETTLED + ") AS unsettled, " +
             "       COALESCE(SUM(" + SettlementSql.cod("s") + " - COALESCE(" + SettlementSql.fee("s") + ", 0)) " +
             "                FILTER (WHERE " + AWAITING_UNSETTLED + "), 0) AS unsettled_estimate " +
-            "FROM shipments s" + SettlementSql.floorJoin("s") +
+            "FROM shipments s" + SettlementSql.moneyFloorJoin("s") +
             "WHERE s.tenant_id = ? AND s.provider = 'bosta' AND " + SettlementSql.POST_FLOOR,
             ps -> {
                 ps.setDate(1, Date.valueOf(today));
@@ -415,7 +415,7 @@ public class MoneyAnalyticsService {
         InBank bank = jdbc.query(
             "SELECT COUNT(*) AS n, COALESCE(SUM(s.deposited_amt), 0) AS deposited, " +
             "       COUNT(DISTINCT s.cashout_txn_id) AS payouts, MAX(s.cashout_date) AS last_date " +
-            "FROM shipments s" + SettlementSql.floorJoin("s") +
+            "FROM shipments s" + SettlementSql.moneyFloorJoin("s") +
             "WHERE s.tenant_id = ? AND s.provider = 'bosta' AND s.settlement_status = 'paid' " +
             "  AND s.cashout_date >= ? AND s.cashout_date <= ? AND " + SettlementSql.POST_FLOOR,
             ps -> {
@@ -526,7 +526,7 @@ public class MoneyAnalyticsService {
                        NOT """ + SettlementSql.settled("s") + """
                         AS estimated,
                        t.terminal_at
-                FROM shipments s""" + SettlementSql.floorJoin("s") + """
+                FROM shipments s""" + SettlementSql.moneyFloorJoin("s") + """
                 CROSS JOIN LATERAL (SELECT """ + SettlementSql.terminalAt("s") + """
                      AS terminal_at) t
                 WHERE s.tenant_id = ? AND s.provider = 'bosta'
@@ -604,7 +604,7 @@ public class MoneyAnalyticsService {
         // payout date is in the period.
         Map<String, Object> lag = jdbc.query(
             "SELECT " + SettlementSql.medianPayoutLag("s") + " AS lag, COUNT(*) AS n " +
-            "FROM shipments s" + SettlementSql.floorJoin("s") +
+            "FROM shipments s" + SettlementSql.moneyFloorJoin("s") +
             "WHERE s.tenant_id = ? AND s.provider = 'bosta' AND " + SettlementSql.payoutLagLeg("s") +
             "  AND s.cashout_date >= ? AND s.cashout_date <= ? AND " + SettlementSql.POST_FLOOR,
             ps -> {
@@ -650,7 +650,7 @@ public class MoneyAnalyticsService {
                 -- An exchange trip is shown on its original order (SettlementSql.exchangeOriginal), else its EXC- order.
                 CROSS JOIN LATERAL (SELECT """ + SettlementSql.exchangeOriginal("s") + """
                      AS original_id) x
-                JOIN merchant_orders o ON o.id = l.order_id
+                JOIN warehouse_orders o ON o.id = l.order_id     -- a shadow's leg too (#16); shown on its original
                 LEFT JOIN merchant_orders orig ON orig.id = x.original_id
                 WHERE l.kind IN ('failed', 'exchange', 'return')
                 ORDER BY l.terminal_at DESC, l.tracking_number
@@ -730,7 +730,7 @@ public class MoneyAnalyticsService {
         Instant now = clock.instant();
         List<Integer> weekdays = SettlementSql.payoutWeekdays(jdbc, tid, now);
 
-        String base = " FROM shipments s" + SettlementSql.floorJoin("s") +
+        String base = " FROM shipments s" + SettlementSql.moneyFloorJoin("s") +
             " WHERE s.tenant_id = ? AND s.provider = 'bosta' AND " + CancelledOrders.countsSql("fo") + " AND "
             + SettlementSql.POST_FLOOR;
 
@@ -749,7 +749,7 @@ public class MoneyAnalyticsService {
             "       COALESCE(s.state_value, s.internal_state::text) AS st, " +
             "       COALESCE(s.type_code = '30', false) AS is_exchange, " +
             "       EXTRACT(DAY FROM (?::timestamptz - lc.last_change))::bigint AS days, " + SettlementSql.cod("s") + " AS cod" +
-            " FROM shipments s" + SettlementSql.floorJoin("s") +
+            " FROM shipments s" + SettlementSql.moneyFloorJoin("s") +
             " CROSS JOIN LATERAL (SELECT " + SettlementSql.lastChange("s") + " AS last_change) lc" +
             " WHERE s.tenant_id = ? AND s.provider = 'bosta' AND " + CancelledOrders.countsSql("fo") + " AND "
             + SettlementSql.POST_FLOOR +

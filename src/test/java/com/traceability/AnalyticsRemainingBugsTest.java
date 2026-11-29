@@ -29,7 +29,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Analytics remaining bugs (2026-11-28, branch analytics/remaining-bugs), one section per slice:
  * 1 COD not-fulfilled orders are netted of Bosta's fee; 3 multi-item dashboard exchanges count their items;
- * 4 a line with no price is "price unknown" (never the catalog price) and V249 repairs lines from the order's REST raw. Realistic fixtures: bare 10-digit tracking
+ * 4 a line with no price is "price unknown" (never the catalog price) and V249 repairs lines from the order's REST raw;
+ * 5 cleanup (native exchanges, shadow legs in Money, server-side best / losing / dead stock, deleted legs, cost by pieces,
+ * approved exchange requests only). Realistic fixtures: bare 10-digit tracking
  * numbers, settlement columns written by the real writer, two tenants + a same-tenant positive control.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -487,5 +489,257 @@ class AnalyticsRemainingBugsTest {
         Map<String, Map<String, Object>> salesB = byVariant(ok(other, "/api/v1/analytics/sales/variants?" + last30()), "variants");
         assertThat(dec(salesB.get(ob.toString()), "grossRevenue")).isEqualByComparingTo("120.00");
         assertThat(salesB).doesNotContainKey(a.toString());
+    }
+
+    // ── slice 5: cleanup ─────────────────────────────────────────────────────
+
+    /** A settled, paid Bosta payload (prod shape). */
+    static String paid(int type, String cod, String fees) {
+        BigDecimal dep = new BigDecimal(cod).subtract(new BigDecimal(fees));
+        return "{\"type\":{\"code\":" + type + "},\"state\":{\"code\":45},\"cod\":" + cod +
+               ",\"dropOffAddress\":{\"city\":{\"_id\":\"id-Cairo\",\"name\":\"Cairo\"}}" +
+               ",\"wallet\":{\"cashCycle\":{\"_id\":" + SEQ.incrementAndGet() +
+               ",\"deposited_at\":\"" + Instant.now().minus(Duration.ofDays(2)) + "\",\"deposited_amt\":" + dep.toPlainString() +
+               ",\"cod\":\"" + cod + "\",\"bosta_fees\":\"" + fees + "\"}," +
+               "\"cashout\":{\"transaction_id\":\"WEDCOD" + SEQ.get() + "\"}}}";
+    }
+
+    /** A REST order raw: one fulfillment of the line, one refund of it (restock 'return') after it. */
+    static String fulfilledAndReturned(long lineId) {
+        Instant f = Instant.now().minus(Duration.ofDays(8)), r = Instant.now().minus(Duration.ofDays(3));
+        return "{\"fulfillments\":[{\"created_at\":\"" + f + "\",\"status\":\"success\",\"line_items\":[{\"id\":" + lineId + "}]}]," +
+               "\"refunds\":[{\"created_at\":\"" + r + "\",\"refund_line_items\":[{\"line_item_id\":" + lineId +
+               ",\"quantity\":1,\"restock_type\":\"return\"}]}]}";
+    }
+
+    /** A REST line with current_quantity (Shopify lowers it on a refund). */
+    UUID restLine(T t, UUID order, UUID variant, long lineId, int qty, int current, String price, String exchangeLineGid) {
+        UUID li = UUID.randomUUID();
+        jdbc.update("INSERT INTO order_items (id, tenant_id, order_id, variant_id, quantity, external_id, raw, shopify_exchange_line_gid) " +
+                    "VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?)", li, t.id, order, variant, qty, "gid://shopify/LineItem/" + lineId,
+                    "{\"id\":" + lineId + ",\"price\":\"" + price + "\",\"quantity\":" + qty + ",\"current_quantity\":" + current +
+                    ",\"discount_allocations\":[]}", exchangeLineGid);
+        return li;
+    }
+
+    /** A mirrored Shopify Return on the order, one return line of the original line; exchange lines if exchangeQty > 0. */
+    UUID shopifyReturn(T t, UUID order, long originalLineId, int qty, String status, int exchangeQty) {
+        UUID r = UUID.randomUUID();
+        String gid = "gid://shopify/Return/" + SEQ.incrementAndGet();
+        String orderGid = jdbc.queryForObject("SELECT external_id FROM orders WHERE id = ?", String.class, order);
+        jdbc.update("INSERT INTO shopify_returns (id, tenant_id, store_id, return_gid, order_id, order_gid, name, status, raw) " +
+                    "VALUES (?, ?, ?, ?, ?, ?, '#R1', ?, '{}'::jsonb)", r, t.id, t.store, gid, order, orderGid, status);
+        jdbc.update("INSERT INTO shopify_return_lines (tenant_id, return_id, line_gid, order_line_gid, quantity, raw) " +
+                    "VALUES (?, ?, ?, ?, ?, '{}'::jsonb)", t.id, r, "gid://shopify/ReturnLineItem/" + SEQ.incrementAndGet(),
+                    "gid://shopify/LineItem/" + originalLineId, qty);
+        if (exchangeQty > 0) {
+            jdbc.update("INSERT INTO shopify_exchange_lines (tenant_id, return_id, line_gid, quantity, raw) " +
+                        "VALUES (?, ?, ?, ?, '{}'::jsonb)", t.id, r, "gid://shopify/ExchangeLineItem/" + SEQ.incrementAndGet(), exchangeQty);
+        }
+        return r;
+    }
+
+    @Test
+    void s5_nativeShopifyExchange_replacementIsNotASale_theItemBackIsExchangedNotReturned() {
+        T t = new T("Native-Exchange-A");
+        t.bostaAccount();
+        UUID orig = t.variant("NX-ORIG"), repl = t.variant("NX-REPL"), refunded = t.variant("NX-REFUND");
+        // Exchanged in Shopify: the original line refunded as a 'return', the replacement added as an exchange line.
+        long lo = SEQ.incrementAndGet(), lx = SEQ.incrementAndGet();
+        UUID o = t.orderRaw(ago(Duration.ofDays(10)), "new", fulfilledAndReturned(lo));
+        restLine(t, o, orig, lo, 1, 0, "2000.00", null);
+        restLine(t, o, repl, lx, 1, 1, "2000.00", "gid://shopify/ExchangeLineItem/" + SEQ.incrementAndGet());
+        t.delivered(o, 8);
+        shopifyReturn(t, o, lo, 1, "OPEN", 1);
+        // Same-tenant control: a Shopify return with NO exchange line is still a customer return.
+        long lr = SEQ.incrementAndGet();
+        UUID or = t.orderRaw(ago(Duration.ofDays(10)), "new", fulfilledAndReturned(lr));
+        restLine(t, or, refunded, lr, 1, 0, "900.00", null);
+        t.delivered(or, 8);
+        shopifyReturn(t, or, lr, 1, "OPEN", 0);
+        // A DECLINED exchange return exchanges nothing.
+        UUID declined = t.variant("NX-DECLINED");
+        long ld = SEQ.incrementAndGet();
+        UUID od = t.orderRaw(ago(Duration.ofDays(10)), "new", fulfilledAndReturned(ld));
+        restLine(t, od, declined, ld, 1, 0, "700.00", null);
+        t.delivered(od, 8);
+        shopifyReturn(t, od, ld, 1, "DECLINED", 1);
+        for (UUID v : List.of(orig, repl, refunded, declined)) t.piece(v, null);
+        // Another tenant's native exchange.
+        T other = new T("Native-Exchange-B");
+        UUID ob = other.variant("NXB");
+        long lob = SEQ.incrementAndGet();
+        UUID oob = other.orderRaw(ago(Duration.ofDays(10)), "new", fulfilledAndReturned(lob));
+        restLine(other, oob, ob, lob, 1, 0, "500.00", null);
+        shopifyReturn(other, oob, lob, 1, "OPEN", 1);
+
+        Map<String, Map<String, Object>> sales = byVariant(ok(t, "/api/v1/analytics/sales/variants?" + last30()), "variants");
+        assertThat(n(sales.get(orig.toString()), "soldUnits")).isEqualTo(1);
+        assertThat(n(sales.get(orig.toString()), "returnedUnits")).as("exchanged, not returned").isZero();
+        assertThat(sales).as("the replacement line is not a sale").doesNotContainKey(repl.toString());
+        assertThat(n(sales.get(refunded.toString()), "returnedUnits")).isEqualTo(1);
+        assertThat(n(sales.get(declined.toString()), "returnedUnits")).isEqualTo(1);
+
+        Map<String, Map<String, Object>> stock = byVariant(ok(t, "/api/v1/analytics/stock/variants"), "variants");
+        assertThat(n(stock.get(orig.toString()), "exchangedUnits90")).isEqualTo(1);
+        assertThat(n(stock.get(refunded.toString()), "exchangedUnits90")).isZero();
+        assertThat(n(stock.get(declined.toString()), "exchangedUnits90")).isZero();
+        assertThat(n(stock.get(repl.toString()), "soldUnits30")).isZero();
+    }
+
+    /** A Shopify-native exchange's shadow order (internal:shopify-exchange:) of {@code original}. */
+    UUID shadowOrder(T t, UUID original) {
+        UUID ret = shopifyReturn(t, original, SEQ.incrementAndGet(), 1, "OPEN", 1);
+        UUID o = UUID.randomUUID();
+        jdbc.update("INSERT INTO orders (id, tenant_id, store_id, external_id, number, status, placed_at, raw, origin) " +
+                    "VALUES (?, ?, ?, ?, ?, 'confirmed', ?, '{}'::jsonb, 'shopify_exchange')", o, t.id, t.store,
+                    "internal:shopify-exchange:" + SEQ.incrementAndGet(), "#SX-X1", Timestamp.from(ago(Duration.ofDays(6))));
+        jdbc.update("INSERT INTO shopify_exchange_shadows (tenant_id, store_id, return_id, order_id, original_order_id, x_index, approved_at) " +
+                    "VALUES (?, ?, ?, ?, ?, (SELECT COUNT(*) + 1 FROM shopify_exchange_shadows WHERE original_order_id = ?), now())",
+                    t.id, t.store, ret, o, original, original);
+        return o;
+    }
+
+    @Test
+    void s5_bostaLegOnAShadowOrder_isInMoneyOnItsOriginal_portalPreConnectStaysOut() {
+        T t = new T("Shadow-Money-A");
+        t.bostaAccount();
+        UUID v = t.variant("SM-1");
+        UUID original = t.orderRaw(ago(Duration.ofDays(10)), "new", "{}");
+        t.line(original, v, 1, "1500.00");
+        Leg send = t.leg(original, "forward", "delivered", paid(10, "1500.00", "104.88"));
+        set(send, "delivered_at = ?", ts(ago(Duration.ofDays(8))));
+        // S3d: the exchange's Bosta Send is linked to the shadow order.
+        UUID shadow = shadowOrder(t, original);
+        Leg shadowSend = t.leg(shadow, "forward", "delivered", paid(10, "0.00", "91.20"));
+        set(shadowSend, "delivered_at = ?", ts(ago(Duration.ofDays(2))));
+        // A returns-portal pre-connect row's leg never enters Money.
+        UUID portal = UUID.randomUUID();
+        jdbc.update("INSERT INTO orders (id, tenant_id, store_id, external_id, number, status, placed_at, raw, origin, shopify_order_gid) " +
+                    "VALUES (?, ?, ?, ?, '#PRE', 'delivered', ?, '{}'::jsonb, 'portal_pre_connect', ?)", portal, t.id, t.store,
+                    "internal:portal:" + UUID.randomUUID(), Timestamp.from(ago(Duration.ofDays(9))), "gid://shopify/Order/" + SEQ.incrementAndGet());
+        Leg pre = t.leg(portal, "forward", "delivered", paid(10, "800.00", "77.52"));
+        set(pre, "delivered_at = ?", ts(ago(Duration.ofDays(3))));
+        // ...and a pre-connect row's leg with the courier never enters In transit either; the shadow's does.
+        UUID portal2 = UUID.randomUUID();
+        jdbc.update("INSERT INTO orders (id, tenant_id, store_id, external_id, number, status, placed_at, raw, origin, shopify_order_gid) " +
+                    "VALUES (?, ?, ?, ?, '#PRE2', 'new', ?, '{}'::jsonb, 'portal_pre_connect', ?)", portal2, t.id, t.store,
+                    "internal:portal:" + UUID.randomUUID(), Timestamp.from(ago(Duration.ofDays(4))), "gid://shopify/Order/" + SEQ.incrementAndGet());
+        t.leg(portal2, "forward", "with_courier", quoted(10, 650, 50, "Cairo"));
+        t.leg(shadowOrder(t, original), "forward", "with_courier", quoted(10, 0, 40, "Cairo"));
+        // Another tenant's shadow leg.
+        T other = new T("Shadow-Money-B");
+        other.bostaAccount();
+        UUID ob = other.orderRaw(ago(Duration.ofDays(10)), "new", "{}");
+        Leg otherLeg = other.leg(shadowOrder(other, ob), "forward", "delivered", paid(10, "0.00", "60.00"));
+        set(otherLeg, "delivered_at = ?", ts(ago(Duration.ofDays(2))));
+
+        Map<String, Object> fees = ok(t, "/api/v1/analytics/money/fees?" + last30());
+        assertThat(dec(m(fees, "total"), "amount")).as("the original's Send + the shadow's Send, never the portal row")
+            .isEqualByComparingTo("196.08");
+        assertThat(n(m(fees, "shipping"), "legs")).isEqualTo(2);
+        Map<String, Object> pipe = ok(t, "/api/v1/analytics/money/pipeline?period=7d");
+        assertThat(n(m(pipe, "inTransit"), "count")).as("the shadow's leg, never the portal row's").isEqualTo(1);
+        assertThat(dec(m(pipe, "inTransit"), "value")).isEqualByComparingTo("0.00");
+        assertThat(dec(m(ok(other, "/api/v1/analytics/money/fees?" + last30()), "total"), "amount")).isEqualByComparingTo("60.00");
+        // Order finances: the shadow's Bosta fee is on the ORIGINAL order (SettlementSql.shadowOriginal), apart from its
+        // own Send's fee — like an exchange trip (exchangeFees, never in bostaFees / total / net).
+        Map<String, Object> fin = orderRow(t, original);
+        assertThat(dec(fin, "bostaFees")).isEqualByComparingTo("104.88");
+        assertThat(dec(fin, "exchangeFees")).isEqualByComparingTo("136.80");    // both shadows' Sends: 91.20 + 45.60 (quote 40)
+    }
+
+    @Test
+    void s5_bestAndLosingAndDeadStock_overEveryRow_notJustTheReturnedOnes() {
+        T t = new T("Caps-A");
+        t.bostaAccount();
+        UUID best = t.variant("CAP-BEST"), mid = t.variant("CAP-MID"), losing = t.variant("CAP-LOSE");
+        jdbc.update("UPDATE variants SET unit_cost = 100 WHERE id IN (?, ?)", best, mid);
+        jdbc.update("UPDATE variants SET unit_cost = 900 WHERE id = ?", losing);
+        for (Object[] x : new Object[][]{{best, "1000.00"}, {mid, "400.00"}, {losing, "300.00"}}) {
+            UUID o = t.orderRaw(ago(Duration.ofDays(10)), "new", CAIRO_COD);
+            t.line(o, (UUID) x[0], 1, (String) x[1]);
+            t.delivered(o, 8);
+        }
+        // Worst first, one row: the page used to pick "best" from these rows only.
+        Map<String, Object> skus = ok(t, "/api/v1/analytics/profit/skus?" + last30() + "&sort=trueNet&limit=1");
+        assertThat(list(skus, "skus")).extracting(r -> r.get("variantId")).containsExactly(losing.toString());
+        assertThat(m(skus, "best").get("variantId")).isEqualTo(best.toString());
+        assertThat(n(skus, "losingCount")).isEqualTo(1);
+
+        // Dead stock: 3 variants in stock never sold; one row returned, the count covers all.
+        for (int i = 0; i < 3; i++) t.piece(t.variant("CAP-DEAD-" + i), null);
+        Map<String, Object> st = ok(t, "/api/v1/analytics/stock/variants?limit=1");
+        assertThat(list(st, "variants")).hasSize(1);
+        assertThat(n(st, "deadStockCount")).isEqualTo(3);
+
+        T empty = new T("Caps-Empty");
+        Map<String, Object> e = ok(empty, "/api/v1/analytics/profit/skus?" + last30());
+        assertThat(e).doesNotContainKey("best");
+        assertThat(n(e, "losingCount")).isZero();
+    }
+
+    @Test
+    void s5_shipmentGoneFromBosta_leavesNeverPickedUpOnly_staysInTransitWithTheCourier() {
+        T t = new T("Deleted-A");
+        t.bostaAccount();
+        Instant old = ago(Duration.ofDays(12));
+        Leg kept = t.forward(old, "created", quoted(10, 600, 50, "Cairo"));
+        Leg suspected = t.forward(old, "created", quoted(10, 700, 50, "Cairo"));
+        Leg confirmed = t.forward(old, "created", quoted(10, 800, 50, "Cairo"));
+        Leg moving = t.forward(old, "with_courier", quoted(10, 900, 50, "Cairo"));
+        for (Leg l : List.of(kept, suspected, confirmed, moving)) set(l, "created_at = ?", ts(old));
+        set(suspected, "provider_not_found_at = ?", ts(ago(Duration.ofDays(2))));
+        set(confirmed, "provider_not_found_at = ?, provider_deleted_at = ?, provider_deleted_reason = 'deleted_in_bosta'",
+            ts(ago(Duration.ofDays(3))), ts(ago(Duration.ofDays(2))));
+        set(moving, "provider_not_found_at = ?", ts(ago(Duration.ofDays(2))));
+
+        Map<String, Object> stuck = ok(t, "/api/v1/analytics/money/stuck");
+        assertThat(list(stuck, "neverPickedUp")).extracting(r -> r.get("trackingNumber")).containsExactly(kept.tn());
+        assertThat(n(m(ok(t, "/api/v1/analytics/money/pipeline?period=7d"), "inTransit"), "count")).isEqualTo(1);
+    }
+
+    @Test
+    void s5_stockValueAtCost_coverageByPieces() {
+        T t = new T("Cost-Pieces-A");
+        UUID costed = t.variant("CP-COST"), uncosted = t.variant("CP-NONE");
+        jdbc.update("UPDATE variants SET unit_cost = 80 WHERE id = ?", costed);
+        t.piece(costed, null);
+        t.piece(costed, null);
+        for (int i = 0; i < 3; i++) t.piece(uncosted, null);
+        Map<String, Object> s = ok(t, "/api/v1/analytics/stock/summary");
+        assertThat(n(s, "inWarehouse")).isEqualTo(5);
+        assertThat(n(s, "costedPieces")).as("by pieces, not variants").isEqualTo(2);
+        assertThat(dec(s, "valueAtCost")).isEqualByComparingTo("160.00");
+        assertThat(n(s, "costedVariants")).isEqualTo(1);
+    }
+
+    static String reference() {
+        String alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+        long n = SEQ.incrementAndGet();
+        StringBuilder sb = new StringBuilder("RR-");
+        for (int i = 0; i < 6; i++) { sb.append(alphabet.charAt((int) (n % alphabet.length()))); n /= alphabet.length(); }
+        return sb.toString();
+    }
+
+    @Test
+    void s5_sizeCurveAndExchangeCounts_onlyApprovedExchangeRequests() {
+        T t = new T("Req-Status-A");
+        t.bostaAccount();
+        UUID v = t.variant("RS-1");
+        for (String status : List.of("requested", "approved", "rejected", "closed", "exchanged")) {
+            UUID o = t.orderRaw(ago(Duration.ofDays(10)), "new", CAIRO_COD);
+            UUID li = t.line(o, v, 1, "500.00");
+            t.delivered(o, 8);
+            UUID r = UUID.randomUUID();
+            jdbc.update("INSERT INTO return_requests (id, tenant_id, order_id, type, status, reference, exchange_kind) " +
+                        "VALUES (?, ?, ?, 'exchange', ?::return_request_status, ?, 'swap')", r, t.id, o, status, reference());
+            jdbc.update("INSERT INTO return_request_items (tenant_id, request_id, order_item_id, unit_no, variant_id, reason_code, active, item_status) " +
+                        "VALUES (?, ?, ?, 1, ?, 'wrong_size', false, 'done')", t.id, r, li, v);
+        }
+        t.piece(v, null);
+        Map<String, Map<String, Object>> stock = byVariant(ok(t, "/api/v1/analytics/stock/variants"), "variants");
+        assertThat(n(stock.get(v.toString()), "exchangedUnits90")).as("approved + exchanged only").isEqualTo(2);
+        assertThat(n(stock.get(v.toString()), "deliveredUnits90")).isEqualTo(5);
     }
 }

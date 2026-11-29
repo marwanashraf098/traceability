@@ -179,7 +179,7 @@ public class AnalyticsAlertsService {
         SELECT """ + SettlementSql.medianPayoutLag("s") + """
                    AS median_lag,
                COUNT(*) AS n
-        FROM shipments s""" + SettlementSql.floorJoin("s") + """
+        FROM shipments s""" + SettlementSql.moneyFloorJoin("s") + """
         WHERE s.tenant_id = ? AND s.provider = 'bosta' AND """ + SettlementSql.payoutLagLeg("s") + """
           AND s.cashout_date > (?::timestamptz AT TIME ZONE 'Africa/Cairo')::date - 90
           AND """ + SettlementSql.POST_FLOOR;
@@ -199,7 +199,7 @@ public class AnalyticsAlertsService {
                                  THEN s.deposited_amt
                                  ELSE """ + SettlementSql.cod("s") + " - COALESCE(" + SettlementSql.fee("s") + """
                                  , 0) END), 0) AS amount
-        FROM shipments s""" + SettlementSql.floorJoin("s") + """
+        FROM shipments s""" + SettlementSql.moneyFloorJoin("s") + """
         WHERE s.tenant_id = ? AND s.provider = 'bosta'
           AND (""" + MoneyAnalyticsService.AWAITING_DEPOSITED + " OR " + MoneyAnalyticsService.AWAITING_UNSETTLED + """
           ) AND """ + SettlementSql.POST_FLOOR + """

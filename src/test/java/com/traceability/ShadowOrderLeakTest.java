@@ -709,6 +709,8 @@ class ShadowOrderLeakTest {
         SHOWS.put("GET /api/v1/inventory/stock",      "committed demand (VariantStockService): a shadow's replacement is kept aside");
         SHOWS.put("GET /api/v1/inventory/variants/{variantId}/breakdown", "committed demand of the variant (as above)");
         SHOWS.put("GET /api/v1/catalog",              "committed demand in the catalog (as above)");
+        SHOWS.put("GET /api/v1/analytics/money/pipeline", "#16 (2026-11-28): a Bosta leg on a shadow is a real charge and payout; shown on the original");
+        SHOWS.put("GET /api/v1/analytics/money/fees",     "#16 (2026-11-28): a Bosta leg on a shadow is a real charge and payout; shown on the original");
     }
 
     /** GETs by order id that open a shadow order (Q3: the drawer opens for Pick & Pack / Lookup links; Pick & Pack). */
