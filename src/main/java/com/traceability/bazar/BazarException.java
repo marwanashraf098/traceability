@@ -62,6 +62,8 @@ public class BazarException extends RuntimeException {
         // B7a — sell without barcodes
         BAZAR_SOLD_OUT,
         BAZAR_PRODUCT_NUMBER,
+        // 2026-11-29 — a tap never picks a labelled piece: only labelled ones left → scan the one in hand
+        BAZAR_SCAN_LABELLED,
         // B7d — send by count, remove from this send
         BAZAR_NOT_ENOUGH_AT_MAIN,
         BAZAR_NOT_ON_SEND,

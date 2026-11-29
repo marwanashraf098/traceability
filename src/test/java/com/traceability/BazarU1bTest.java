@@ -422,7 +422,13 @@ class BazarU1bTest {
         assertThat(first.get("piece_id")).as("the unlabelled piece, though the labelled one was sent first").isEqualTo(untagged);
         assertThat(size(e, v).get("left")).isEqualTo(1);
         assertThat(size(e, v).get("left_unlabelled")).isEqualTo(0);
-        assertThat(tap(e, v).get("piece_id")).isEqualTo(labelled);
+        // 2026-11-29 (approved): only the labelled piece is left — a tap never picks it; the piece in hand is scanned.
+        ResponseEntity<Map> refused = call(owner, HttpMethod.POST, ev(e + "/sell"),
+            Map.of("variant_id", v.toString(), "client_request_id", crid(), "method", "cash"));
+        assertThat(refused.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(refused.getBody().get("code")).isEqualTo("BAZAR_SCAN_LABELLED");
+        assertThat(jdbc.queryForObject("SELECT status::text FROM pieces WHERE id = ?", String.class, labelled))
+            .isEqualTo("out_on_transfer");
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})

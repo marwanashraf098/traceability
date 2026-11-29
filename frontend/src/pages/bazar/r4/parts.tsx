@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft, ArrowLeftRight, Camera, CameraOff, Keyboard, Undo2 } from 'lucide-react'
@@ -316,12 +316,17 @@ export function CameraGateOverlay({ notice, waitingForClear, onScanNext }: {
  * the seller, after "Type code"). Same behaviour as CodeEntry: whitespace stripped, every code to {@code onCode}; same
  * test ids. C1: the camera goes through the camera gate ('pause' — one aim, one code), and the box can be hidden.
  */
-export function R4CodeEntry({ onCode, disabled, hint }: { onCode: (code: string) => void; disabled?: boolean; hint: string }) {
+export function R4CodeEntry({ onCode, disabled, hint, inputRef: outerRef }: {
+  onCode: (code: string) => void; disabled?: boolean; hint: string
+  /** Optional: the caller's handle on the one code input (Exchange focuses it to ask for a scan). */
+  inputRef?: RefObject<HTMLInputElement>
+}) {
   const { t } = useTranslation()
   const [cameraShown, setCameraShown] = useCameraShown()
   const [cameraError, setCameraError] = useState<CameraError | null>(null)
   const [typing, setTyping] = useState(false)
-  const inputRef = useRef<HTMLInputElement>(null)
+  const ownRef = useRef<HTMLInputElement>(null)
+  const inputRef = outerRef ?? ownRef
 
   const submit = useCallback((raw: string) => {
     const code = raw.replace(/\s+/g, '')

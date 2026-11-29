@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Loader2 } from 'lucide-react'
@@ -6,7 +6,7 @@ import {
   BazarError, defaultMethod, exchangeOnce, orderedMethods,
   type BazarExchangeResult, type BazarPieceLookup, type BazarSale, type PaymentMethod,
 } from '../../../bazar/api'
-import { pieceTitle, toNumber } from '../../../bazar/format'
+import { pieceTitle, scanLabelledName, toNumber } from '../../../bazar/format'
 import { useRetryingCommand } from '../../../bazar/useRetryingCommand'
 import type { BazarLive } from '../../../capabilities'
 import { cn } from '../../../components/ui'
@@ -21,7 +21,9 @@ import {
   useSentenceMoney,
 } from '../r4/parts'
 import { notReturnable, useLookup } from './BazarReturn'
-import { productSizeName, useBazarCatalog, type BazarCatalogProduct, type BazarCatalogSize } from '../../../bazar/catalog'
+import {
+  findVariant, needsScan, productSizeName, useBazarCatalog, type BazarCatalogProduct, type BazarCatalogSize,
+} from '../../../bazar/catalog'
 import { FindSaleSheet } from './FindSale'
 import { PickSheet } from './PickSheet'
 
@@ -61,7 +63,7 @@ function ExchangeScreen({ live }: { live: BazarLive }) {
   const [damaged, setDamaged] = useState(false)
 
   // B7c: no label — the piece coming back by its sale (found by product + size), the new one as a tapped size.
-  const { catalog } = useBazarCatalog(eventId)
+  const { catalog, reload: reloadCatalog } = useBazarCatalog(eventId)
   const [sheet, setSheet] = useState<'find' | 'pick' | null>(null)
   const [oldFound, setOldFound] = useState<BazarSale | null>(null)
   const [newTapped, setNewTapped] = useState<{ product: BazarCatalogProduct; size: BazarCatalogSize } | null>(null)
@@ -75,6 +77,33 @@ function ExchangeScreen({ live }: { live: BazarLive }) {
     : newLook.looked?.piece ? notForSale(newLook.looked.piece) : newLook.looked?.error ?? null
   const target: 'old' | 'new' = oldSale ? 'new' : 'old'
 
+  // Sell's U1b rule for the new piece: a size with only LABELLED pieces left is never tapped — the piece in the
+  // customer's hand is scanned (the one code input, focused). Cleared by a new scan or a new pick.
+  const codeRef = useRef<HTMLInputElement>(null)
+  const [scanAsk, setScanAsk] = useState<string | null>(null)
+  const askScan = useCallback((name: string) => {
+    setScanAsk(name)
+    setTimeout(() => codeRef.current?.focus(), 0)
+  }, [])
+  const pickNew = useCallback((product: BazarCatalogProduct, size: BazarCatalogSize) => {
+    setSheet(null); cmd.reset(); newLook.clear()
+    if (needsScan(size)) { setNewTapped(null); askScan(productSizeName(product, size)); return }
+    setScanAsk(null)
+    setNewTapped({ product, size })
+  }, [cmd, newLook, askScan])
+  // The server refused the tapped new piece (only labelled ones left — the catalog here was stale): back to the new
+  // piece with the same ask; the piece coming back stays chosen.
+  useEffect(() => {
+    if (cmd.state.kind !== 'error' || cmd.state.error.code !== 'BAZAR_SCAN_LABELLED' || !newTapped) return
+    const e = cmd.state.error
+    const v = e.details?.variant_id
+    const f = typeof v === 'string' ? findVariant(catalog, v) : null
+    cmd.reset()
+    setNewTapped(null)
+    reloadCatalog()
+    askScan(f ? productSizeName(f.product, f.size) : scanLabelledName(e))
+  }, [cmd.state]) // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     if (!oldSale) return
     setMethod(oldSale.method && methods.includes(oldSale.method) ? oldSale.method : defaultMethod(live.paymentMethods))
@@ -85,7 +114,7 @@ function ExchangeScreen({ live }: { live: BazarLive }) {
     if (cmd.busy) return
     cmd.reset()
     if (target === 'old') { setOldFound(null); oldLook.look(code) }
-    else { setNewTapped(null); newLook.look(code) }
+    else { setNewTapped(null); setScanAsk(null); newLook.look(code) }
   }, [cmd, target, oldLook, newLook])
 
   const newPrice = newTapped ? newTapped.size.price : newPiece?.price
@@ -128,6 +157,7 @@ function ExchangeScreen({ live }: { live: BazarLive }) {
           <>
             {!ready && (
               <R4CodeEntry onCode={onCode} disabled={cmd.busy}
+                           inputRef={codeRef}
                            hint={target === 'old' ? t('bazar.exch.scanOldHint') : t('bazar.exch.scanNewHint')} />
             )}
             <h2 className="lg:hidden text-h4 font-bold text-primary">{t('bazar.r4.returnTitle')}</h2>
@@ -138,7 +168,7 @@ function ExchangeScreen({ live }: { live: BazarLive }) {
             )}
             {sheet === 'pick' && (
               <PickSheet catalog={catalog} mode="exchange" onClose={() => setSheet(null)}
-                onPick={(product, size) => { setSheet(null); cmd.reset(); newLook.clear(); setNewTapped({ product, size }) }} />
+                onPick={pickNew} />
             )}
 
             <section className="flex flex-col gap-2.5">
@@ -188,7 +218,12 @@ function ExchangeScreen({ live }: { live: BazarLive }) {
                   <PieceCard testId="exchange-new" tone="new" catalog={catalog} variantId={null} title={pieceTitle(newPiece)}
                              code={newPiece.piece_code} line={t('bazar.r4.atBazar')}
                              price={newPiece.price} onClear={cmd.busy ? undefined : newLook.clear} />
-                ) : newLook.looked?.loading ? <Looking /> : newRefusal ? <ErrorCard error={newRefusal} /> : (
+                ) : newLook.looked?.loading ? <Looking /> : newRefusal ? <ErrorCard error={newRefusal} /> : scanAsk ? (
+                  <p role="status" data-testid="bazar-scan-ask"
+                     className="rounded-lg border border-trace-blue/40 bg-trace-blue/[0.06] px-3 py-2 text-body text-primary">
+                    {t('bazar.u1b.sell.scanLabelled', { name: scanAsk })}
+                  </p>
+                ) : (
                   <p className="rounded-xl border-[1.5px] border-dashed border-trace-blue/50 px-4 py-3.5 text-center text-body font-semibold text-trace-blue">
                     {t('bazar.exch.scanNewHint')}
                   </p>

@@ -154,20 +154,43 @@ class BazarSellByProductTest {
         return jdbc.queryForObject("SELECT short_code FROM pieces WHERE id = ?", String.class, id);
     }
 
-    /** A live event; {@code variants} scanned out in this order (one piece each): returns the event id. */
+    /** 2026-11-29: a piece WITHOUT a label at Main (a tap only ever sells one of these). Returns its id. */
+    private String unlabelledPiece(UUID variant) {
+        String id = UlidGenerator.generate();
+        jdbc.update("INSERT INTO pieces (id, tenant_id, variant_id, barcode, short_code, status, current_location_id) " +
+            "VALUES (?, ?, ?, ?, NULL, 'available', ?)", id, tenant, variant, "PC-" + id, main);
+        return id;
+    }
+
+    /** One unlabelled piece of {@code v} made now and sent to the bazar by count. */
     @SuppressWarnings("rawtypes")
+    private void sendOneByCount(String ev, UUID v) {
+        unlabelledPiece(v);
+        ResponseEntity<Map> r = call(owner, HttpMethod.POST, "/api/v1/bazar-events/" + ev + "/scan-out-by-count",
+            Map.of("variant_id", v.toString(), "quantity", 1, "client_request_id", "sc-" + UUID.randomUUID()));
+        assertThat(r.getStatusCode()).as(String.valueOf(r.getBody())).isEqualTo(HttpStatus.OK);
+    }
+
+    /** A live event: {@code labelled} scanned out first, then {@code variants} as UNLABELLED pieces sent by count, in
+     *  this order (one piece each): returns the event id. */
     private String liveEvent(List<String> roles, UUID... variants) {
+        return liveEvent(roles, List.of(), variants);
+    }
+
+    @SuppressWarnings("rawtypes")
+    private String liveEvent(List<String> roles, List<UUID> labelled, UUID... variants) {
         Map<String, Object> body = new HashMap<>(Map.of("name", "B7 Bazar " + (++seq), "startsOn", "2026-12-01",
             "endsOn", "2026-12-02", "locationName", "B7 Hall " + seq, "sellerRoles", roles,
             "paymentMethods", List.of("cash", "card")));
         ResponseEntity<Map> created = call(owner, HttpMethod.POST, "/api/v1/bazar-events", body);
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         String ev = (String) created.getBody().get("id");
-        for (UUID v : variants) {
+        for (UUID v : labelled) {
             String code = piece(v);
             assertThat(call(owner, HttpMethod.POST, "/api/v1/bazar-events/" + ev + "/scan-out", Map.of("barcode", code))
                 .getBody().get("success")).isEqualTo(true);
         }
+        for (UUID v : variants) sendOneByCount(ev, v);
         assertThat(call(owner, HttpMethod.POST, "/api/v1/bazar-events/" + ev + "/mark-sent", Map.of()).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(call(owner, HttpMethod.POST, "/api/v1/bazar-events/" + ev + "/start", Map.of()).getStatusCode()).isEqualTo(HttpStatus.OK);
         return ev;
@@ -183,16 +206,17 @@ class BazarSellByProductTest {
             Map.of("variant_id", variant.toString(), "client_request_id", crid, "method", "cash"));
     }
 
-    /** Short codes of the event's pieces of a variant, in scan-out order. */
+    /** Ids of the event's pieces of a variant, in send order (2026-11-29: ids — unlabelled pieces have no code). */
     private List<String> scanned(String ev, UUID variant) {
         return jdbc.queryForList(
-            "SELECT p.short_code FROM transfer_pieces tp JOIN pieces p ON p.id = tp.piece_id " +
+            "SELECT p.id FROM transfer_pieces tp JOIN pieces p ON p.id = tp.piece_id " +
             "JOIN bazar_events e ON e.transfer_id = tp.transfer_id WHERE e.id = ?::uuid AND p.variant_id = ? " +
             "ORDER BY tp.created_at, tp.id", String.class, ev, variant);
     }
 
+    /** The sold piece's id (2026-11-29: ids — unlabelled pieces have no code). */
     private String soldCode(Object saleId) {
-        return jdbc.queryForObject("SELECT p.short_code FROM bazar_sales s JOIN pieces p ON p.id = s.piece_id WHERE s.id = ?::uuid",
+        return jdbc.queryForObject("SELECT p.id FROM bazar_sales s JOIN pieces p ON p.id = s.piece_id WHERE s.id = ?::uuid",
             String.class, String.valueOf(saleId));
     }
 
@@ -209,7 +233,7 @@ class BazarSellByProductTest {
         assertThat(soldCode(saleId)).as("the oldest scanned-out piece").isEqualTo(order.get(0));
         // The same writes as a scan sale: ledger event, transfer piece, line counter, one payment row at the price.
         assertThat(jdbc.queryForObject("SELECT count(*) FROM piece_events pe JOIN pieces p ON p.id = pe.piece_id " +
-            "WHERE p.short_code = ? AND pe.event_type = 'bazar_sold' AND pe.to_status = 'sold'", Integer.class, order.get(0))).isEqualTo(1);
+            "WHERE p.id = ? AND pe.event_type = 'bazar_sold' AND pe.to_status = 'sold'", Integer.class, order.get(0))).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT tp.outcome FROM bazar_sales s JOIN transfer_pieces tp ON tp.id = s.transfer_piece_id " +
             "WHERE s.id = ?::uuid", String.class, String.valueOf(saleId))).isEqualTo("sold");
         assertThat(jdbc.queryForObject("SELECT tl.qty_sold FROM transfer_lines tl JOIN bazar_events e ON e.transfer_id = tl.transfer_id " +
@@ -269,7 +293,7 @@ class BazarSellByProductTest {
         String ev = liveEvent(shirtBlueM, shirtBlueM);
         List<String> order = scanned(ev, shirtBlueM);
         String oldestTp = jdbc.queryForObject("SELECT tp.id::text FROM transfer_pieces tp JOIN pieces p ON p.id = tp.piece_id " +
-            "WHERE p.short_code = ?", String.class, order.get(0));
+            "WHERE p.id = ?", String.class, order.get(0));
         ExecutorService pool = Executors.newSingleThreadExecutor();
         try (Connection c = dataSource.getConnection()) {
             c.setAutoCommit(false);
@@ -308,7 +332,8 @@ class BazarSellByProductTest {
     @Test
     @SuppressWarnings({"rawtypes", "unchecked"})
     void cart_tappedLines_getDistinctPieces_neverTheScannedOne_andASoldOutLineNamesItsIndex() {
-        String ev = liveEvent(teeS, teeS, teeS);
+        // 2026-11-29: the scanned (oldest) piece is labelled; the two tapped lines take the unlabelled ones.
+        String ev = liveEvent(List.of("owner", "worker"), List.of(teeS), teeS, teeS);
         List<String> order = scanned(ev, teeS);
         // Scan the OLDEST piece and tap two more: the taps must take the other two, never the scanned one.
         List<Map<String, Object>> lines = List.of(Map.of("variant_id", teeS.toString()), Map.of("code", order.get(0)),
@@ -319,7 +344,7 @@ class BazarSellByProductTest {
         ResponseEntity<Map> done = call(worker, HttpMethod.POST, "/api/v1/bazar-events/" + ev + "/cart/complete",
             Map.of("lines", lines, "method", "cash", "client_request_id", "k-" + UUID.randomUUID()));
         assertThat(done.getStatusCode()).as(String.valueOf(done.getBody())).isEqualTo(HttpStatus.OK);
-        List<String> sold = jdbc.queryForList("SELECT p.short_code FROM bazar_sales s JOIN pieces p ON p.id = s.piece_id " +
+        List<String> sold = jdbc.queryForList("SELECT p.id FROM bazar_sales s JOIN pieces p ON p.id = s.piece_id " +
             "WHERE s.receipt_id = ?::uuid ORDER BY s.line_no", String.class, String.valueOf(done.getBody().get("id")));
         assertThat(sold).hasSize(3).doesNotHaveDuplicates().containsExactlyInAnyOrderElementsOf(order);
         assertThat(sold.get(1)).as("the scanned line is the scanned piece").isEqualTo(order.get(0));

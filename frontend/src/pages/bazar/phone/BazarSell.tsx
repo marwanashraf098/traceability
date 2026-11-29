@@ -9,7 +9,7 @@ import {
   type BazarReceipt, type BazarSale, type BazarSaleRow,
 } from '../../../bazar/api'
 import { sellTiming, useQuickSell, type SellCard } from '../../../bazar/useQuickSell'
-import { pieceTitle, saleTime, sellErrorText } from '../../../bazar/format'
+import { pieceTitle, saleTime, scanLabelledName, sellErrorText } from '../../../bazar/format'
 import { cn } from '../../../components/ui'
 import { useCameraGate } from '../../../bazar/cameraGate'
 import { useCameraShown } from '../../../bazar/cameraPref'
@@ -182,6 +182,16 @@ function Sell({ live }: { live: BazarLive }) {
   }, [pick, scanner])
   // A new sale / cart line means the piece was scanned — the ask is done.
   useEffect(() => { setScanAsk(null) }, [sales, cart.codes])
+  // 2026-11-29: the server refused a tap (BAZAR_SCAN_LABELLED — only labelled pieces of that size are left, the catalog
+  // here was stale): the same ask for that size, the scanner focused, "N left" re-read.
+  useEffect(() => {
+    if (quick.card.kind !== 'error' || quick.card.error.code !== 'BAZAR_SCAN_LABELLED') return
+    const v = quick.card.error.details?.variant_id
+    const f = typeof v === 'string' ? findVariant(catalog, v) : null
+    setScanAsk(f ? productSizeName(f.product, f.size) : scanLabelledName(quick.card.error))
+    reloadCatalog()
+    setTimeout(() => scanner.inputRef.current?.focus(), 0)
+  }, [quick.card]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const sellerName = useSellerName()
   const pickButton = (
@@ -347,14 +357,17 @@ function Sell({ live }: { live: BazarLive }) {
       {mode === 'cart' ? (
         <CartPanel eventId={eventId} cart={cart} methods={methods} defaultMethod={method} scanner={scanBlock}
           catalog={catalog} modeSwitch={modeTabs} extra={recentList}
-          onCompleted={r => { upsert(r); reload(); reloadToday(); reloadCatalog() }} onChanged={receiptChanged} />
+          onCompleted={r => { upsert(r); reload(); reloadToday(); reloadCatalog() }} onChanged={receiptChanged}
+          onScanLabelled={reloadCatalog} />
       ) : (
         <>
           <Columns left={scanBlock} right={
             <>
               {modeTabs}
               <p className="text-small text-muted">{t('bazar.r4.quickHint', { method: t(`bazar.method.${method}`) })}</p>
-              <StatusCard card={quick.card} eventId={eventId} methods={methods} labelFor={labelFor}
+              {/* BAZAR_SCAN_LABELLED shows only the scan-ask line (above), never also an error card. */}
+              <StatusCard card={quick.card.kind === 'error' && quick.card.error.code === 'BAZAR_SCAN_LABELLED' ? { kind: 'idle' } : quick.card}
+                eventId={eventId} methods={methods} labelFor={labelFor}
                 onChanged={changed} onCustomer={s => setSheet({ kind: 'customer', sale: s })} />
               {(quick.card.kind === 'sold' || quick.card.kind === 'undone') && (
                 <p className="rounded-xl border border-line bg-base px-3.5 py-3 text-small text-muted" data-testid="sell-ready-next">

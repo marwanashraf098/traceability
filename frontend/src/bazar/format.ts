@@ -47,6 +47,12 @@ export function pieceTitle(s: Pick<BazarSale, 'product_title' | 'variant_title'>
   return v ? `${s.product_title} · ${v}` : s.product_title
 }
 
+/** BAZAR_SCAN_LABELLED: the size it names ("Linen shirt · M"), from the refusal's details. */
+export function scanLabelledName(e: BazarError): string {
+  const d = e.details ?? {}
+  return pieceTitle({ product_title: String(d.product_title ?? ''), variant_title: (d.variant_title as string | null) ?? null })
+}
+
 /** "TR-1A2B3C" — a short handle for the event's transfer (transfers have no number of their own). */
 export function transferCode(transferId: string): string {
   return 'TR-' + transferId.replace(/-/g, '').slice(0, 6).toUpperCase()
@@ -102,6 +108,10 @@ export function sellErrorText(t: TFunction, lang: string, e: BazarError): { titl
       // A cart with a returned piece: the server says so.
       if (e.messageEn.includes('cart')) return { title: t('bazar.sellError.undoNotAllowed'), detail: e.message_(lang) }
       return { title: t('bazar.sellError.undoNotAllowed') }
+    case 'BAZAR_SCAN_LABELLED':
+      // A tap never picks a labelled piece: only labelled ones of that size are left — scan the one in hand.
+      return d.product_title ? { title: t('bazar.u1b.sell.scanLabelled', { name: scanLabelledName(e) }) }
+        : { title: e.message_(lang) }
     case 'BAZAR_SOLD_OUT':
       // B7a: no piece of the tapped size left at this bazar (another seller may have just sold the last one).
       return { title: t('bazar.sellError.soldOut'), detail: e.message_(lang) }

@@ -153,20 +153,42 @@ class BazarReturnByProductTest {
         return jdbc.queryForObject("SELECT short_code FROM pieces WHERE id = ?", String.class, id);
     }
 
-    /** A live event; {@code variants} scanned out in this order (one piece each): returns the event id. */
+    /** 2026-11-29: one piece WITHOUT a label of {@code v} made now and sent to the bazar by count (a tap only ever
+     *  sells one of these). */
     @SuppressWarnings("rawtypes")
+    private void sendOneByCount(String ev, UUID v) {
+        String id = UlidGenerator.generate();
+        jdbc.update("INSERT INTO pieces (id, tenant_id, variant_id, barcode, short_code, status, current_location_id) " +
+            "VALUES (?, ?, ?, ?, NULL, 'available', ?)", id, tenant, v, "PC-" + id, main);
+        ResponseEntity<Map> r = call(owner, HttpMethod.POST, "/api/v1/bazar-events/" + ev + "/scan-out-by-count",
+            Map.of("variant_id", v.toString(), "quantity", 1, "client_request_id", "sc-" + UUID.randomUUID()));
+        assertThat(r.getStatusCode()).as(String.valueOf(r.getBody())).isEqualTo(HttpStatus.OK);
+    }
+
+    /** A live event: {@code variants} as UNLABELLED pieces sent by count, in this order (one piece each). */
     private String liveEvent(List<String> roles, UUID... variants) {
+        return liveEvent(roles, List.of(), variants);
+    }
+
+    /** A live event: {@code labelled} scanned out first (one labelled piece each), then {@code variants} unlabelled. */
+    private String liveEventMixed(List<UUID> labelled, UUID... variants) {
+        return liveEvent(List.of("owner", "worker"), labelled, variants);
+    }
+
+    @SuppressWarnings("rawtypes")
+    private String liveEvent(List<String> roles, List<UUID> labelled, UUID... variants) {
         Map<String, Object> body = new HashMap<>(Map.of("name", "B7c Bazar " + (++seq), "startsOn", "2026-12-01",
             "endsOn", "2026-12-02", "locationName", "B7c Hall " + seq, "sellerRoles", roles,
             "paymentMethods", List.of("cash", "card")));
         ResponseEntity<Map> created = call(owner, HttpMethod.POST, "/api/v1/bazar-events", body);
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         String ev = (String) created.getBody().get("id");
-        for (UUID v : variants) {
+        for (UUID v : labelled) {
             String code = piece(v);
             assertThat(call(owner, HttpMethod.POST, "/api/v1/bazar-events/" + ev + "/scan-out", Map.of("barcode", code))
                 .getBody().get("success")).isEqualTo(true);
         }
+        for (UUID v : variants) sendOneByCount(ev, v);
         assertThat(call(owner, HttpMethod.POST, "/api/v1/bazar-events/" + ev + "/mark-sent", Map.of()).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(call(owner, HttpMethod.POST, "/api/v1/bazar-events/" + ev + "/start", Map.of()).getStatusCode()).isEqualTo(HttpStatus.OK);
         return ev;
@@ -182,10 +204,10 @@ class BazarReturnByProductTest {
             Map.of("variant_id", variant.toString(), "client_request_id", crid, "method", "cash"));
     }
 
-    /** Short codes of the event's pieces of a variant, in scan-out order. */
+    /** Ids of the event's pieces of a variant, in send order (2026-11-29: ids — unlabelled pieces have no code). */
     private List<String> scanned(String ev, UUID variant) {
         return jdbc.queryForList(
-            "SELECT p.short_code FROM transfer_pieces tp JOIN pieces p ON p.id = tp.piece_id " +
+            "SELECT p.id FROM transfer_pieces tp JOIN pieces p ON p.id = tp.piece_id " +
             "JOIN bazar_events e ON e.transfer_id = tp.transfer_id WHERE e.id = ?::uuid AND p.variant_id = ? " +
             "ORDER BY tp.created_at, tp.id", String.class, ev, variant);
     }
@@ -218,6 +240,24 @@ class BazarReturnByProductTest {
 
     private String sellTap(String ev, UUID variant) {
         return String.valueOf(tap(worker, ev, variant, "t-" + UUID.randomUUID()).getBody().get("id"));
+    }
+
+    /** 2026-11-29: a sale made by SCANNING the oldest open labelled piece of the variant (for a return by code). */
+    @SuppressWarnings("rawtypes")
+    private String sellScan(String ev, UUID variant) {
+        String code = jdbc.queryForObject("SELECT p.short_code FROM transfer_pieces tp JOIN pieces p ON p.id = tp.piece_id " +
+            "JOIN bazar_events e ON e.transfer_id = tp.transfer_id WHERE e.id = ?::uuid AND p.variant_id = ? " +
+            "AND tp.outcome IS NULL AND p.status = 'out_on_transfer' AND p.short_code IS NOT NULL " +
+            "ORDER BY tp.created_at, tp.id LIMIT 1", String.class, ev, variant);
+        ResponseEntity<Map> r = call(worker, HttpMethod.POST, "/api/v1/bazar-events/" + ev + "/sell",
+            Map.of("code", code, "client_request_id", "t-" + UUID.randomUUID(), "method", "cash"));
+        assertThat(r.getStatusCode()).as(String.valueOf(r.getBody())).isEqualTo(HttpStatus.OK);
+        return String.valueOf(r.getBody().get("id"));
+    }
+
+    /** The sold piece's id (2026-11-29: unlabelled pieces have no code). */
+    private String pieceId(String saleId) {
+        return jdbc.queryForObject("SELECT piece_id FROM bazar_sales WHERE id = ?::uuid", String.class, saleId);
     }
 
     @SuppressWarnings("rawtypes")
@@ -255,14 +295,14 @@ class BazarReturnByProductTest {
     @Test
     @SuppressWarnings("rawtypes")
     void find_one_several_none_newestFirst() {
-        String ev = liveEvent(teeS, teeS, teeS, teeM);
+        String ev = liveEventMixed(List.of(teeS, teeS, teeS, teeM));   // returned by code below → labelled, sold by scan
         assertThat(found(find(worker, ev, teeS, ""))).as("none yet").isEmpty();
-        String first = sellTap(ev, teeS);
+        String first = sellScan(ev, teeS);
         List<Map> one = found(find(worker, ev, teeS, ""));
         assertThat(one).hasSize(1);
         assertThat(one.get(0).get("id")).isEqualTo(first);
-        String second = sellTap(ev, teeS);
-        String third = sellTap(ev, teeS);
+        String second = sellScan(ev, teeS);
+        String third = sellScan(ev, teeS);
         ResponseEntity<Map> several = find(worker, ev, teeS, "");
         assertThat(found(several).stream().map(m -> m.get("id")).toList()).containsExactly(third, second, first);
         assertThat(several.getBody().get("count")).isEqualTo(3);
@@ -323,8 +363,8 @@ class BazarReturnByProductTest {
     @Test
     @SuppressWarnings("rawtypes")
     void returnBySaleId_writesExactlyWhatAReturnByCodeWrites() {
-        String ev = liveEvent(teeM, teeM);
-        String a = sellTap(ev, teeM);
+        String ev = liveEventMixed(List.of(teeM), teeM);   // a: labelled, sold by scan, returned by code; b: tap-sold
+        String a = sellScan(ev, teeM);
         String b = sellTap(ev, teeM);
         ResponseEntity<Map> byCode = returnBy(worker, ev, Map.of("code", code(a)));
         ResponseEntity<Map> bySale = returnBy(worker, ev, Map.of("sale_id", b));
@@ -342,7 +382,7 @@ class BazarReturnByProductTest {
     void exchange_oldBySale_newTapped_payTheDifference_andNeverTheReturningPiece() {
         String ev = liveEvent(teeS, teeS, shirtWhiteL);
         String old = sellTap(ev, teeS);
-        String oldPiece = code(old);
+        String oldPiece = pieceId(old);
         ResponseEntity<Map> r = call(worker, HttpMethod.POST, "/api/v1/bazar-events/" + ev + "/exchange", Map.of(
             "old_sale_id", old, "new_variant_id", shirtWhiteL.toString(), "method", "card",
             "client_request_id", "x-" + UUID.randomUUID()));
@@ -354,13 +394,13 @@ class BazarReturnByProductTest {
 
         // Same size as the one coming back: the tap takes ANOTHER piece of it, never the returning one.
         String old2 = sellTap(ev, teeS);
-        String returning = code(old2);
+        String returning = pieceId(old2);
         ResponseEntity<Map> same = call(worker, HttpMethod.POST, "/api/v1/bazar-events/" + ev + "/exchange", Map.of(
             "old_sale_id", old2, "new_variant_id", teeS.toString(), "client_request_id", "x-" + UUID.randomUUID()));
         assertThat(same.getStatusCode()).as(String.valueOf(same.getBody())).isEqualTo(HttpStatus.OK);
         List<String> tees = scanned(ev, teeS);
         String otherTee = tees.get(0).equals(returning) ? tees.get(1) : tees.get(0);
-        assertThat(((Map) same.getBody().get("new_sale")).get("piece_code")).isNotEqualTo(returning).isEqualTo(otherTee);
+        assertThat(((Map) same.getBody().get("new_sale")).get("piece_id")).isNotEqualTo(returning).isEqualTo(otherTee);
         assertThat(oldPiece).as("the first tee came back and was sold again").isEqualTo(returning);
         assertThat(same.getBody().get("money")).as("even swap").isNull();
     }

@@ -120,7 +120,7 @@ public class BazarSaleService {
         if (!tapped && (code == null || code.isBlank())) {
             throw invalid("Scan a piece or pick a product.", "امسح قطعة أو اختر منتجًا.");
         }
-        Map<String, Object> piece = tapped ? pickPiece(tenantId, ev, variantId, Set.of()) : findPiece(tenantId, code);
+        Map<String, Object> piece = tapped ? pickPiece(tenantId, ev, variantId, Set.of(), true) : findPiece(tenantId, code);
         Prepared sale = prepareSale(tenantId, eventId, ev, piece, tapped ? pieceCode(piece) : code);
         String chosen = resolveMethod(ev, method);
         UUID saleId = writeSale(tenantId, eventId, ev, sale, crid, actor, null, null, null);
@@ -168,8 +168,13 @@ public class BazarSaleService {
      * the wait even with another piece free); the ledger's race-guarded UPDATE in writePiece stays the referee.
      * {@code exclude}: pieces this transaction already holds (a cart's other lines — SKIP LOCKED doesn't skip
      * one's own locks). None → BAZAR_SOLD_OUT with the variant and how many are left.
+     * {@code requireUnlabelled} (2026-11-29, approved — every tap path passes true: quick tap, cart lines at Complete,
+     * the exchange's new piece): only a piece WITHOUT a label is ever chosen. A labelled piece is the one in the
+     * customer's hand and must be scanned; when only labelled ones are left → BAZAR_SCAN_LABELLED (409, details
+     * variant_id + names), never a silent pick of some other labelled piece. Scanned pieces never come through here.
      */
-    private Map<String, Object> pickPiece(UUID tenantId, Map<String, Object> ev, UUID variantId, Set<String> exclude) {
+    private Map<String, Object> pickPiece(UUID tenantId, Map<String, Object> ev, UUID variantId, Set<String> exclude,
+                                          boolean requireUnlabelled) {
         List<Object> args = new ArrayList<>(List.of(ev.get("transfer_id"), tenantId, variantId));
         String notIn = "";
         if (!exclude.isEmpty()) {
@@ -180,13 +185,63 @@ public class BazarSaleService {
             "SELECT p.id, p.variant_id, p.status::text AS status, p.short_code " +
             "FROM transfer_pieces tp JOIN pieces p ON p.id = tp.piece_id AND p.tenant_id = tp.tenant_id " +
             "WHERE tp.transfer_id = ? AND tp.tenant_id = ? AND tp.outcome IS NULL AND p.status = 'out_on_transfer' " +
-            "  AND p.variant_id = ?" + notIn + " " +
+            "  AND p.variant_id = ?" + notIn + (requireUnlabelled ? " AND p.short_code IS NULL" : "") + " " +
             // U1b (approved 2026-11-24): an UNLABELLED piece first (no short code — nobody can scan it, so a tap is the
             // only way to sell it); a labelled piece is the customer's own piece in hand, so the screen asks for its scan
             // once only labelled ones are left (catalog left_unlabelled = 0). Oldest added first within each.
             "ORDER BY (p.short_code IS NOT NULL), tp.created_at, tp.id LIMIT 1 FOR UPDATE OF tp SKIP LOCKED", args.toArray());
-        if (rows.isEmpty()) throw soldOut(tenantId, ev, variantId);
+        if (rows.isEmpty()) {
+            if (requireUnlabelled && openLabelled(tenantId, ev, variantId, exclude) > 0) {
+                throw scanLabelled(tenantId, variantId);
+            }
+            throw soldOut(tenantId, ev, variantId);
+        }
         return rows.get(0);
+    }
+
+    /** Open LABELLED pieces of the variant at this bazar, leaving out {@code exclude} (what a scan could still sell). */
+    private int openLabelled(UUID tenantId, Map<String, Object> ev, UUID variantId, Set<String> exclude) {
+        List<Object> args = new ArrayList<>(List.of(ev.get("transfer_id"), tenantId, variantId));
+        String notIn = "";
+        if (!exclude.isEmpty()) {
+            notIn = " AND p.id NOT IN (" + String.join(", ", java.util.Collections.nCopies(exclude.size(), "?")) + ")";
+            args.addAll(exclude);
+        }
+        Integer n = jdbc.queryForObject(
+            "SELECT count(*)::int FROM transfer_pieces tp JOIN pieces p ON p.id = tp.piece_id AND p.tenant_id = tp.tenant_id " +
+            "WHERE tp.transfer_id = ? AND tp.tenant_id = ? AND tp.outcome IS NULL AND p.status = 'out_on_transfer' " +
+            "  AND p.variant_id = ? AND p.short_code IS NOT NULL" + notIn, Integer.class, args.toArray());
+        return n == null ? 0 : n;
+    }
+
+    /** Open UNLABELLED pieces of the variant at this bazar (what a tap could still sell). */
+    private int openUnlabelled(UUID tenantId, Map<String, Object> ev, UUID variantId) {
+        Integer n = jdbc.queryForObject(
+            "SELECT count(*)::int FROM transfer_pieces tp JOIN pieces p ON p.id = tp.piece_id AND p.tenant_id = tp.tenant_id " +
+            "WHERE tp.transfer_id = ? AND tp.tenant_id = ? AND tp.outcome IS NULL AND p.status = 'out_on_transfer' " +
+            "  AND p.variant_id = ? AND p.short_code IS NULL", Integer.class, ev.get("transfer_id"), tenantId, variantId);
+        return n == null ? 0 : n;
+    }
+
+    /** BAZAR_SCAN_LABELLED (409): only labelled pieces of the tapped size are left — scan the one in the customer's
+     *  hand. Details {variant_id, product_title, variant_title}. */
+    private BazarException scanLabelled(UUID tenantId, UUID variantId) {
+        List<Map<String, Object>> v = jdbc.queryForList(
+            "SELECT pr.title AS product_title, v.title AS variant_title FROM variants v " +
+            "JOIN products pr ON pr.id = v.product_id AND pr.tenant_id = v.tenant_id WHERE v.id = ? AND v.tenant_id = ?",
+            variantId, tenantId);
+        String name = v.isEmpty() ? "" : v.get(0).get("product_title")
+            + (v.get(0).get("variant_title") == null ? "" : " · " + v.get(0).get("variant_title"));
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("variant_id", variantId);
+        if (!v.isEmpty()) {
+            d.put("product_title", v.get(0).get("product_title"));
+            d.put("variant_title", v.get(0).get("variant_title"));
+        }
+        return new BazarException(BazarException.Code.BAZAR_SCAN_LABELLED,
+            (name.isEmpty() ? "This size" : name) + ": scan the piece in the customer's hand — the ones left have labels.",
+            (name.isEmpty() ? "هذا المقاس" : name) + ": امسح القطعة التي في يد العميل — القطع المتبقية عليها ملصقات.",
+            HttpStatus.CONFLICT, d);
     }
 
     /** How many pieces of the variant are still open at this bazar (what a tap could still sell). */
@@ -411,7 +466,7 @@ public class BazarSaleService {
         Map<String, Object> oldSale = soldHere(tenantId, eventId, returningPiece(tenantId, eventId, oldCode, oldSaleId));
         boolean tappedNew = (newCode == null || newCode.isBlank()) && newVariantId != null;
         Map<String, Object> newPiece = tappedNew
-            ? pickPiece(tenantId, ev, newVariantId, Set.of((String) oldSale.get("piece_id")))
+            ? pickPiece(tenantId, ev, newVariantId, Set.of((String) oldSale.get("piece_id")), true)
             : findPiece(tenantId, newCode);
         if (tappedNew) newCode = pieceCode(newPiece);
         if (newPiece.get("id").equals(oldSale.get("piece_id"))) {
@@ -928,9 +983,11 @@ public class BazarSaleService {
                 if (l.tapped()) {
                     line.putAll(variantInfo(tenantId, l.variantId()));
                     BigDecimal price = eventPrice(tenantId, eventId, l.variantId());
-                    int taken = tappedPerVariant.merge(l.variantId(), 1, Integer::sum)
-                        + scannedPerVariant.getOrDefault(l.variantId(), 0);
+                    int tappedHere = tappedPerVariant.merge(l.variantId(), 1, Integer::sum);
+                    int taken = tappedHere + scannedPerVariant.getOrDefault(l.variantId(), 0);
                     if (taken > openLeft(tenantId, ev, l.variantId())) throw soldOut(tenantId, ev, l.variantId());
+                    // 2026-11-29: Complete picks unlabelled pieces only — a tap beyond them is the piece in hand: scan it.
+                    if (tappedHere > openUnlabelled(tenantId, ev, l.variantId())) throw scanLabelled(tenantId, l.variantId());
                     line.put("price", price.setScale(2));
                     line.put("error", null);
                     subtotal = subtotal.add(price);
@@ -1065,7 +1122,7 @@ public class BazarSaleService {
             CartLine l = list.get(i);
             if (!l.tapped()) continue;
             try {
-                Map<String, Object> piece = pickPiece(tenantId, ev, l.variantId(), seen);
+                Map<String, Object> piece = pickPiece(tenantId, ev, l.variantId(), seen, true);
                 seen.add((String) piece.get("id"));
                 prepared[i] = prepareSale(tenantId, eventId, ev, piece, pieceCode(piece));
             } catch (BazarException e) {

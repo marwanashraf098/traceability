@@ -4,6 +4,33 @@
 
 ## Current state
 
+**Bazar — a tap never picks a labelled piece (ClickUp 123ru7v3ayb, 2026-11-29/30; branch `fix/bazar-exchange-scan-labelled`
+rebased onto origin/main 5f5e2474 (after S0 / Floe removal / Finances rename — no bazar overlap); NO migration;
+merged to main, NOT deployed).**
+- **THE rule:** `BazarSaleService.pickPiece(..., requireUnlabelled)` — every caller passes true (quick tap `sell()`, cart
+  tapped lines in `completeCartLines`, exchange `newVariantId`): `p.short_code IS NULL` only (same ORDER BY / SKIP LOCKED);
+  no row while labelled pieces of the size are open → 409 `BAZAR_SCAN_LABELLED` (details variant_id, product_title,
+  variant_title); none open at all → BAZAR_SOLD_OUT as before. Scanned pieces are never affected. Cart preview marks a
+  tap beyond the unlabelled pieces the same way (read-only, approved). Cart Complete = one @Transactional, every check
+  before any write (BazarScanLabelledTest g3). No InventoryLedger / piece_events change beyond which piece is passed in.
+- **Frontend:** Exchange "Pick without barcode" uses Sell's `needsScan` → the same ask (`bazar.u1b.sell.scanLabelled`),
+  the one code input focused (`R4CodeEntry` optional `inputRef`), cleared by a new scan / pick. 409 handling: quick =
+  the ask only (no error card for this code) + scanner focused + catalog re-read; cart = cart kept, line marked
+  (`CartPanel.onScanLabelled` re-reads the catalog); exchange confirm = back to the new piece with the ask, the piece
+  coming back kept. BazarSell's R4-hashed block untouched. No new strings.
+- **Tests:** BazarScanLabelledTest (12; e1 g1–g4 RED without the fix), bazarScanLabelled.test.tsx (6; a, c, d×3 RED
+  without, b the control; d's "no error card" assertion revert-checked). Approved test edits: BazarSellByProductTest and
+  BazarReturnByProductTest — tapped pieces are UNLABELLED, sent by count; identity key short_code → piece id on the
+  listed lines; ReturnByProduct sells by SCAN only what it returns by code (find_one, returnBySaleId's "a"), and still
+  returns / exchanges TAP-sold pieces by sale id (returnBySaleId's "b", exchange_oldBySale_newTapped); BazarU1bTest.t1's
+  last assertion → 409; BazarU1aTest b1 b3 c1 f1 f2 f4 → `pieces(v, n, false)` (setup only — scan-out and send by count
+  share `TransferService.claimAndSend`; MainReconcile* / TransferShopifySync / BazarKeepModeQueue never read short_code).
+- **Help guides (not edited):** nothing reads wrong. Seller guide's exchange step 2 ("If it has a label, scan it — don't
+  pick it from the list") is now enforced by the app; it could add "if Traced asks you to scan…". Cart: no guide says a
+  tapped cart line can be marked red.
+- **Gotcha:** load flakes on this machine (Chrome-heavy, load ~18): bazarB6c (any of its focus / re-send tests), bazarC1
+  "network failure", AnalyticsBreakdownsTest, WatchdogDbProbeTest (container connect) — all green alone on main and
+  the branch.
 **S0 — security hygiene before billing (2026-11-29; branch `feat/s0-security-hygiene`, worktree ../traceability-s0,
 from origin/main 63085a90; NO migration; merged to main 704d3fce, LIVE in prod 2026-11-30 00:26 — runbook
 `docs/runbooks/s0-security-hygiene-deploy.md`).** EncryptionService untouched.

@@ -232,7 +232,7 @@ class BazarU1aTest {
     void b1_keep_30SalesInOneWindow_writtenNotHeld_noAlert() {
         UUID a = variant(), b = variant(), c = variant();
         List<UUID> vs = List.of(a, b, c);
-        for (UUID v : vs) pieces(v, 12);
+        for (UUID v : vs) pieces(v, 12, false);
         for (UUID v : vs) level(v, 12);   // Keep: Shopify still has all 12
         Map<String, Object> ev = live("leave", vs, List.of(10, 10, 10));
         UUID eventId = (UUID) ev.get("id");
@@ -273,7 +273,7 @@ class BazarU1aTest {
     void b3_remove_bazarSalesNeverExempt_heldAsBefore() throws Exception {
         UUID a = variant(), b = variant(), c = variant();
         List<UUID> vs = List.of(a, b, c);
-        for (UUID v : vs) { pieces(v, 12); level(v, 12); }
+        for (UUID v : vs) { pieces(v, 12, false); level(v, 12); }
         // The send's −N "applied" in Traced but this mock never lowers Shopify → a 30-unit difference on a Remove bazar.
         Map<String, Object> ev = live("remove", vs, List.of(10, 10, 10));
         await("SELECT COUNT(*) FROM transfer_shopify_syncs WHERE transfer_id = ? AND status = 'pushed'", 1, ev.get("transfer_id"));
@@ -297,7 +297,7 @@ class BazarU1aTest {
     @Test
     void f1_keep_sizeSellingEvery3Min_dropsOnTheNextQueuedRunAfterEachSale() {
         UUID a = variant();
-        pieces(a, 12);
+        pieces(a, 12, false);
         level(a, 12);
         Map<String, Object> ev = live("leave", List.of(a), List.of(10));
         UUID eventId = (UUID) ev.get("id");
@@ -326,7 +326,7 @@ class BazarU1aTest {
     @Test
     void f2_keep_unexplainedRemainder_stillWaitsForTwoRuns() {
         UUID a = variant();
-        pieces(a, 12);
+        pieces(a, 12, false);
         level(a, 14);   // Shopify 2 too high for reasons no bazar explains
         Map<String, Object> ev = live("leave", List.of(a), List.of(6));
         UUID eventId = (UUID) ev.get("id");
@@ -377,7 +377,7 @@ class BazarU1aTest {
     @Test
     void f4_remove_bazarSalesNeverFast() throws Exception {
         UUID a = variant();
-        pieces(a, 12);
+        pieces(a, 12, false);
         level(a, 12);   // the send's −N "applied" in Traced but this mock never lowered Shopify
         Map<String, Object> ev = live("remove", List.of(a), List.of(5));
         await("SELECT COUNT(*) FROM transfer_shopify_syncs WHERE transfer_id = ? AND status = 'pushed'", 1, ev.get("transfer_id"));
@@ -404,7 +404,7 @@ class BazarU1aTest {
     @Test
     void c1_keep_sizeSellingEvery20s_getsARunAtLeastEvery3Min_shopifyFollows() {
         UUID a = variant();
-        pieces(a, 31);
+        pieces(a, 31, false);
         level(a, 31);
         Map<String, Object> ev = live("leave", List.of(a), List.of(30));
         UUID eventId = (UUID) ev.get("id");

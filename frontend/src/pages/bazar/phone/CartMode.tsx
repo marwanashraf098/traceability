@@ -88,7 +88,8 @@ function lineErrorText(t: ReturnType<typeof useTranslation>['t'], lang: string, 
  * is the screen's own scan block (camera + the one scan input), placed above the lines; on a computer the summary
  * sits beside the list.
  */
-export function CartPanel({ eventId, cart, methods, defaultMethod, scanner, catalog, modeSwitch, extra, onCompleted, onChanged }: {
+export function CartPanel({ eventId, cart, methods, defaultMethod, scanner, catalog, modeSwitch, extra, onCompleted, onChanged,
+  onScanLabelled }: {
   eventId: string
   cart: Cart
   methods: PaymentMethod[]
@@ -100,6 +101,8 @@ export function CartPanel({ eventId, cart, methods, defaultMethod, scanner, cata
   extra?: ReactNode
   onCompleted: (r: BazarReceipt) => void
   onChanged: (r: BazarReceipt) => void
+  /** Complete refused a tapped line: only labelled pieces of its size are left (the cart is kept, that line marked). */
+  onScanLabelled?: () => void
 }) {
   const { t, i18n } = useTranslation()
   const cmd = useRetryingCommand<BazarReceipt>()
@@ -149,6 +152,7 @@ export function CartPanel({ eventId, cart, methods, defaultMethod, scanner, cata
     } else if (cmd.state.kind === 'error') {
       const idx = cmd.state.error.details?.line_index
       if (typeof idx === 'number') cart.setRefused({ index: idx, error: cmd.state.error })
+      if (cmd.state.error.code === 'BAZAR_SCAN_LABELLED') onScanLabelled?.()
     }
   }, [cmd.state]) // eslint-disable-line react-hooks/exhaustive-deps
 
