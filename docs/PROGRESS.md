@@ -5,7 +5,7 @@
 ## Current state
 
 **S0 — security hygiene before billing (2026-11-29; branch `feat/s0-security-hygiene`, worktree ../traceability-s0,
-from origin/main 63085a90; NO migration; merged to main 2026-11-30, NOT deployed — runbook
+from origin/main 63085a90; NO migration; merged to main 704d3fce, LIVE in prod 2026-11-30 00:26 — runbook
 `docs/runbooks/s0-security-hygiene-deploy.md`).** EncryptionService untouched.
 - **`TRACED_ENVIRONMENT`** (`traced.environment`, production | local, default local; any other value refuses):
   `security.TracedEnvironmentPostProcessor` (EnvironmentPostProcessor, META-INF/spring.factories — runs before any
@@ -28,10 +28,16 @@ from origin/main 63085a90; NO migration; merged to main 2026-11-30, NOT deployed
   SmtpMagicLinkLogTest (1); revert-to-confirm R1–R8 each went red. Full suite 5153 run: ExchangeBackfillTest
   (expected) + 2 class errors (FulfillmentTrackingCaptureTest, ReturnLegScanAsTruthTest — Flyway "connection attempt
   failed" in a 1h45 loaded run; both 17/17 green alone).
-- **Merged to main 2026-11-30, NOT deployed.**
-- **Findings (not changed):** the nginx error_log can still carry the request
-  line on an upstream error; whether prod has SPRING_MAIL_HOST is unknown — if not, reset codes are logged today and
-  the new build refuses (runbook pre-check catches it).
+- **DEPLOYED and verified 2026-11-30 00:26 (Marawan):** main 704d3fce (server was on 7344f316, so only S0 shipped); no
+  migration. Pre-check: JWT_SECRET (64), SHOPIFY_CLIENT_SECRET (38), APP_DB_PASSWORD, FLYWAY_DB_PASSWORD, SPRING_MAIL_*,
+  APP_EMAIL_FROM all set, no dev defaults (so prod mail IS configured). `nginx -t` passed in a one-off container before
+  the restart (3 billing_return lines). `TRACED_ENVIRONMENT=production` added to .env; app started clean (no refusal),
+  encryption line OK, 0 DEBUG lines. /billing/return: 200, referrer-policy no-referrer, logged without the query
+  string (marker count 0). DB since deploy: 10 Bosta accounts polled, 82 shipment updates, 145 Shopify webhooks, 0
+  auth failures, 0 stuck.
+- **Follow-up (not now):** FLYWAY_DB_PASSWORD is 14 chars — lengthen to 32+ at the next Supabase password rotation.
+- **Findings (not changed):** the nginx error_log can still carry the request line on an upstream error.
+- **Next up:** Kashier billing S1 (blocked on partner decisions) and S2 (blocked on Kashier's written answers).
 
 **"Analytics" → "Finances" rename, copy only (ClickUp 123ru7v3dff, 2026-11-29; branch `copy/analytics-to-finances` off
 origin/main, NO migration, merged to main 2026-11-29 (PR #9, 20e614ad), NOT deployed).**
