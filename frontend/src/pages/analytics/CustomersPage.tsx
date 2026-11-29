@@ -36,7 +36,7 @@ export default function CustomersPage() {
   const cur = summary.data?.current, prev = summary.data?.previous
   const loading = !summary.data && !summary.error
   const by = Object.fromEntries((cur?.byClass ?? []).map(c => [c.key, c]))
-  const revenue = (k: string) => (merchant.noBosta ? by[k]?.booked : by[k]?.realized) ?? 0
+  const revenue = (k: string) => (merchant.deliveryUnmeasured ? by[k]?.booked : by[k]?.realized) ?? 0
   const total = ['new', 'existing', 'returning', 'unknown'].reduce((a, k) => a + revenue(k), 0)
   const returningShare = total > 0 ? revenue('returning') / total : null
   const unknownShare = cur && cur.customersWhoOrdered > 0 ? cur.unknownCustomers / cur.customersWhoOrdered : 0
@@ -85,7 +85,7 @@ export default function CustomersPage() {
                           <div className="text-[12px] text-muted">{t(`analytics.customers.class.${c.customerType}`, { defaultValue: c.customerType })}</div></td>
                         <td className="py-[9px] px-2.5">{label(c.governorate, c.governorateAr)}</td>
                         <td className="py-[9px] px-2.5 text-end tabular-nums">{fmt.num(c.orders)}</td>
-                        <td className="py-[9px] px-2.5 text-end tabular-nums">{merchant.noBosta ? '—' : fmt.money(c.realized)}</td>
+                        <td className="py-[9px] px-2.5 text-end tabular-nums">{merchant.deliveryUnmeasured ? '—' : fmt.money(c.realized)}</td>
                         <td className="py-[9px] ps-2.5 pe-0 text-end">{c.successRate == null ? '—' : <RatePill rate={c.successRate} text={fmt.pct(c.successRate, 0)} />}</td>
                       </tr>
                     ))}

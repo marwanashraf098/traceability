@@ -31,7 +31,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 1 COD not-fulfilled orders are netted of Bosta's fee; 3 multi-item dashboard exchanges count their items;
  * 4 a line with no price is "price unknown" (never the catalog price) and V249 repairs lines from the order's REST raw;
  * 5 cleanup (native exchanges, shadow legs in Money, server-side best / losing / dead stock, deleted legs, cost by pieces,
- * approved exchange requests only). Realistic fixtures: bare 10-digit tracking
+ * approved exchange requests only); 6 a store with no Bosta account that ships with its own courier is measured from its
+ * own legs (a store with Bosta keeps today's behaviour). Realistic fixtures: bare 10-digit tracking
  * numbers, settlement columns written by the real writer, two tenants + a same-tenant positive control.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -741,5 +742,84 @@ class AnalyticsRemainingBugsTest {
         Map<String, Map<String, Object>> stock = byVariant(ok(t, "/api/v1/analytics/stock/variants"), "variants");
         assertThat(n(stock.get(v.toString()), "exchangedUnits90")).as("approved + exchanged only").isEqualTo(2);
         assertThat(n(stock.get(v.toString()), "deliveredUnits90")).isEqualTo(5);
+    }
+
+    // ── slice 6: stores that ship with their own courier ─────────────────────
+
+    /** A generic (own-courier) forward leg; {@code deliveredDaysAgo} null = never delivered. */
+    UUID genericLeg(T t, UUID order, String state, Integer deliveredDaysAgo) {
+        String tn = tracking();
+        return jdbc.queryForObject(
+            "INSERT INTO shipments (tenant_id, order_id, provider, tracking_number, tracking_key, internal_state, shipment_leg, " +
+            "    carrier_name, delivered_at) VALUES (?, ?, 'generic', ?, ?, ?::shipment_internal_state, 'forward', 'Mylerz', ?) RETURNING id",
+            UUID.class, t.id, order, tn, "MY" + tn, state,
+            deliveredDaysAgo == null ? null : Timestamp.from(ago(Duration.ofDays(deliveredDaysAgo))));
+    }
+
+    record Own(UUID delivered, UUID backAfterDelivery, UUID refused, UUID moving, UUID labelled) {}
+
+    /** Five own-courier orders, one variant each: delivered, returned after delivery, returned undelivered, with the courier, labelled. */
+    Own ownCourierOrders(T t) {
+        UUID[] v = new UUID[5];
+        String[][] legs = {{"delivered", "4"}, {"returned", "6"}, {"returned", null}, {"with_courier", null}, {"created", null}};
+        for (int i = 0; i < 5; i++) {
+            v[i] = t.variant("OWN-" + i);
+            UUID o = t.orderRaw(ago(Duration.ofDays(9)), "new", CAIRO_COD);
+            UUID li = t.line(o, v[i], 1, "500.00");
+            genericLeg(t, o, legs[i][0], legs[i][1] == null ? null : Integer.valueOf(legs[i][1]));
+            String p = t.piece(v[i], null);                 // in stock, and packed through Traced (allocation)
+            jdbc.update("INSERT INTO allocations (tenant_id, order_item_id, piece_id, status) VALUES (?, ?, ?, 'released')", t.id, li, p);
+        }
+        return new Own(v[0], v[1], v[2], v[3], v[4]);
+    }
+
+    @Test
+    void s6_ownCourierStore_itsLegsDecideDeliveredRefusedInTransit_andStockTrustCountsThem() {
+        T own = new T("Own-Courier");
+        jdbc.update("UPDATE tenants SET generic_courier_enabled = true WHERE id = ?", own.id);
+        Own o = ownCourierOrders(own);
+
+        Map<String, Map<String, Object>> v = byVariant(ok(own, "/api/v1/analytics/sales/variants?" + last30()), "variants");
+        assertThat(n(v.get(o.delivered().toString()), "deliveredUnits")).isEqualTo(1);
+        assertThat(n(v.get(o.backAfterDelivery().toString()), "deliveredUnits")).as("returned after delivery = a delivery").isEqualTo(1);
+        assertThat(n(v.get(o.refused().toString()), "refusedUnits")).isEqualTo(1);
+        assertThat(n(v.get(o.moving().toString()), "inTransitUnits")).isEqualTo(1);
+        assertThat(n(v.get(o.labelled().toString()), "notShippedUnits")).isEqualTo(1);
+        for (Map<String, Object> r : v.values()) assertThat(n(r, "wijhaUnits")).as("never 'other carrier'").isZero();
+
+        Map<String, Object> d = m(ok(own, "/api/v1/analytics/delivery/summary?" + last30()), "current");
+        assertThat(n(d, "delivered")).isEqualTo(2);
+        assertThat(n(d, "failed")).isEqualTo(1);
+        assertThat(dec(d, "successRate")).isEqualByComparingTo("0.6667");
+        assertThat(dec(m(ok(own, "/api/v1/analytics/revenue/summary?" + last30()), "current"), "realized")).isEqualByComparingTo("1000.00");
+
+        Map<String, Object> trust = m(ok(own, "/api/v1/analytics/stock/summary"), "trust");
+        // Legs delivered (still 'delivered') in 30 days — the same rule as for Bosta; the one returned after delivery isn't.
+        assertThat(n(trust, "bostaDeliveredOrders30")).as("its own courier's deliveries in 30 days").isEqualTo(1);
+        assertThat(trust.get("packedThroughTracedPct")).isNotNull();
+    }
+
+    @Test
+    void s6_storeWithBostaAndItsOwnCourier_keepsTodaysBehaviour_ownCourierLegsStayOtherCarrier() {
+        T mixed = new T("Bosta-And-Own");
+        mixed.bostaAccount();
+        jdbc.update("UPDATE tenants SET generic_courier_enabled = true WHERE id = ?", mixed.id);
+        Own o = ownCourierOrders(mixed);
+        // Same-tenant control: a Bosta delivery is measured as always.
+        UUID bv = mixed.variant("MIX-BOSTA");
+        UUID bo = mixed.orderRaw(ago(Duration.ofDays(9)), "new", CAIRO_COD);
+        mixed.line(bo, bv, 1, "500.00");
+        mixed.delivered(bo, 4);
+
+        Map<String, Map<String, Object>> v = byVariant(ok(mixed, "/api/v1/analytics/sales/variants?" + last30()), "variants");
+        for (UUID id : List.of(o.delivered(), o.backAfterDelivery(), o.refused(), o.moving(), o.labelled())) {
+            assertThat(n(v.get(id.toString()), "wijhaUnits")).as("%s stays other carrier", id).isEqualTo(1);
+            assertThat(n(v.get(id.toString()), "deliveredUnits")).isZero();
+        }
+        assertThat(n(v.get(bv.toString()), "deliveredUnits")).isEqualTo(1);
+        Map<String, Object> d = m(ok(mixed, "/api/v1/analytics/delivery/summary?" + last30()), "current");
+        assertThat(n(d, "delivered")).isEqualTo(1);
+        assertThat(n(d, "failed")).isZero();
+        assertThat(n(m(ok(mixed, "/api/v1/analytics/stock/summary"), "trust"), "bostaDeliveredOrders30")).isEqualTo(1);
     }
 }

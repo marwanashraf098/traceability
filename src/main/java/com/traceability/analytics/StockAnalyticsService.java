@@ -217,7 +217,13 @@ public class StockAnalyticsService {
         LEFT JOIN traced_orders t ON t.order_id = o.id
         WHERE o.tenant_id = ? AND o.external_id NOT LIKE 'internal:exchange:%'
           AND EXISTS (SELECT 1 FROM shipments s
-                      WHERE s.order_id = o.id AND s.tenant_id = o.tenant_id AND s.provider = 'bosta'
+                      WHERE s.order_id = o.id AND s.tenant_id = o.tenant_id
+                        -- 2026-11-28 (#13): a store with no active Bosta account counts its own courier's
+                        -- deliveries; a Bosta store counts Bosta's only (unchanged).
+                        AND (s.provider = 'bosta'
+                             OR (s.provider = 'generic'
+                                 AND NOT EXISTS (SELECT 1 FROM courier_accounts ca WHERE ca.tenant_id = o.tenant_id
+                                                 AND ca.provider = 'bosta' AND ca.status = 'active')))
                         AND s.shipment_leg = 'forward' AND COALESCE(s.type_code, '10') NOT IN ('25', '30')
                         AND s.internal_state = 'delivered' AND s.delivered_at >= ?::timestamptz - interval '30 days')
         """;

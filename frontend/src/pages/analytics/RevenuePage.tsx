@@ -133,8 +133,9 @@ export default function RevenuePage() {
   const pk = JSON.stringify(s.params)
   const ck = JSON.stringify({ ...s.params, c: s.compare })
   const cq = { ...s.params, compare: s.compare }
-  // Realized counts Bosta deliveries only — without Bosta every figure is booked.
-  const mode = merchant.noBosta ? 'booked' : s.mode
+  // Realized counts measured deliveries (Bosta, or since 2026-11-28 a no-Bosta store's own courier) — with neither,
+  // every figure is booked.
+  const mode = merchant.deliveryUnmeasured ? 'booked' : s.mode
 
   const revenue = useAnalyticsQuery(`revenue-summary:${ck}`, sig => getRevenueSummary(cq, sig))
   const byChannel = useAnalyticsQuery(`breakdown:channel:${ck}`, sig => getRevenueBreakdown({ ...cq, by: 'channel' }, sig))
@@ -154,7 +155,7 @@ export default function RevenuePage() {
 
   return (
     <div data-testid="analytics-revenue" className="max-w-[1400px]">
-      <AnalyticsPageHeader title={t('analytics.pages.revenue.title')} subtitle={t('analytics.pages.revenue.subtitle')} showMode={!merchant.noBosta} />
+      <AnalyticsPageHeader title={t('analytics.pages.revenue.title')} subtitle={t('analytics.pages.revenue.subtitle')} showMode={!merchant.deliveryUnmeasured} />
       <AnalyticsGrid>
         <OtherCarrierBanner params={s.params} />
         <KpiRow>
@@ -163,10 +164,10 @@ export default function RevenuePage() {
           <Kpi testId="kpi-booked" icon={ShoppingBag} tone="blue" label={t('analytics.revenue.kpi.booked')} loading={loadingRev}
             value={fmt.moneyK(cur?.booked)} delta={relDelta(fmt, cur?.booked, prev?.booked)} foot={t('analytics.kpi.afterDiscounts')}
             chip={cur && cur.approximateLines > 0 ? <span data-testid="price-unknown-chip"><SourceChip title={t('analytics.chip.priceUnknownTip', { count: cur.approximateLines })}>{t('analytics.chip.priceUnknown')}</SourceChip></span> : undefined} />
-          <Kpi testId="kpi-realized" icon={Banknote} tone={merchant.noBosta ? 'grey' : 'good'} hero={!merchant.noBosta} label={t('analytics.revenue.kpi.realized')} loading={loadingRev}
-            value={merchant.noBosta ? '—' : fmt.moneyK(cur?.realized)} delta={merchant.noBosta ? null : relDelta(fmt, cur?.realized, prev?.realized)}
-            foot={merchant.noBosta ? t('analytics.kpi.realizedNeedsBosta') : t('analytics.revenue.kpi.realizedFoot')} />
-          {!merchant.noBosta && (
+          <Kpi testId="kpi-realized" icon={Banknote} tone={merchant.deliveryUnmeasured ? 'grey' : 'good'} hero={!merchant.deliveryUnmeasured} label={t('analytics.revenue.kpi.realized')} loading={loadingRev}
+            value={merchant.deliveryUnmeasured ? '—' : fmt.moneyK(cur?.realized)} delta={merchant.deliveryUnmeasured ? null : relDelta(fmt, cur?.realized, prev?.realized)}
+            foot={merchant.deliveryUnmeasured ? t('analytics.kpi.realizedNeedsBosta') : t('analytics.revenue.kpi.realizedFoot')} />
+          {!merchant.deliveryUnmeasured && (
             <Kpi testId="kpi-realized-share" icon={Percent} tone="good" label={t('analytics.revenue.kpi.share')} loading={loadingRev}
               value={fmt.pct(cur?.realizedShare)} foot={t('analytics.revenue.kpi.shareFoot')} />
           )}
@@ -223,7 +224,7 @@ export default function RevenuePage() {
               <LineChart rtl={rtl} width={narrow ? 640 : 1240} height={narrow ? 230 : 280} ariaLabel={t('analytics.summary.perDay')} formatY={fmt.axis} labels={d.current.daily.map(x => fmt.day(x.date))}
                 series={[
                   { name: t('analytics.mode.booked'), color: CHART.booked, values: d.current.daily.map(x => x.booked), format: fmt.money },
-                  ...(merchant.noBosta ? [] : [{ name: t('analytics.mode.realized'), color: CHART.realized, values: d.current.daily.map(x => x.realized), area: true, format: fmt.money }]),
+                  ...(merchant.deliveryUnmeasured ? [] : [{ name: t('analytics.mode.realized'), color: CHART.realized, values: d.current.daily.map(x => x.realized), area: true, format: fmt.money }]),
                 ]} />
             )}
           </QueryBlock>

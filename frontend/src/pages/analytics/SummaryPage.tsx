@@ -22,7 +22,7 @@ import { HBars } from '../../components/analytics/charts/HBars'
 import { CHART } from '../../components/analytics/charts/chartUtils'
 import { cn } from '../../components/ui'
 import { alertLink, analyticsLink } from './links'
-import { OtherCarrierBanner, ptsDelta, relDelta } from './shared'
+import { OtherCarrierBanner, ptsDelta, relDelta, useMerchant } from './shared'
 import { useDrawerParams } from './drawers'
 
 const TOP_SKUS = 5
@@ -281,6 +281,8 @@ export default function SummaryPage() {
   const stock = useAnalyticsQuery('stock-variants:500', sig => getStockVariants({ limit: 500 }, sig))
 
   const noBosta = connections.data != null && !connections.data.bosta.connected
+  // 2026-11-28: realized needs measured deliveries — Bosta, or a no-Bosta store's own courier (money stays Bosta-only).
+  const { deliveryUnmeasured } = useMerchant()
   const top = useMemo(() => {
     const v = sales.data?.variants ?? []
     const val = (r: VariantSales) => (s.mode === 'realized' ? r.netRevenue : r.grossRevenue)
@@ -308,13 +310,13 @@ export default function SummaryPage() {
 
   // Realized counts Bosta deliveries only (other carriers are their own leak), so with no Bosta
   // account it is always 0 — show that it can't be measured rather than a green EGP 0.
-  const realizedUnmeasured = noBosta && s.mode === 'realized'
+  const realizedUnmeasured = deliveryUnmeasured && s.mode === 'realized'
   const vsPrev = t('analytics.kpi.vsPrevious', { days: s.days })
   const noPrevious = revenue.data && !revenue.data.previous && s.days > 92 ? t('analytics.kpi.noCompare') : undefined
 
   return (
     <div data-testid="analytics-summary" className="max-w-[1400px]">
-      <AnalyticsPageHeader title={t('analytics.pages.summary.title')} subtitle={t('analytics.pages.summary.subtitle')} showMode />
+      <AnalyticsPageHeader title={t('analytics.pages.summary.title')} subtitle={t('analytics.pages.summary.subtitle')} showMode={!deliveryUnmeasured} />
       <AnalyticsGrid>
         <OtherCarrierBanner params={s.params} />
 
@@ -366,9 +368,9 @@ export default function SummaryPage() {
                   labels={d.current.daily.map(x => fmt.day(x.date))}
                   series={[
                     { name: t('analytics.mode.booked'), color: CHART.booked, values: d.current.daily.map(x => x.booked), format: fmt.money },
-                    ...(noBosta ? [] : [{ name: t('analytics.mode.realized'), color: CHART.realized, values: d.current.daily.map(x => x.realized), area: true, format: fmt.money }]),
+                    ...(deliveryUnmeasured ? [] : [{ name: t('analytics.mode.realized'), color: CHART.realized, values: d.current.daily.map(x => x.realized), area: true, format: fmt.money }]),
                   ]} />
-                <Note>{noBosta ? t('analytics.kpi.realizedNeedsBosta') : t('analytics.summary.perDayNote')}</Note>
+                <Note>{deliveryUnmeasured ? t('analytics.kpi.realizedNeedsBosta') : t('analytics.summary.perDayNote')}</Note>
               </>
             )}
           </QueryBlock>

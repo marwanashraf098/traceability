@@ -14,7 +14,7 @@ import {
 } from '../../components/analytics/ui'
 import { AnalyticsPageHeader } from '../../components/analytics/PageHeader'
 import { ColumnBars } from '../../components/analytics/charts/ColumnBars'
-import { CostNote, useInventorySync } from './shared'
+import { CostNote, useInventorySync, useMerchant } from './shared'
 import { useDrawerParams } from './drawers'
 
 type Row = {
@@ -65,6 +65,9 @@ export default function ProductsPage() {
   const { t } = useTranslation()
   const fmt = useFmt()
   const s = useAnalyticsState()
+  const merchant = useMerchant()
+  // 2026-11-28: realized needs measured deliveries (Bosta, or a no-Bosta store's own courier); with neither, booked.
+  const mode = merchant.deliveryUnmeasured ? 'booked' : s.mode
   const drawers = useDrawerParams()
   const sync = useInventorySync()
   const pk = JSON.stringify(s.params)
@@ -87,7 +90,7 @@ export default function ProductsPage() {
       switch (sort.key) {
         case 'sku': return `${r.sale.productTitle} ${r.sale.variantTitle}`
         case 'units': return r.sale.soldUnits
-        case 'revenue': return s.mode === 'realized' ? r.sale.netRevenue : r.sale.grossRevenue
+        case 'revenue': return mode === 'realized' ? r.sale.netRevenue : r.sale.grossRevenue
         case 'net': return r.prof?.trueNet ?? null
         case 'st': return r.stock?.sellThrough ?? null
         case 'vel': return r.stock?.velocityPerDay ?? null
@@ -109,7 +112,7 @@ export default function ProductsPage() {
       if (B == null) return -1
       return (A < B ? -1 : A > B ? 1 : 0) * dir || a.id.localeCompare(b.id)
     })
-  }, [sales.data, profit.data, stock.data, extras.data, sort, s.mode])
+  }, [sales.data, profit.data, stock.data, extras.data, sort, mode])
 
   // 2026-11-28 (#17): computed by the server over every SKU / variant — never from the first 500 rows here.
   const best = profit.data?.best ?? null
@@ -119,7 +122,7 @@ export default function ProductsPage() {
 
   return (
     <div data-testid="analytics-products" className="max-w-[1400px]">
-      <AnalyticsPageHeader title={t('analytics.pages.products.title')} subtitle={t('analytics.pages.products.subtitle')} showMode />
+      <AnalyticsPageHeader title={t('analytics.pages.products.title')} subtitle={t('analytics.pages.products.subtitle')} showMode={!merchant.deliveryUnmeasured} />
       <AnalyticsGrid>
         {stock.data?.hasPieces && stock.data.trustLevel === 'low' && (
           <Banner tone="warn" testId="low-trust-banner">{t('analytics.stock.lowTrustShort')}</Banner>
@@ -154,7 +157,7 @@ export default function ProductsPage() {
                         <div><div className="font-medium text-primary">{r.sale.productTitle} <span className="text-muted">· {r.sale.variantTitle}</span></div>{r.sale.sku && <div className="text-[12px] text-muted font-mono">{r.sale.sku}</div>}</div>
                       ) },
                       { key: 'units', header: t('analytics.products.cols.units'), sortable: true, align: 'end', render: r => fmt.num(r.sale.soldUnits) },
-                      { key: 'revenue', header: t(`analytics.mode.${s.mode}`), sortable: true, align: 'end', render: r => fmt.money(s.mode === 'realized' ? r.sale.netRevenue : r.sale.grossRevenue) },
+                      { key: 'revenue', header: t(`analytics.mode.${mode}`), sortable: true, align: 'end', render: r => fmt.money(mode === 'realized' ? r.sale.netRevenue : r.sale.grossRevenue) },
                       { key: 'net', header: t('analytics.sku.trueNet'), sortable: true, align: 'end', render: r => r.prof?.trueNet == null
                         ? <span className="text-muted" title={t('analytics.cost.missing')}>—</span>
                         : r.prof.trueNet < 0 ? <Pill kind="crit">{fmt.money(r.prof.trueNet)}</Pill> : <span className="text-success-text font-semibold">{fmt.money(r.prof.trueNet)}</span> },
@@ -173,9 +176,10 @@ export default function ProductsPage() {
                       ...(hasPieces ? [{ key: 'exch', header: t('analytics.products.cols.exchanges'), sortable: true, align: 'end' as const, render: (r: Row) => fmt.num(r.stock?.exchangedUnits90) }] : []),
                       ...(hasPieces ? [{ key: 'repl', header: t('analytics.products.cols.replacements'), sortable: true, align: 'end' as const, render: (r: Row) => fmt.num(r.stock?.replacedUnits90 ?? 0) }] : []),
                       { key: 'fail', header: t('analytics.products.cols.failed'), sortable: true, align: 'end', render: r => <RateCell r={r.sale.refusalRate} kind="failed" /> },
-                      { key: 'abc', header: t('analytics.products.cols.abc'), sortable: true, align: 'center', render: r => r.abc
+                      // ABC ranks realized revenue — hidden when nothing measures deliveries (every SKU would be C).
+                      ...(merchant.deliveryUnmeasured ? [] : [{ key: 'abc', header: t('analytics.products.cols.abc'), sortable: true, align: 'center' as const, render: (r: Row) => r.abc
                         ? <span className={cn('inline-grid place-items-center w-[22px] h-[22px] rounded-md font-bold text-[12px]', r.abc.abcClass === 'A' ? 'bg-trace-blue/10 text-trace-blue' : 'bg-elevated text-neutral-text')}>{r.abc.abcClass}</span>
-                        : <span className="text-muted">—</span> },
+                        : <span className="text-muted">—</span> }]),
                     ]}
                   />
                 </div>

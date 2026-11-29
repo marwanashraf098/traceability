@@ -308,6 +308,25 @@ public class SalesAnalyticsService {
                "AND g.shipment_leg = 'forward' AND g.internal_state NOT IN ('terminated', 'cancelled')) ";
     }
 
+    /*
+     * 2026-11-28 (approved, #3 / #14 / #18): the order's live generic (own-courier) forward leg, ONLY for a tenant with
+     * no active Bosta account — a Bosta store (or one with both) never gets a row here, so its outcomes are unchanged.
+     * Appended to ORDER_OUTCOMES as LEFT JOIN LATERAL gl (no bind parameter). delivered_at survives a return scan
+     * (GenericLegTransitions), so "returned after delivery" stays a delivery whose units come back through LINE_RETURNS.
+     */
+    static final String GENERIC_LEG = """
+            LEFT JOIN LATERAL (
+                SELECT g.internal_state::text AS state, g.delivered_at
+                FROM shipments g
+                WHERE g.order_id = po.order_id AND g.provider = 'generic' AND g.shipment_leg = 'forward'
+                  AND g.internal_state NOT IN ('terminated', 'cancelled')
+                  AND NOT EXISTS (SELECT 1 FROM courier_accounts ca
+                                  WHERE ca.tenant_id = g.tenant_id AND ca.provider = 'bosta' AND ca.status = 'active')
+                ORDER BY g.created_at DESC, g.id DESC
+                LIMIT 1
+            ) gl ON true
+        """;
+
     static final String LEG_OUTCOME_WHENS = """
                        WHEN leg.internal_state IN ('terminated', 'cancelled')
                             AND leg.collected_from_business_at IS NULL
@@ -332,8 +351,17 @@ public class SalesAnalyticsService {
                    CASE WHEN d.bosta_decides THEN leg.city END AS city,
                    CASE
                        WHEN NOT d.bosta_decides THEN
-                           CASE WHEN po.carrier_class = 'other_known' OR """ + liveGenericLeg("po.order_id") + """
-                                THEN 'wijha' ELSE 'not_shipped' END
+                           CASE
+                               -- 2026-11-28 (approved, #3): a store with NO active Bosta account that ships with its own courier —
+                               -- its generic leg decides (GENERIC_LEG). Never for a Bosta store.
+                               WHEN gl.state = 'delivered' OR (gl.state = 'returned' AND gl.delivered_at IS NOT NULL) THEN 'delivered'
+                               WHEN gl.state = 'returned' THEN 'refused'
+                               WHEN gl.state = 'with_courier' THEN 'in_transit'
+                               WHEN gl.state = 'created' THEN 'not_shipped'
+                               WHEN po.carrier_class = 'other_known' OR """ + liveGenericLeg("po.order_id") + """
+                                   THEN 'wijha'
+                               ELSE 'not_shipped'
+                           END
             """ + LEG_OUTCOME_WHENS + """
                    END AS outcome
             FROM period_orders po
@@ -358,6 +386,7 @@ public class SalesAnalyticsService {
                 WHERE hh.shipment_id = leg.shipment_id
                   AND hh.tenant_id = ?
             ) h ON true
+            """ + GENERIC_LEG + """
             CROSS JOIN LATERAL (
                 SELECT leg.shipment_id IS NOT NULL
                        AND NOT (leg.internal_state IN ('terminated', 'cancelled')
