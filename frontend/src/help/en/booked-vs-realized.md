@@ -12,7 +12,7 @@ video:
 
 ## Where you see them
 
-The **Summary**, **Revenue**, **Products & SKUs** and **Delivery** pages in **Analytics** have a **Revenue basis** switch with **Booked** and **Realized**. Realized is the default. The switch changes the revenue figures and breakdowns on the page; the per-day chart shows both lines.
+The **Summary**, **Revenue**, **Products & SKUs** and **Delivery** pages in **Finances** have a **Revenue basis** switch with **Booked** and **Realized**. Realized is the default. The switch changes the revenue figures and breakdowns on the page; the per-day chart shows both lines.
 
 ## How each is counted
 
@@ -30,4 +30,4 @@ Realized trails booked for the last few days, because those orders are still wit
 
 - Realized is measured from Bosta deliveries. Without Bosta connected, Traced can't measure realized. Orders shipped with another courier appear as **Other carrier**, because Traced can't see whether they were delivered.
 - A figure marked **approximate** includes order lines with no stored price; their value uses the item's current price.
-- Analytics is for the account owner only.
+- Finances is for the account owner only.

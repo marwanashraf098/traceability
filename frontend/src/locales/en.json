@@ -23,7 +23,7 @@
     "transfers": "Transfers",
     "setupProgress": "Setup progress",
     "setupCount": "Setup {{done}}/{{total}}",
-    "analytics": "Analytics",
+    "analytics": "Finances",
     "beta": "BETA",
     "sections": {
       "outbound": "Outbound",
@@ -4649,7 +4649,7 @@
     "genericError": "We couldn't connect your store. Try again."
   },
   "analytics": {
-    "crumb": "Analytics",
+    "crumb": "Finances",
     "pages": {
       "summary": {
         "nav": "Summary",
@@ -6671,7 +6671,7 @@
       "bazar": "Bazar",
       "team": "Team & tablet",
       "trouble": "Troubleshooting",
-      "analytics": "Analytics",
+      "analytics": "Finances",
       "account": "Account"
     },
     "answers": "{{count}} answers",

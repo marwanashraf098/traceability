@@ -23,7 +23,7 @@
     "transfers": "عمليات النقل",
     "setupProgress": "تقدّم الإعداد",
     "setupCount": "الإعداد {{done}}/{{total}}",
-    "analytics": "التحليلات",
+    "analytics": "المالية",
     "beta": "تجريبي",
     "sections": {
       "outbound": "الشحن",
@@ -35,7 +35,7 @@
       "operations": "العمليات"
     },
     "analyticsSections": {
-      "money": "المالية",
+      "money": "الأموال",
       "products": "المنتجات",
       "customers": "العملاء والتوصيل"
     },
@@ -4815,7 +4815,7 @@
     "genericError": "تعذّر ربط متجرك. حاول مرة أخرى."
   },
   "analytics": {
-    "crumb": "التحليلات",
+    "crumb": "المالية",
     "pages": {
       "summary": {
         "nav": "الملخص",
@@ -7087,7 +7087,7 @@
       "bazar": "البازار",
       "team": "الفريق والجهاز اللوحي",
       "trouble": "حل المشكلات",
-      "analytics": "التحليلات",
+      "analytics": "المالية",
       "account": "الحساب"
     },
     "answers": "{{count}} إجابة",
