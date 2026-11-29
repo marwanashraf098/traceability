@@ -22,6 +22,8 @@
 --
 -- Restore (only if the V2 key were lost after K2b — never otherwise; legacy values open with the K1
 -- image as long as APP_ENCRYPTION_KEY is unchanged): see the commented block at the end.
+-- K3 (2026-11-29): the app no longer reads legacy values at all, and step=drop removes the backup, so
+-- the restore block is moot after K3. step=verify stays useful (legacy must be 0 everywhere).
 -- Not a Flyway migration.
 -- =============================================================================================
 

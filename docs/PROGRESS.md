@@ -189,6 +189,33 @@ A customer whose item arrived damaged / faulty or wrong can ask for the SAME var
 - **Gotchas:** merchant `locales/*.json` don't round-trip through a JSON serializer (insert keys by line); portal
   locales do. Vite browser mode can only write screenshots inside the project (server.fs).
 
+**Encryption key rotation K3 — legacy key removed, v2 only (2026-11-29; branch `feat/k3-remove-legacy-key` off
+origin/main 761d1792, worktree ../traceability-k3; NO migration; NOT merged, NOT deployed).** Pre-state (Marawan, prod
+DB 2026-11-29 16:07): 0 legacy values in every encrypted column incl. shopify_pending_links, 0 Bosta auth failures since
+K2, no stuck webhooks; prod has `APP_ENCRYPTION_WRITE_VERSION=v2` + `APP_ENCRYPTION_KEY_V2`, no `APP_ENCRYPTION_KEY`.
+- `EncryptionService`: one key (`app.encryption-key-v2` / `APP_ENCRYPTION_KEY_V2`), constructor takes only it. Writes are
+  always `"v2:"`; only `"v2:"` decrypts; unprefixed → `IllegalStateException("Decryption failed (legacy format no longer
+  supported)")`. Startup refuses: missing / blank ("is not set"), not Base64, not 32 bytes ("got N"), all zero — reason
+  only, never the value. `WriteVersion` / `writeVersion()` removed. Startup line now `Encryption key ring: v2 only
+  (legacy format refused), V2 key configured: yes`.
+- Config: application.yml loses `encryption-key` (+ its zero default) and `encryption-write-version`; `encryption-key-v2`
+  keeps NO default. `.env.example`: APP_ENCRYPTION_KEY and APP_ENCRYPTION_WRITE_VERSION removed (a leftover env var is
+  ignored). docs/DEPLOY-NOTES.md names APP_ENCRYPTION_KEY_V2.
+- Deleted (recommended option): `ReEncryptionService`, `OpsReEncryptionController` (`POST /api/v1/ops/re-encryption`),
+  `ReEncryptionTest`, and the two leak-registry lines. `scripts/ops/2026-11-28-k2-reencryption.sql` kept (verify / drop;
+  restore block noted moot after K3). `BostaKeyHealth.ciphertextHashSql` kept (comment updated).
+- Tests: `EncryptionServiceTest` (14): v2 goldens made by the K1/K2 code (test-only key) open; pre-key-ring zero-key
+  goldens (with / without AAD) are REFUSED; round trips; tamper / relabel / stripped prefix; AAD; malformed input; each
+  startup refusal; application.yml has no legacy key / key default / write version (c1); message hygiene.
+  Revert-checked: legacy branch put back → g3, t1, m1 red. `EncryptionKeyRingV2IntegrationTest` (6, adapted): legacy
+  store row refused, no Shopify refresh call, row untouched; legacy courier row never sent to Bosta and the v2 tenant
+  still polls; legacy refund golden refused through `RefundDetailsCipher`.
+- **Gotcha: local dev `.env` needs its own `APP_ENCRYPTION_KEY_V2`** (the main checkout's .env has none) or the app
+  won't start; old local zero-key rows then read as "legacy format no longer supported" (reconnect locally).
+- **Next:** deploy per the K3 runbook (pre-check legacy = 0 → deploy → startup line + 0 "Decryption failed" at 15 / 60
+  min → drop APP_ENCRYPTION_WRITE_VERSION from .env + recreate → `step=drop`). Rollback target: 1ddae462 or later
+  (reads v2); never below K1.
+
 **Encryption key rotation K2b — one-off re-encryption (2026-11-28; branch `feat/re-encryption` off origin/main
 8736f2ef; NO migration; merged to main 1ddae462; LIVE IN PROD and verified 2026-11-28).** K1 is live in prod since
 2026-11-28 03:53 (writes v1, V2 key configured). K2a is env only (`APP_ENCRYPTION_WRITE_VERSION=v2` + recreate); K2b

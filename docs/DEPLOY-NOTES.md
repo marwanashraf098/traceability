@@ -18,9 +18,9 @@ openssl rand -base64 32
 ```
 
 > **⚠ CRITICAL — read before proceeding.**  
-> This key (`APP_ENCRYPTION_KEY`) is the AES-256-GCM envelope key that encrypts every
+> This key (`APP_ENCRYPTION_KEY_V2` — the ONLY encryption key since K3, 2026-11-29) is the AES-256-GCM envelope key that encrypts every
 > Shopify and Bosta API token stored in Supabase. It is checked at startup:
-> `EncryptionService` throws `IllegalStateException` if the decoded key is not exactly 32 bytes
+> `EncryptionService` throws `IllegalStateException` if it is missing, not Base64, not exactly 32 bytes or all zero
 > — the app refuses to start with the wrong value.
 >
 > **Back it up off the server immediately** (password manager or secrets vault).  
@@ -67,7 +67,7 @@ Grouped summary:
 | Variable | What to put |
 |---|---|
 | `JWT_SECRET` | `openssl rand -base64 32` |
-| `APP_ENCRYPTION_KEY` | Value from step 0.1 |
+| `APP_ENCRYPTION_KEY_V2` | Value from step 0.1 (write it straight into .env on the server; never print it) |
 
 **Shopify OAuth** ([OPERATOR-SUPPLIED] from Shopify Partner Dashboard → Apps → API credentials)
 | Variable | What to put |
@@ -358,7 +358,7 @@ Expected sequence:
 >
 > | Symptom in logs | Likely cause | Fix |
 > |---|---|---|
-> | `IllegalStateException: APP_ENCRYPTION_KEY must decode to exactly 32 bytes` | Wrong or missing `APP_ENCRYPTION_KEY` | Fix `.env`, restart |
+> | `IllegalStateException: APP_ENCRYPTION_KEY_V2 is not set / must decode to exactly 32 bytes / is all zero bytes` | Wrong or missing `APP_ENCRYPTION_KEY_V2` | Fix `.env`, recreate (`up -d --force-recreate app`) |
 > | `IllegalStateException: JDBC URL port 6543` | `DATABASE_URL` uses transaction-mode pooler | Change port to 5432 |
 > | `FlywayException` / migration error | Migration SQL failed against Supabase | Check migration SQL, fix manually in Supabase if partial |
 > | `HikariPool ... Connection refused` | Supabase unreachable | Check Supabase status; verify `DATABASE_URL` host/credentials |
@@ -527,7 +527,7 @@ Before handing the URL to pilots:
 - [ ] Bosta API key entered and webhook secret registered in Bosta Seller Lab
 - [ ] At least one Shopify store connected (OAuth flow completes → webhooks registered)
 - [ ] Supabase daily backups visible in Dashboard → Database → Backups (included with Pro, no action needed)
-- [ ] `APP_ENCRYPTION_KEY` backed up off-server
+- [ ] `APP_ENCRYPTION_KEY_V2` backed up off-server
 - [ ] `SENTRY_DSN` set and a test event visible in Sentry dashboard
 - [ ] GDPR webhooks (`customers/data_request`, `customers/redact`, `shop/redact`) registered
       in Shopify Partner Dashboard

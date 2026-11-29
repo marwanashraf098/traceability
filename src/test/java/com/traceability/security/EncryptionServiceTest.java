@@ -18,27 +18,28 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
- * K1 key ring (2026-11-28) — EncryptionService, plain JUnit (no Spring, no DB).
+ * K3 (2026-11-29) — EncryptionService, v2 only, plain JUnit (no Spring, no DB).
  *
- *   g1/g2  golden: ciphertexts produced by the PRE-key-ring code (origin/main d7b23d2a) with the zero
- *          legacy key — the key prod runs on — still decrypt, whatever the write version
- *   l1     v1 output decrypts with a verbatim copy of the pre-key-ring algorithm (and back)
- *   r1/r2  both write versions round-trip, with and without AAD; v2 output is "v2:"+Base64
- *   r3     a v2 writer reads legacy values; a v1 writer with the V2 key reads v2 values (K2 → K1 rollback)
- *   t1-t3  a tampered / re-labelled v2 value fails and never falls back to the legacy key; a v2 value
- *          with no V2 key fails; tampered legacy fails
- *   a1     wrong AAD fails for both versions
- *   i1     malformed input (not Base64, shorter than IV + tag) fails cleanly as IllegalStateException
- *   s1-s7  each startup refusal; v1 without a V2 key starts
+ *   g1/g2  golden v2: ciphertexts produced by the K1/K2 key-ring code (origin/main 761d1792, writes = v2,
+ *          the test-only V2 key) still decrypt — the format prod holds today
+ *   g3     golden LEGACY: ciphertexts produced by the pre-key-ring code with the zero key are REFUSED with
+ *          "Decryption failed (legacy format no longer supported)" — with and without AAD; no fallback
+ *   r1     round trips with and without AAD; output is "v2:"+Base64(IV‖ct‖tag); fresh IV per call
+ *   t1     a tampered v2 value (IV / ciphertext / tag) fails; a legacy ciphertext re-labelled "v2:" fails;
+ *          a v2 body with its prefix stripped is refused as legacy
+ *   a1     wrong / missing AAD fails
+ *   i1     malformed input (not Base64, shorter than IV + tag, unprefixed) fails cleanly as IllegalStateException
+ *   s1-s4  each startup refusal (missing / blank, not Base64, not 32 bytes, all zero); s5 a valid key starts
+ *   c1     application.yml: no legacy key, no key default, no write-version setting
  *   m1     no plaintext, ciphertext or key material in any exception message, no cause chained
  */
 class EncryptionServiceTest {
 
     static final String ZERO_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-    /** Test-only V2 key (same as src/test/resources/application.properties). */
+    /** Test-only key (same as src/test/resources/application.properties). */
     static final String V2_KEY = "TdbPDL8k3c7zPbbyWnh/jdjyaBaT8kWNMdh2ICsbC04=";
 
-    // Produced 2026-11-28 by origin/main's (pre-key-ring) EncryptionService, legacy key = ZERO_KEY.
+    // Produced 2026-11-28 by the PRE-key-ring EncryptionService (origin/main d7b23d2a), key = ZERO_KEY.
     static final String GOLDEN_PLAIN = "shpat_golden-legacy-token-ü";
     static final String GOLDEN_CT =
         "dEcxB9GftJcDJBInK8hNy7RHWwjxiRNOPSjCt/MKBAMN041WtaO0D4FF/XedmWvTt2fpFClQETE=";
@@ -48,62 +49,51 @@ class EncryptionServiceTest {
     static final String GOLDEN_AAD_CT =
         "SRAXLKtY9vYXY11eKwODKhxxuIlmJFkHrCEsDDZM3uJbOBQ2wajQ73D/cHsgvSsSKR/AEegNB9dcJ/VQ3gWADZI1Mx8=";
 
-    static EncryptionService v1() { return new EncryptionService(ZERO_KEY, V2_KEY, "v1"); }
-    static EncryptionService v2() { return new EncryptionService(ZERO_KEY, V2_KEY, "v2"); }
-    static EncryptionService legacyOnly() { return new EncryptionService(ZERO_KEY, "", "v1"); }
+    // Produced 2026-11-29 by the K1/K2 key-ring EncryptionService (origin/main 761d1792), writes = v2, key = V2_KEY.
+    static final String GOLDEN_V2_PLAIN = "shpat_golden-v2-token-ü";
+    static final String GOLDEN_V2_CT =
+        "v2:RrZw71Tbi4BebDrEmHOdfAIhfiTSeUFt2DQ9jqVSnT+6T4MSnzDeo6rqxpSjVGsi9dvh5w==";
+    static final String GOLDEN_V2_AAD_CT =
+        "v2:/oQDYG8aIBedCK4iW2Ra16P2G0tcikXn1jf2TFBCOLw2276COYaaO8p5kbLPl4LQaxSn0lTetOPQE1K67W7YFN0m2gI=";
+
+    static final String LEGACY_REFUSED = "Decryption failed (legacy format no longer supported)";
+
+    static EncryptionService svc() { return new EncryptionService(V2_KEY); }
 
     // ── golden ───────────────────────────────────────────────────────────────────────────────
 
     @Test
-    void g1_golden_legacyCiphertextFromPreKeyRingCode_decryptsUnderEveryConfiguration() {
-        for (EncryptionService e : List.of(v1(), v2(), legacyOnly())) {
-            assertThat(e.decrypt(GOLDEN_CT)).isEqualTo(GOLDEN_PLAIN);
-        }
+    void g1_goldenV2_fromKeyRingCode_decrypts() {
+        assertThat(svc().decrypt(GOLDEN_V2_CT)).isEqualTo(GOLDEN_V2_PLAIN);
     }
 
     @Test
-    void g2_golden_legacyAadCiphertext_decryptsUnderEveryConfiguration() {
-        for (EncryptionService e : List.of(v1(), v2(), legacyOnly())) {
-            assertThat(e.decrypt(GOLDEN_AAD_CT, GOLDEN_AAD)).isEqualTo(GOLDEN_AAD_PLAIN);
-        }
+    void g2_goldenV2Aad_fromKeyRingCode_decrypts() {
+        assertThat(svc().decrypt(GOLDEN_V2_AAD_CT, GOLDEN_AAD)).isEqualTo(GOLDEN_AAD_PLAIN);
+        assertThatThrownBy(() -> svc().decrypt(GOLDEN_V2_AAD_CT, GOLDEN_AAD + "x"))
+            .isInstanceOf(IllegalStateException.class);
     }
 
-    // ── v1 == pre-key-ring format ──────────────────────────────────────────────────────────
-
     @Test
-    void l1_v1Output_isTodaysFormat_bothDirections() {
+    void g3_goldenLegacy_isRefused_withAndWithoutAad() {
+        EncryptionService e = svc();
+        assertThatThrownBy(() -> e.decrypt(GOLDEN_CT))
+            .isInstanceOf(IllegalStateException.class).hasMessage(LEGACY_REFUSED);
+        assertThatThrownBy(() -> e.decrypt(GOLDEN_AAD_CT, GOLDEN_AAD))
+            .isInstanceOf(IllegalStateException.class).hasMessage(LEGACY_REFUSED);
+        // a legacy value made right now by the old algorithm is refused too
         PreKeyRingAlgorithm old = new PreKeyRingAlgorithm(ZERO_KEY);
-        for (EncryptionService e : List.of(v1(), legacyOnly())) {
-            String ct = e.encrypt(GOLDEN_PLAIN);
-            assertThat(ct).doesNotStartWith("v2:");
-            assertThat(Base64.getDecoder().decode(ct))
-                .hasSize(12 + GOLDEN_PLAIN.getBytes(StandardCharsets.UTF_8).length + 16);
-            assertThat(old.decrypt(ct)).isEqualTo(GOLDEN_PLAIN);
-            String ctAad = e.encrypt(GOLDEN_AAD_PLAIN, GOLDEN_AAD);
-            assertThat(old.decrypt(ctAad, GOLDEN_AAD)).isEqualTo(GOLDEN_AAD_PLAIN);
-            // and the old algorithm's output opens with the new class
-            assertThat(e.decrypt(old.encrypt("x-123"))).isEqualTo("x-123");
-            assertThat(e.decrypt(old.encrypt("y", "a|b"), "a|b")).isEqualTo("y");
-        }
+        assertThatThrownBy(() -> e.decrypt(old.encrypt("x-123")))
+            .isInstanceOf(IllegalStateException.class).hasMessage(LEGACY_REFUSED);
+        assertThatThrownBy(() -> e.decrypt(old.encrypt("y", "a|b"), "a|b"))
+            .isInstanceOf(IllegalStateException.class).hasMessage(LEGACY_REFUSED);
     }
 
     // ── round trips ────────────────────────────────────────────────────────────────────────
 
     @Test
-    void r1_v1_roundTrips_withAndWithoutAad() {
-        EncryptionService e = v1();
-        assertThat(e.writeVersion()).isEqualTo(EncryptionService.WriteVersion.V1);
-        for (String p : List.of("", "a", GOLDEN_PLAIN, "x".repeat(5000))) {
-            assertThat(e.decrypt(e.encrypt(p))).isEqualTo(p);
-            assertThat(e.decrypt(e.encrypt(p, "t|r"), "t|r")).isEqualTo(p);
-        }
-        assertThat(e.encrypt("same")).isNotEqualTo(e.encrypt("same"));   // fresh IV per call
-    }
-
-    @Test
-    void r2_v2_roundTrips_withAndWithoutAad_prefixed_andNotLegacyReadable() {
-        EncryptionService e = v2();
-        assertThat(e.writeVersion()).isEqualTo(EncryptionService.WriteVersion.V2);
+    void r1_roundTrips_withAndWithoutAad_prefixed_andNotLegacyReadable() {
+        EncryptionService e = svc();
         PreKeyRingAlgorithm old = new PreKeyRingAlgorithm(ZERO_KEY);
         for (String p : List.of("", "a", GOLDEN_PLAIN, "x".repeat(5000))) {
             String ct = e.encrypt(p);
@@ -114,26 +104,19 @@ class EncryptionServiceTest {
             String ctAad = e.encrypt(p, "t|r");
             assertThat(ctAad).startsWith("v2:");
             assertThat(e.decrypt(ctAad, "t|r")).isEqualTo(p);
-            // the legacy key can't open the body of a v2 value
+            // the zero key can't open the body of a v2 value
             assertThatThrownBy(() -> old.decrypt(ct.substring(3))).isInstanceOf(IllegalStateException.class);
         }
+        assertThat(e.encrypt("same")).isNotEqualTo(e.encrypt("same"));   // fresh IV per call
+        // another instance with the same key opens it (no per-instance state)
+        assertThat(svc().decrypt(e.encrypt("cross"))).isEqualTo("cross");
     }
 
-    @Test
-    void r3_mixedRows_v2WriterReadsLegacy_v1WriterReadsV2() {
-        String legacy = v1().encrypt("legacy-row");
-        String fresh  = v2().encrypt("v2-row");
-        assertThat(v2().decrypt(legacy)).isEqualTo("legacy-row");   // K2a: old rows still read
-        assertThat(v1().decrypt(fresh)).isEqualTo("v2-row");        // K2 → K1 rollback is safe
-        assertThat(v1().decrypt(v2().encrypt("p", "t|r"), "t|r")).isEqualTo("p");
-        assertThat(v2().decrypt(v1().encrypt("p", "t|r"), "t|r")).isEqualTo("p");
-    }
-
-    // ── tampering / no fallback ────────────────────────────────────────────────────────────
+    // ── tampering ──────────────────────────────────────────────────────────────────────────
 
     @Test
-    void t1_tamperedV2_fails_neverFallsBackToLegacy() {
-        EncryptionService e = v2();
+    void t1_tamperedV2_fails_relabelledLegacy_fails_strippedPrefix_refused() {
+        EncryptionService e = svc();
         String ct = e.encrypt("secret-token");
         byte[] raw = Base64.getDecoder().decode(ct.substring(3));
         for (int i : new int[] {0, 12, raw.length - 1}) {      // IV, ciphertext, tag
@@ -143,138 +126,100 @@ class EncryptionServiceTest {
             assertThatThrownBy(() -> e.decrypt(tampered)).isInstanceOf(IllegalStateException.class)
                 .hasMessageStartingWith("Decryption failed");
         }
-        // A legacy-key ciphertext re-labelled "v2:" must NOT open: the prefix picks the V2 key only.
-        String relabelled = "v2:" + GOLDEN_CT;
-        for (EncryptionService s : List.of(v1(), v2())) {
-            assertThatThrownBy(() -> s.decrypt(relabelled)).isInstanceOf(IllegalStateException.class);
-        }
-        // …and a v2 body with the prefix stripped doesn't open with the legacy key either.
-        assertThatThrownBy(() -> e.decrypt(ct.substring(3))).isInstanceOf(IllegalStateException.class);
-    }
-
-    @Test
-    void t2_v2Value_withoutV2Key_failsCleanly() {
-        String ct = v2().encrypt("secret-token");
-        assertThatThrownBy(() -> legacyOnly().decrypt(ct)).isInstanceOf(IllegalStateException.class)
-            .hasMessage("Decryption failed (v2 value, no V2 key configured)");
-    }
-
-    @Test
-    void t3_tamperedLegacy_fails() {
-        byte[] raw = Base64.getDecoder().decode(GOLDEN_CT);
-        raw[raw.length - 1] ^= 0x01;
-        String tampered = Base64.getEncoder().encodeToString(raw);
-        assertThatThrownBy(() -> v2().decrypt(tampered)).isInstanceOf(IllegalStateException.class)
+        // A zero-key ciphertext re-labelled "v2:" must NOT open.
+        assertThatThrownBy(() -> e.decrypt("v2:" + GOLDEN_CT)).isInstanceOf(IllegalStateException.class)
             .hasMessageStartingWith("Decryption failed");
+        // A v2 body with the prefix stripped is an unprefixed value → refused as legacy.
+        assertThatThrownBy(() -> e.decrypt(ct.substring(3))).isInstanceOf(IllegalStateException.class)
+            .hasMessage(LEGACY_REFUSED);
+        // A different key can't open it.
+        String otherKey = Base64.getEncoder().encodeToString(filled((byte) 7));
+        assertThatThrownBy(() -> new EncryptionService(otherKey).decrypt(ct)).isInstanceOf(IllegalStateException.class);
     }
 
     // ── AAD ────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    void a1_wrongAad_failsForBothVersions() {
-        for (EncryptionService e : List.of(v1(), v2())) {
-            String ct = e.encrypt("details", "t1|r1");
-            assertThat(e.decrypt(ct, "t1|r1")).isEqualTo("details");
-            assertThatThrownBy(() -> e.decrypt(ct, "t1|r2")).isInstanceOf(IllegalStateException.class);
-            assertThatThrownBy(() -> e.decrypt(ct)).isInstanceOf(IllegalStateException.class);
-            String noAad = e.encrypt("details");
-            assertThatThrownBy(() -> e.decrypt(noAad, "t1|r1")).isInstanceOf(IllegalStateException.class);
-        }
-        assertThatThrownBy(() -> v2().decrypt(GOLDEN_AAD_CT, GOLDEN_AAD + "x"))
-            .isInstanceOf(IllegalStateException.class);
+    void a1_wrongAad_fails() {
+        EncryptionService e = svc();
+        String ct = e.encrypt("details", "t1|r1");
+        assertThat(e.decrypt(ct, "t1|r1")).isEqualTo("details");
+        assertThatThrownBy(() -> e.decrypt(ct, "t1|r2")).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> e.decrypt(ct)).isInstanceOf(IllegalStateException.class);
+        String noAad = e.encrypt("details");
+        assertThatThrownBy(() -> e.decrypt(noAad, "t1|r1")).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> e.decrypt(ct, null)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> e.encrypt("p", null)).isInstanceOf(IllegalStateException.class);
     }
 
     // ── malformed input ────────────────────────────────────────────────────────────────────
 
     @Test
     void i1_malformedInput_failsCleanly() {
+        EncryptionService e = svc();
         String b27 = Base64.getEncoder().encodeToString(new byte[27]);   // < IV(12) + tag(16)
-        for (EncryptionService e : List.of(v1(), v2())) {
-            for (String bad : List.of("", "AAAA", b27, "v2:", "v2:AAAA", "v2:" + b27, "not base64!", "v2:%%%%")) {
-                Throwable t = catchThrowable(() -> e.decrypt(bad));
-                assertThat(t).as(bad).isInstanceOf(IllegalStateException.class);
-                assertThat(t.getMessage()).startsWith("Decryption failed");
-                Throwable ta = catchThrowable(() -> e.decrypt(bad, "t|r"));
-                assertThat(ta).as(bad).isInstanceOf(IllegalStateException.class);
-            }
-            // exactly IV + tag (empty plaintext) is a valid value
-            assertThat(e.decrypt(e.encrypt(""))).isEmpty();
+        for (String bad : List.of("", "AAAA", b27, "v2:", "v2:AAAA", "v2:" + b27, "not base64!", "v2:%%%%", "V2:" + b27)) {
+            Throwable t = catchThrowable(() -> e.decrypt(bad));
+            assertThat(t).as(bad).isInstanceOf(IllegalStateException.class);
+            assertThat(t.getMessage()).startsWith("Decryption failed");
+            Throwable ta = catchThrowable(() -> e.decrypt(bad, "t|r"));
+            assertThat(ta).as(bad).isInstanceOf(IllegalStateException.class);
         }
+        // exactly IV + tag (empty plaintext) is a valid value
+        assertThat(e.decrypt(e.encrypt(""))).isEmpty();
     }
 
     // ── startup refusals ───────────────────────────────────────────────────────────────────
 
     @Test
-    void s1_writeV2_withoutV2Key_refuses() {
+    void s1_missingKey_refuses() {
         for (String missing : new String[] {null, "", "   "}) {
-            assertThatThrownBy(() -> new EncryptionService(ZERO_KEY, missing, "v2"))
+            assertThatThrownBy(() -> new EncryptionService(missing))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("APP_ENCRYPTION_KEY_V2 is required");
+                .hasMessage("APP_ENCRYPTION_KEY_V2 is not set — refusing to start");
         }
     }
 
     @Test
-    void s2_v2EqualsLegacy_refuses_inBothWriteVersions() {
-        String legacy = Base64.getEncoder().encodeToString(filled((byte) 7));
-        for (String wv : List.of("v1", "v2")) {
-            assertThatThrownBy(() -> new EncryptionService(legacy, legacy, wv))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("equals APP_ENCRYPTION_KEY");
-        }
+    void s2_notBase64_refuses() {
+        assertThatThrownBy(() -> new EncryptionService("not*base64*at*all"))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessage("APP_ENCRYPTION_KEY_V2 is not valid Base64 — refusing to start");
     }
 
     @Test
-    void s3_v2AllZero_refuses_inBothWriteVersions() {
-        String legacy = Base64.getEncoder().encodeToString(filled((byte) 7));
-        for (String wv : List.of("v1", "v2")) {
-            assertThatThrownBy(() -> new EncryptionService(legacy, ZERO_KEY, wv))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("all zero");
-            // and the zero V2 with the (prod) zero legacy key is refused too
-            assertThatThrownBy(() -> new EncryptionService(ZERO_KEY, ZERO_KEY, wv))
-                .isInstanceOf(IllegalStateException.class);
-        }
-    }
-
-    @Test
-    void s4_v2WrongLength_refuses_inBothWriteVersions() {
+    void s3_wrongLength_refuses() {
         for (int n : new int[] {1, 16, 31, 33, 64}) {
             String k = Base64.getEncoder().encodeToString(Arrays.copyOf(filled((byte) 9), n));
-            for (String wv : List.of("v1", "v2")) {
-                assertThatThrownBy(() -> new EncryptionService(ZERO_KEY, k, wv))
-                    .isInstanceOf(IllegalStateException.class)
-                    .hasMessageContaining("exactly 32 bytes").hasMessageContaining("got " + n);
-            }
-        }
-    }
-
-    @Test
-    void s5_v2NotBase64_refuses() {
-        for (String wv : List.of("v1", "v2")) {
-            assertThatThrownBy(() -> new EncryptionService(ZERO_KEY, "not*base64*at*all", wv))
+            assertThatThrownBy(() -> new EncryptionService(k))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("not valid Base64");
+                .hasMessageContaining("exactly 32 bytes").hasMessageContaining("got " + n);
         }
     }
 
     @Test
-    void s6_unknownWriteVersion_refuses() {
-        for (String wv : List.of("v3", "V2X", "2", "legacy")) {
-            assertThatThrownBy(() -> new EncryptionService(ZERO_KEY, V2_KEY, wv))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("must be v1 or v2");
-        }
+    void s4_allZero_refuses_theOldDefaultIncluded() {
+        assertThatThrownBy(() -> new EncryptionService(ZERO_KEY))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessage("APP_ENCRYPTION_KEY_V2 is all zero bytes — refusing to start");
     }
 
     @Test
-    void s7_allowedConfigurations_start() {
-        assertThat(new EncryptionService(ZERO_KEY, null, "v1").writeVersion()).isEqualTo(EncryptionService.WriteVersion.V1);
-        assertThat(new EncryptionService(ZERO_KEY, "", null).writeVersion()).isEqualTo(EncryptionService.WriteVersion.V1);
-        assertThat(new EncryptionService(ZERO_KEY, V2_KEY, " V1 ").writeVersion()).isEqualTo(EncryptionService.WriteVersion.V1);
-        assertThat(new EncryptionService(ZERO_KEY, V2_KEY, "V2").writeVersion()).isEqualTo(EncryptionService.WriteVersion.V2);
-        // the legacy key's own rule is unchanged
-        assertThatThrownBy(() -> new EncryptionService("AAAA", V2_KEY, "v1"))
-            .isInstanceOf(IllegalStateException.class).hasMessageContaining("APP_ENCRYPTION_KEY must decode");
+    void s5_validKey_starts_surroundingWhitespaceTolerated() {
+        assertThat(new EncryptionService(V2_KEY).decrypt(GOLDEN_V2_CT)).isEqualTo(GOLDEN_V2_PLAIN);
+        assertThat(new EncryptionService(" " + V2_KEY + "\n").decrypt(GOLDEN_V2_CT)).isEqualTo(GOLDEN_V2_PLAIN);
+    }
+
+    @Test
+    void c1_applicationYml_hasNoLegacyKey_noKeyDefault_noWriteVersion() throws Exception {
+        String yml;
+        try (var in = EncryptionServiceTest.class.getClassLoader().getResourceAsStream("application.yml")) {
+            assertThat(in).isNotNull();
+            yml = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        assertThat(yml).contains("encryption-key-v2: ${APP_ENCRYPTION_KEY_V2:}\n");   // no key value default
+        assertThat(yml).doesNotContain("encryption-key:").doesNotContain("encryption-write-version")
+            .doesNotContain("APP_ENCRYPTION_KEY:").doesNotContain("APP_ENCRYPTION_WRITE_VERSION");
     }
 
     // ── messages ───────────────────────────────────────────────────────────────────────────
@@ -282,25 +227,26 @@ class EncryptionServiceTest {
     @Test
     void m1_exceptionMessages_carryNoPlaintextCiphertextOrKey_andNoCause() {
         String plain = "PLAINTEXT-SENTINEL-4242";
-        EncryptionService e = v2();
+        EncryptionService e = svc();
         String ct = e.encrypt(plain, "t|r");
         byte[] raw = Base64.getDecoder().decode(ct.substring(3));
         raw[20] ^= 0x01;
         String tampered = "v2:" + Base64.getEncoder().encodeToString(raw);
-        String legacyKey7 = Base64.getEncoder().encodeToString(filled((byte) 7));
+        String key7 = Base64.getEncoder().encodeToString(filled((byte) 7));
 
         List<Supplier<Throwable>> failures = List.of(
             () -> catchThrowable(() -> e.decrypt(ct, "t|WRONG")),
             () -> catchThrowable(() -> e.decrypt(tampered, "t|r")),
             () -> catchThrowable(() -> e.decrypt(ct)),
-            () -> catchThrowable(() -> legacyOnly().decrypt(ct, "t|r")),
+            () -> catchThrowable(() -> new EncryptionService(key7).decrypt(ct, "t|r")),
             () -> catchThrowable(() -> e.decrypt("v2:" + GOLDEN_CT)),
+            () -> catchThrowable(() -> e.decrypt(GOLDEN_CT)),
+            () -> catchThrowable(() -> e.decrypt(GOLDEN_AAD_CT, GOLDEN_AAD)),
             () -> catchThrowable(() -> e.decrypt("v2:%%" + ct.substring(5))),
             () -> catchThrowable(() -> e.decrypt(ct.substring(3, 20))),
-            () -> catchThrowable(() -> new EncryptionService(ZERO_KEY, legacyKey7.substring(0, 40) + "*=", "v2")),
-            () -> catchThrowable(() -> new EncryptionService(legacyKey7, legacyKey7, "v2")),
-            () -> catchThrowable(() -> new EncryptionService(ZERO_KEY, legacyKey7.substring(0, 24), "v2")),
-            () -> catchThrowable(() -> new EncryptionService(ZERO_KEY, V2_KEY, plain)));
+            () -> catchThrowable(() -> new EncryptionService(key7.substring(0, 40) + "*=")),
+            () -> catchThrowable(() -> new EncryptionService(key7.substring(0, 24))),
+            () -> catchThrowable(() -> new EncryptionService(ZERO_KEY)));
 
         for (Supplier<Throwable> f : failures) {
             Throwable t = f.get();
@@ -309,7 +255,9 @@ class EncryptionServiceTest {
             String msg = t.getMessage();
             assertThat(msg).doesNotContain(plain).doesNotContain(ct).doesNotContain(ct.substring(3, 15))
                 .doesNotContain(tampered.substring(3, 15)).doesNotContain(GOLDEN_CT.substring(0, 12))
-                .doesNotContain(V2_KEY.substring(0, 12)).doesNotContain(legacyKey7.substring(0, 12));
+                .doesNotContain(GOLDEN_AAD_CT.substring(0, 12))
+                .doesNotContain(V2_KEY.substring(0, 12)).doesNotContain(key7.substring(0, 12))
+                .doesNotContain(ZERO_KEY.substring(0, 12));
             assertThat(t.toString()).doesNotContain(plain);
         }
     }

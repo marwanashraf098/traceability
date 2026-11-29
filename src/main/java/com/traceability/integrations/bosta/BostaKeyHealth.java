@@ -60,9 +60,10 @@ public class BostaKeyHealth {
     }
 
     /**
-     * THE key hash, of any SQL text expression (a column or a bind parameter {@code ?}). The K2
-     * re-encryption (security.ReEncryptionService) uses it to carry key_auth_fail_key_hash over to
-     * the new ciphertext, so a known-bad key stays known bad.
+     * THE key hash, of any SQL text expression (a column or a bind parameter {@code ?}). Any future
+     * re-encryption of courier_accounts.api_key_encrypted must use it to carry key_auth_fail_key_hash
+     * over to the new ciphertext in the same UPDATE, so a known-bad key stays known bad (the K2b
+     * one-off did; it was removed at K3).
      */
     public static String ciphertextHashSql(String textExpr) {
         return "encode(sha256(convert_to(" + textExpr + ", 'UTF8')), 'hex')";
