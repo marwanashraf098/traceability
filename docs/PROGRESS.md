@@ -4,9 +4,27 @@
 
 ## Current state
 
-**Defect replacement S5 — the returned piece + the courier-swap warning (2026-11-28; branch `feat/s5-returned-piece` rebased on
-origin/main 14a09b23, worktree ../trace-s5; NO migration; PR open, NOT merged, NOT deployed). S0–S4 + S6 (PR #6, V248)
-are merged and deployed (prod V248 since 2026-11-28 18:16, live-checked on The Snouts, RR-M6EP33).**
+**Known flakes (2026-11-29, approved as known — a red here is not a regression by itself):**
+- `PortalOnDemandLookupTest.e1_twoConcurrentLookups_oneRow` — class-level race (pre-existing since P4c; fix tracked
+  separately): expected SUCCESS, was NOT_FOUND at :567, only when the whole class runs. 2026-11-29: failed on clean
+  origin/main 9f251fac too (whole class, 1 of 2 runs); e1 alone 9/9 green on main and on the S5 branch.
+- `DemoStartTest` — errors in the full run only (7 errors seen 2026-11-28); green alone.
+- Browser suite: the 6 "unhandled errors" (TourCard → `tourState.ts:75` `getMe().then` on a mocked `getMe` returning
+  undefined) reported while `scannerBurst.browser.test.tsx` runs — on main too; every test passes, not failures.
+- Plus the CLAUDE.md list (ExchangeBackfillTest expected red, GenericG3IsolationGoldenTest DST hour, BostaPollJobTest.p6).
+
+**Defect replacement S5 — the returned piece + the courier-swap warning (2026-11-28/29; branch `feat/s5-returned-piece`
+rebased on origin/main 9f251fac (after PR #8), worktree ../trace-s5; NO migration; PR #7 MERGED to main 2026-11-29
+(merge commit), NOT deployed). S0–S4 + S6 (PR #6, V248) are merged and deployed (prod V248 since 2026-11-28 18:16,
+live-checked on The Snouts, RR-M6EP33).**
+- **Review round 2026-11-29:** the delivered-piece row says "Bosta marked it delivered, but it came back — the customer
+  didn't get it." (EN + AR); a non-Bosta courier says "The courier marked it delivered…" (`outgoingExchange.courier`
+  bosta | other, from the newest forward leg's provider — approved, courier-neutral wording kept). The alert is raised
+  by the SCAN whatever the grading (detector reads the scan's piece event only — test o7: Damage, Not the real piece).
+  `restockConfirmed` = the same checks as `disposition()` (test e1; the guard test matches `disposition*` names only).
+  Rebase on PR #8: getSession runs PR #8's closed-session link info, then S5's hints. Full suites before merge: backend
+  5154 — red only ExchangeBackfillTest + PortalOnDemandLookupTest.e1 (known flake, above); jsdom 2431/2431; browser
+  453 + 1 skipped (+ the 6 known unhandled errors); tsc clean.
 - **THE rules — `inventory.ReturnGradingHints`** (never re-derive them):
   - **D1 — a damaged replacement:** the scan is attributed to an item of a `exchange_kind = 'replacement'` request whose
     reason is `damaged` → the Scan returns row says so ("Replacement RR-… — the customer said this item is damaged"),
@@ -45,7 +63,7 @@ are merged and deployed (prod V248 since 2026-11-28 18:16, live-checked on The S
 - **Request:** event `outgoing_piece_returned` {piece_id, session_id} (`ReturnRequestLifecycle.outgoingPieceReturned`,
   delivered only); detail key `replacementCameBack` (present only then) → the drawer note "The customer didn't get the
   replacement" at the top of the exchange view while the request is live; timeline row.
-- **Tests:** `ReturnGradingHintsTest` (10, revert-checked rule by rule), `returnsGradingHints.test.tsx` (8 jsdom,
+- **Tests:** `ReturnGradingHintsTest` (12, revert-checked rule by rule), `returnsGradingHints.test.tsx` (8 jsdom,
   revert-checked), `returnsGradingLayout.browser.test.tsx` (390 px, EN + AR, Chromium + WebKit; `VITE_S5_SHOTS=<dir>`
   saves the screenshots — the dir must be inside the project, Vite's fs.strict). No existing test edited.
 - **Follow-ups (not built):** Shopify-native exchanges (`internal:shopify-exchange:` shadows) — S4's
