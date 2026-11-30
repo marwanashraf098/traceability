@@ -130,6 +130,26 @@ traced:
   billing:
     enabled: ${TRACED_BILLING_ENABLED:false}
     tenants: ${TRACED_BILLING_TENANTS:}
+    # Kashier (S2, KashierConfig). Checked at startup ONLY while billing can be on (enabled=true or a tenant listed):
+    # mode test | live (hosts come from the mode, never configured); live only with TRACED_ENVIRONMENT=production;
+    # test in production only with KASHIER_ALLOW_TEST_IN_PRODUCTION=true; only the current mode's three keys are read;
+    # the secret key must start with ksk_test_ / ksk_live_. No key has a default.
+    kashier:
+      mode: ${KASHIER_MODE:}
+      allow-test-in-production: ${KASHIER_ALLOW_TEST_IN_PRODUCTION:false}
+      test:
+        merchant-id: ${KASHIER_TEST_MERCHANT_ID:}
+        payment-api-key: ${KASHIER_TEST_PAYMENT_API_KEY:}
+        secret-key: ${KASHIER_TEST_SECRET_KEY:}
+      live:
+        merchant-id: ${KASHIER_LIVE_MERCHANT_ID:}
+        payment-api-key: ${KASHIER_LIVE_PAYMENT_API_KEY:}
+        secret-key: ${KASHIER_LIVE_SECRET_KEY:}
+      max-amount-egp: ${KASHIER_MAX_AMOUNT_EGP:30000}
+      server-webhook-url: ${KASHIER_SERVER_WEBHOOK_URL:${shopify.webhook-base-url}/api/v1/billing/kashier/webhook}
+      merchant-redirect-url: ${KASHIER_MERCHANT_REDIRECT_URL:${shopify.app-url}/billing/return}
+      connect-timeout: ${KASHIER_CONNECT_TIMEOUT:5s}
+      read-timeout: ${KASHIER_READ_TIMEOUT:20s}
   # Returns portal fees per-store rollout (PortalFeesRollout): comma-separated tenant ids that get fees while
   # traced.portal-fees.settings-enabled stays false. Empty = no store (today's behaviour).
   portal-fees:

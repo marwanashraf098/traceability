@@ -1,0 +1,107 @@
+{
+ "_source": "kashier-spike 2026-11-30, scrubbed",
+ "request": {
+  "method": "POST",
+  "path": "/v3/payment/sessions",
+  "query": "",
+  "headerNames": [
+   "Authorization",
+   "api-key"
+  ],
+  "body": {
+   "expireAt": "2026-11-30T13:53:54.173Z",
+   "maxFailureAttempts": 3,
+   "paymentType": "credit",
+   "amount": "50",
+   "currency": "EGP",
+   "order": "spike-e2-001",
+   "merchantOrderId": "spike-e2-001",
+   "merchantId": "MID-12345-67",
+   "merchantRedirect": "https://app.traced.example/billing/return",
+   "display": "en",
+   "type": "one-time",
+   "allowedMethods": "card",
+   "failureRedirect": true,
+   "description": "spike spike-e2-001",
+   "serverWebhook": "https://api.traced.example/api/v1/billing/kashier/webhook",
+   "enable3DS": true,
+   "customer": {
+    "reference": "spike-cust-1",
+    "email": "owner@example.com"
+   },
+   "saveCard": "forced",
+   "retrieveSavedCard": false,
+   "interactionSource": "RECURRING",
+   "agreement": {
+    "type": "RECURRING",
+    "amountVariability": "VARIABLE",
+    "paymentFrequency": "MONTHLY",
+    "expiryDate": "2028-12-31",
+    "minimumDaysBetweenPayments": 1,
+    "maximumAmountPerPayment": 10000,
+    "numberOfPayments": 24
+   }
+  }
+ },
+ "httpStatus": 200,
+ "body": {
+  "merchantId": "MID-12345-67",
+  "status": "CREATED",
+  "apiKey": "FAKE-PAYMENT-API-KEY-IN-RESPONSE",
+  "expireAt": "2026-11-30T13:53:54.173Z",
+  "maxFailureAttempts": 3,
+  "failureAttempts": 0,
+  "capturedAmount": 0,
+  "refundedAmount": 0,
+  "paymentParams": {
+   "paymentType": "credit",
+   "amount": 50,
+   "originalAmount": 50,
+   "currency": "EGP",
+   "order": "spike-e2-001",
+   "merchantRedirect": "https://app.traced.example/billing/return",
+   "immediateRedirect": false,
+   "display": "en",
+   "hash": "730b2a17705cadd18d665f67fedc2050f95e92501f4b5d010c98dc809e477aad",
+   "storeName": "Traced",
+   "store": "Traced",
+   "type": "one-time",
+   "allowedMethods": "card",
+   "failureRedirect": true,
+   "description": "spike spike-e2-001",
+   "customer": {
+    "reference": "spike-cust-1",
+    "email": "owner@example.com"
+   },
+   "saveCard": "forced",
+   "interactionSource": "RECURRING",
+   "enable3DS": true,
+   "agreement": {
+    "type": "RECURRING",
+    "amountVariability": "VARIABLE",
+    "paymentFrequency": "MONTHLY",
+    "expiryDate": "2028-12-31",
+    "minimumDaysBetweenPayments": 1,
+    "maximumAmountPerPayment": 10000,
+    "numberOfPayments": 24
+   },
+   "serverWebhook": "https://api.traced.example/api/v1/billing/kashier/webhook",
+   "retrieveSavedCard": false,
+   "disableDiscount": false
+  },
+  "history": [
+   {
+    "status": "CREATED",
+    "date": "2026-11-30T12:53:54.880Z"
+   }
+  ],
+  "apmTraceId": "89047c7bccf86af1e323c4fb2ae6631b",
+  "createdBySystem": false,
+  "_id": "6b0d71e2224703821ecd4081",
+  "webhookNotifications": [],
+  "createdAt": "2026-11-30T12:53:54.881Z",
+  "updatedAt": "2026-11-30T12:53:54.881Z",
+  "__v": 0,
+  "sessionUrl": "https://payments.kashier.io/session/6b0d71e2224703821ecd4081?mode=test"
+ }
+}

@@ -1,0 +1,211 @@
+{
+ "_source": "kashier-spike 2026-11-30, scrubbed",
+ "request": {
+  "method": "GET",
+  "path": "/v3/payment/orders",
+  "query": "search=spike-e3-recurring-2",
+  "headerNames": [
+   "Authorization"
+  ],
+  "body": null
+ },
+ "httpStatus": 200,
+ "body": {
+  "status": "SUCCESS",
+  "message": "Orders retrieved successfully",
+  "data": [
+   {
+    "_id": "6b0d72b20ebf5a3ca46821a7",
+    "merchantId": "MID-12345-67",
+    "sessionId": "6b0d72b20ebf5a3ca46821a0",
+    "merchantDetails": {
+     "storeName": "Traced",
+     "MCC": "undefined",
+     "isLive": true,
+     "businessIndustry": "Utilities",
+     "createdUserId": "fake-user-id",
+     "businessEmail": "owner@example.com",
+     "email": "owner@example.com",
+     "businessContactInfo": {
+      "addressLine1": "1 Example Street",
+      "addressLine2": "1 Example Street",
+      "governorate": "EG-C",
+      "hotlineNumber": ""
+     },
+     "accountType": "PF",
+     "businessPhone": "01000000000",
+     "apiKey": "FAKE-PAYMENT-API-KEY-IN-RESPONSE",
+     "merchantId": "MID-12345-67",
+     "isTrustedMerchant": false,
+     "enableNotEnrolled3DSCaptcha": false
+    },
+    "orderReference": "TEST-ORD-193556545",
+    "orderId": "a7061d61-908c-4f9c-acd8-3ffac41c3559",
+    "merchantOrderId": "spike-e3-recurring-2",
+    "totalCapturedAmount": 0,
+    "totalRefundedAmount": 0,
+    "totalAuthorizedAmount": 0,
+    "acquirerAutoReversal": {
+     "performedBy": {
+      "fullName": null,
+      "userId": null,
+      "email": null
+     },
+     "requestContext": {
+      "ip": null,
+      "userAgent": null,
+      "referer": null,
+      "origin": null
+     },
+     "reversedAmount": null,
+     "reversedAt": null,
+     "capturedTransactionId": null
+    },
+    "localRemainderRelease": {
+     "amount": null,
+     "releasedAt": null,
+     "voidTransactionId": null
+    },
+    "authExpirySweep": {
+     "parkedAt": null,
+     "parkReason": null,
+     "attempts": 0
+    },
+    "order": {
+     "amount": 50,
+     "currency": "EGP"
+    },
+    "date": "2026-11-30T12:57:22.193Z",
+    "lastModifiedDate": "2026-11-30T12:57:22.881Z",
+    "status": "FAILED",
+    "interChangeRate": "ON_US",
+    "isLockedForPaymentProcessing": false,
+    "provider": "mpgs",
+    "providerVersion": "68",
+    "method": "card",
+    "sourceOfFunds": {
+     "cardInfo": {
+      "maskedCard": "400000******0002",
+      "extendedMaskedCard": "40000000****0002",
+      "cardBrand": "Visa",
+      "cardHolderName": "Test Holder",
+      "cardDataToken": "fake-card-token-3",
+      "expiryYear": "27",
+      "expiryMonth": "06",
+      "agreement": {
+       "id": "fake-agreement-3",
+       "type": "RECURRING",
+       "amountVariability": "VARIABLE",
+       "paymentFrequency": "MONTHLY",
+       "expiryDate": "2028-12-31T00:00:00.000Z",
+       "minimumDaysBetweenPayments": 1,
+       "maximumAmountPerPayment": 10000,
+       "numberOfPayments": 24
+      },
+      "storedOnFile": "STORED",
+      "save": true
+     }
+    },
+    "apiKeyId": "fake-api-key-id",
+    "apiKeyName": "default-test-key",
+    "paymentOrigin": "default-test-key",
+    "orderInteractionSource": "RECURRING",
+    "paymentChannel": "online | e-commerce",
+    "metaData": {
+     "termsAndConditions": {
+      "ip": "192.0.2.1"
+     },
+     "redirect": false
+    },
+    "paymentAgreement": "regular",
+    "authorizationAmount": "50",
+    "originalAmount": "50",
+    "installmentAmountPerMonth": "0",
+    "serverWebhook": "https://api.traced.example/api/v1/billing/kashier/webhook",
+    "transactions": [
+     {
+      "isForceUpdated": false,
+      "isManualRefund": false,
+      "markedAsRefunded": false,
+      "labels": [],
+      "isPOSPortalRefund": false,
+      "metaData": {
+       "userAgent": "node"
+      },
+      "reconcilation": "Pending",
+      "merchantWebhookReconciliation": "NA",
+      "isCurrentlyReconciled": false,
+      "kashierBlocked": false,
+      "operation": "pay",
+      "gateWayOperation": "PAY",
+      "transactionId": "TX-498701310",
+      "performedBy": {
+       "fullName": null,
+       "userId": null,
+       "email": null
+      },
+      "status": "FAILURE",
+      "amount": 50,
+      "currency": "EGP",
+      "feeTrxAmount": 0,
+      "feeDetails": {
+       "transaction": 0,
+       "processing": 0
+      },
+      "isPF": true,
+      "pccFees": {
+       "PCC_ID": "PCC-TEST",
+       "transaction_amount": 50,
+       "selling_fees": {
+        "PCC_selling_rate": 0,
+        "PCC_selling_flat": 5,
+        "total_selling_rate": "0.00",
+        "total_selling_fees": "5.00"
+       },
+       "cost_fees": {
+        "PCC_cost_rate": 0,
+        "PCC_cost_flat": 0,
+        "total_cost_rate": "0.00",
+        "total_cost_fees": "0.00"
+       },
+       "vat": "0.70",
+       "settledAmount": "44.30",
+       "usePaymentFees": false,
+       "feeLayers": [],
+       "_id": "6b0d72b20ebf5a3ca46821a9"
+      },
+      "apmTraceId": "fb9bcf6e994b0774bce8a6efd7d9eed9",
+      "instantSettlementRequested": false,
+      "instantSettlementSelectionVersion": 0,
+      "feesCalculationMatched": null,
+      "_id": "6b0d72b20ebf5a3ca46821a8",
+      "requestDate": "2026-11-30T12:57:22.199Z",
+      "responseDate": "2026-11-30T12:57:22.881Z",
+      "transactionResponseCode": "INVALID_REQUEST",
+      "transactionResponseMessage": {
+       "en": "Value 'INTERNET' is invalid. Field transaction.source must be set to MERCHANT for a subsequent payment in a series of payments (i.e. payments with the same agreement.id).",
+       "ar": "Value 'INTERNET' is invalid. Field transaction.source must be set to MERCHANT for a subsequent payment in a series of payments (i.e. payments with the same agreement.id)."
+      }
+     }
+    ],
+    "providerReconcilationResults": [],
+    "customer": {
+     "reference": "spike-cust-1"
+    },
+    "originalPCC": {
+     "operations": []
+    },
+    "usePaymentFees": false,
+    "createdAt": "2026-11-30T12:57:22.203Z",
+    "updatedAt": "2026-11-30T12:57:22.918Z",
+    "__v": 0
+   }
+  ],
+  "pagination": {
+   "total": 1,
+   "page": 1,
+   "limit": 20,
+   "pages": 1
+  }
+ }
+}

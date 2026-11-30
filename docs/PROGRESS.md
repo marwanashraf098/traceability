@@ -4,6 +4,78 @@
 
 ## Current state
 
+**Kashier billing S2 — Kashier client, test mode, no callers (2026-12-01; branch `feat/kashier-s2-client` from
+origin/main e42374f4, worktree ../traceability-kashier-s2; NO migration; approved by Marawan 2026-12-01 with the
+real-shapes fix; merged to main, NOT deployed).** New package
+`billing.kashier` + config guard + tests. No endpoint, job, UI or caller from existing code; no Spring bean (S3 wires it).
+- **Config:** `KashierMode` (hosts from the mode only), `KashierConfig` (+ `problems()`), `KashierConfigPostProcessor`
+  (spring.factories, after TracedEnvironmentPostProcessor). application.yml `traced.billing.kashier.*`, .env.example
+  "Billing (Kashier)" section (also documents TRACED_BILLING_ENABLED / _TENANTS, which it lacked).
+- **Crypto / money / sanitizer:** `KashierSignatures`, `KashierAmount`, `KashierSanitizer`, `KashierException`.
+  Kashier's two documented examples reproduce exactly (order hash `606a8a13…` for `/?payment=mid-0-1.99.20.EGP` key
+  11111; webhook `9610477b…` incl. "online | e-commerce" → `online%20%7C%20e-commerce`) — checked against
+  developers.kashier.io (docs/direct-api/hashing, docs/webhooks) and an independent Python HMAC.
+- **Client:** `KashierClient` — createSession, getSessionPayment, payWithToken, getOrderByReference, refund,
+  deleteToken (see CLAUDE.md "Billing (Kashier)" S2 paragraph). JDK HttpClient, one attempt, no transaction allowed.
+- **Real shapes (approved with one fix, 2026-12-01):** fixtures built from the spike's recordings
+  (~/kashier-spike/runs + /webhooks, REPORT.md) into `src/test/resources/kashier/*.json` (23 files: session create 200 +
+  customer-missing 400, session payment PAID + failed-save PENDING, pay CONTAUTH success + RECURRING failures (missing
+  days, failed order) + already-paid + replayed failure + amount-too-small + deleted token, order search paid / failed /
+  partial match / empty, refund 500 + success, delete token, webhooks pay SUCCESS / FAILURE / refund / session_expired,
+  redirect query). Every token, agreement id, key, email, phone, card number, holder name and IP replaced by an obvious
+  fake (`fake-card-token-N`, `fake-agreement-N`, `FAKE-PAYMENT-API-KEY-IN-RESPONSE`, `owner@example.com`,
+  `400000******0002`, …); webhook / redirect signatures recomputed in Python with the test key
+  `test-payment-api-key-fixture`; the generator (scratchpad, not committed — it reads the unscrubbed spike files) fails
+  on any original value left. Loader: `KashierFixtures`.
+- **Shape changes vs the first S2 build:**
+  1. **Pay / refund success:** `response.status` is `CAPTURED` / `REFUNDED` (not SUCCESS); success = 2xx +
+     `response.result` SUCCESS + that status + `response.transactionResponseCode` 00 (was: status SUCCESS + 00 —
+     every real success would have come back AMBIGUOUS).
+  2. **400 "Session already paid"** (a re-sent paid reference) → AMBIGUOUS, code `already_paid` (was DECLINED — it
+     would have said "not charged").
+  3. **Error codes:** 4xx bodies carry `error.cause` / `messages`, no code — mapped to fixed slugs (`invalid_card`,
+     `amount_too_small`, `agreement_incomplete`, `already_paid`, `server_error`, `customer_required`,
+     `not_authorized`, else `other`); never free text.
+  4. **Kashier order id:** `response.orderId` (pay / refund), `data.orderId` (session lookup), `data[].orderId` (search);
+     the `_id` fallback is GONE — on orders `_id` is a different (Mongo) id.
+  5. **Session lookup:** transaction id = `data.targetTransactionId` (there is no `transactionId`); masked card at
+     `sourceOfFunds.maskedCard`; amount is a whole-EGP number; credentials only when `status` = PAID (a failed save
+     still issues a useless token + agreement id, spike E5).
+  6. **Order search:** `totalCapturedAmount` added to `OrderInfo` (`capturedMinor`); statuses CAPTURED / FAILED.
+  7. **Session create request** now mirrors the spike's accepted save-card request field for field: + `merchantOrderId`,
+     `display` en, `failureRedirect` true, `retrieveSavedCard` false, `customer.email` (optional — new
+     `SessionRequest.customerEmail`), the full agreement (`amountVariability` VARIABLE, `expiryDate` 31 Dec in 5 years,
+     `minimumDaysBetweenPayments` 1, `maximumAmountPerPayment` = the cap in EGP, `numberOfPayments` 60);
+     `defaultMethod` dropped (the spike never sent it).
+  8. **Pay request:** + `reconciliation {webhookUrl, redirect:false}` and `serverWebhook` (the spike sent both and the
+     renewal webhooks arrived). Kashier-Hash only, no Authorization — unchanged, now asserted.
+  9. **Sanitizer:** also removes card holder names (`cardHolderName`, `nameOnCard`, `fullName`), any `*email*` /
+     `*phone*` field and `ip` / `ipAddress`, and masks every masked-card-shaped value (`extendedMaskedCard`,
+     `card.number`) to the last 4 — the real responses carry all of these.
+  Unchanged and confirmed: session create top-level `_id` + `sessionUrl`; session lookup
+  `data.sourceOfFunds.cardDataToken` + `.agreement.id`; webhook `data.kashierOrderId`; search
+  `{status, message, data, pagination}` + `transactions[]`; delete token = Authorization + token hash; the webhook and
+  redirect recipes (both verify on the recorded structures).
+- **Tests (51, all green):** KashierSignaturesTest 16 (+ w7 recorded pay SUCCESS / FAILURE / refund webhooks, w8
+  recorded session_expired, r3 recorded redirect), KashierAmountTest 4, KashierSanitizerTest 6 (every recorded body),
+  KashierConfigGuardTest 11, KashierClientTest 14 (request key sets / value types compared with the spike's requests).
+  **Revert-to-confirm (re-run on the new tests):** R1 sanitizer call removed from the debug log → k13 (leak) RED; R2
+  one retry added in `send` → k5 / k6 / k8 / k9 RED; R3 `MessageDigest.isEqual` → `String.equals` → c1 RED.
+  Restored → green.
+  **Full suite 2026-12-01 (after the fix, 23:54 min):** 5,308 run, 1 failure = ExchangeBackfillTest (expected),
+  0 errors, 4 skipped — same as the S1 baseline. (The first S2 build's run: 5,301, same single failure.)
+- **Manual contract check:** `src/test/.../billing/kashier/KashierContractCheck` (main class, not run by Surefire, TEST
+  keys only, prints outcomes only). NOT run (no test secret key right now).
+- **Still unverified (no recording):** amounts go out as "999.00" (Kashier's own pattern `^\d+(\.\d{1,2})?$` accepts
+  it) but the spike only ever sent "50" / "10.05"-style amounts — the Kashier-Hash over "999.00" is the first thing to
+  confirm (the session response's `paymentParams.hash` echoes Kashier's own); `limit=50` on the order search; renewal
+  declines / timeouts (not reproducible on the hosted page — ask Kashier).
+- **Deviations (reported):** the startup guard also runs when only TRACED_BILLING_TENANTS is set (billing can be on
+  for those tenants); added KASHIER_SERVER_WEBHOOK_URL / KASHIER_MERCHANT_REDIRECT_URL (defaults from
+  SHOPIFY_WEBHOOK_BASE_URL + /api/v1/billing/kashier/webhook and SHOPIFY_APP_URL + /billing/return — S3 must serve that
+  webhook path) and KASHIER_CONNECT_TIMEOUT / KASHIER_READ_TIMEOUT.
+- **Next up:** deploy (Marawan) → run the contract check once a TEST secret key exists → S3.
+
 **Kashier billing S1 — billing schema (2026-11-30; branch `feat/kashier-s1-billing-schema` from origin/main 80fe5f1b,
 worktree ../traceability-kashier-s1; MIGRATION V251; approved by Marawan 2026-11-30 with two changes; merged to main, NOT deployed).** Schema + RLS +
 privileges + plan catalog + flag + tests only — no endpoint, Kashier client, job or UI.

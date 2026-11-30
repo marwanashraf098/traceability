@@ -1,0 +1,5 @@
+{
+ "_source": "kashier-spike 2026-11-30 webhook #25, scrubbed; Kashier signature unverifiable",
+ "signature": null,
+ "raw": "{\"platform\":\"kashier\",\"event\":\"session_expired\",\"data\":{\"merchantOrderId\":\"spike-e5-save-timeout\",\"signatureKeys\":[\"merchantOrderId\"]}}"
+}
