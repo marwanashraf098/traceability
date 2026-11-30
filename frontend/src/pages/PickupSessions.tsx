@@ -223,10 +223,10 @@ function CreateSessionForm({ onCreated, onCancel }: {
 // ── Session view (scan screen + closed manifest) ──────────────────────────────
 
 type FeedbackOutcome = 'ACCEPTED' | 'DUPLICATE' | 'OTHER_SESSION' | 'NOT_FORWARD_LEG' | 'LEG_ENDED' | 'NOT_PACKED' | 'UNKNOWN_AWB'
-  | 'WRONG_CARRIER' | 'AMBIGUOUS' | 'ALREADY_WITH_COURIER' | null
+  | 'WRONG_CARRIER' | 'AMBIGUOUS' | 'ALREADY_WITH_COURIER' | 'ORDER_CANCELLED' | null
 
 /** A scanned waybill whose leg was cancelled / deleted in Bosta before close — not handed over. */
-interface LeftOut { shipmentId: string; trackingNumber: string; orderNumber: string | null }
+interface LeftOut { shipmentId: string; trackingNumber: string; orderNumber: string | null; reason?: string | null }
 
 function SessionView({ session: initial, onRefresh, onBack }: {
   session: SessionDetail
@@ -457,6 +457,7 @@ function SessionView({ session: initial, onRefresh, onBack }: {
               <li key={l.shipmentId}>
                 <span className="font-mono">{l.trackingNumber}</span>
                 {l.orderNumber && <span> · {t('pickups.orderNumber')} {l.orderNumber}</span>}
+                {l.reason === 'order_cancelled' && <span> · {t('pickups.leftOut.orderCancelled')}</span>}
               </li>
             ))}
           </ul>

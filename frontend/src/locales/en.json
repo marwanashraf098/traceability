@@ -3839,6 +3839,7 @@
       "WRONG_CARRIER": "This parcel goes with {{carrier}} — keep it for that courier's pickup.",
       "AMBIGUOUS": "This waybill matches two shipments — give it to a manager.",
       "ALREADY_WITH_COURIER": "Already with the courier — Bosta has this parcel, nothing to do.",
+      "ORDER_CANCELLED": "Order cancelled — unpack it, don't hand it over.",
       "LEG_ENDED_NEUTRAL": "This waybill is cancelled (or deleted in Bosta) — don't hand it to the courier."
     },
     "manifestTitle": "Handover Manifest",
@@ -3852,7 +3853,8 @@
     "cod": "COD",
     "leftOut": {
       "title": "{{count}} waybill(s) left out of the handover",
-      "body": "Cancelled or deleted in Bosta after it was scanned — not handed over. Keep these parcels; their pieces are still packed."
+      "body": "Cancelled or deleted in Bosta, or the order was cancelled, after it was scanned — not handed over. Keep these parcels; their pieces are still packed.",
+      "orderCancelled": "Order cancelled — unpack it, don't hand it over"
     },
     "pieceExceptions": "{{count}} piece(s) had custody gaps — check Alerts",
     "noScans": "No packages scanned yet",

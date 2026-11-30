@@ -81,7 +81,8 @@ public class PickupSessionService {
      * with no generic shipments and the switch off.
      */
     public enum ScanOutcome { ACCEPTED, DUPLICATE, OTHER_SESSION, NOT_FORWARD_LEG, LEG_ENDED, NOT_PACKED, UNKNOWN_AWB,
-                              WRONG_CARRIER, AMBIGUOUS, ALREADY_WITH_COURIER }
+                              WRONG_CARRIER, AMBIGUOUS, ALREADY_WITH_COURIER,
+                              ORDER_CANCELLED }
 
     /**
      * A forward leg that must never be handed to a courier: cancelled or terminated in Bosta, or
@@ -100,6 +101,21 @@ public class PickupSessionService {
         "     WHEN s.internal_state = 'terminated'::shipment_internal_state THEN 'terminated' " +
         "     WHEN " + com.traceability.integrations.bosta.BostaDeletionService.suspectedOrDeletedSql("s") +
         "     THEN 'deleted_in_bosta' END";
+
+    /**
+     * The order behind a waybill is cancelled — or being cancelled — and must never be handed to a courier (S0,
+     * ClickUp 123ru7v3m7g, approved 2026-11-30): status 'cancelled', a cancel requested in Traced
+     * (cancel_requested_at, the guided-unpack flag), a Shopify cancel flagged while in flight
+     * (shopify_cancel_requested_at), or Shopify's own cancelled_at on the stored order. The ONE definition, checked
+     * at scan (ORDER_CANCELLED, nothing recorded) and again at close (left out, reason 'order_cancelled'). Expects
+     * the orders row aliased {@code o}; NULL-safe (a LEFT JOIN with no order reads as not cancelled).
+     */
+    static final String ORDER_CANCELLED_SQL =
+        "(o.status = 'cancelled'::order_status OR o.cancel_requested_at IS NOT NULL " +
+        " OR o.shopify_cancel_requested_at IS NOT NULL OR (o.raw ->> 'cancelled_at') IS NOT NULL)";
+
+    /** The left-out reason when the order (not the leg) is cancelled. */
+    public static final String LEFT_OUT_ORDER_CANCELLED = "order_cancelled";
 
     /** audit_log action for a scanned shipment left out of a pickup handover at close. */
     public static final String AUDIT_LEG_LEFT_OUT = "pickup_leg_left_out";
@@ -347,6 +363,14 @@ public class PickupSessionService {
                 // 3b. Cancelled, terminated or deleted in Bosta — never hand it to the courier.
                 if (shipment.ended()) return new ScanResult(ScanOutcome.LEG_ENDED, null);
 
+                // 3c. The ORDER is cancelled (or being cancelled) while its waybill still lives — unpack it, never
+                //     hand it over. Nothing is recorded.
+                if (Boolean.TRUE.equals(jdbc.queryForObject(
+                        "SELECT " + ORDER_CANCELLED_SQL + " FROM warehouse_orders o WHERE o.id = ? AND o.tenant_id = ?",
+                        Boolean.class, shipment.orderId(), tenantId))) {
+                    return new ScanResult(ScanOutcome.ORDER_CANCELLED, null);
+                }
+
                 // 4. Check for duplicate in THIS session.
                 boolean inThisSession = Boolean.TRUE.equals(jdbc.queryForObject(
                     "SELECT EXISTS(SELECT 1 FROM pickup_shipments " +
@@ -484,7 +508,8 @@ public class PickupSessionService {
                     """
                     SELECT ps.shipment_id, s.order_id, s.tracking_number, o.number AS order_number,
                            (s.provider = 'generic') AS generic,
-                           """ + LEG_ENDED_REASON_SQL + """
+                           COALESCE(""" + LEG_ENDED_REASON_SQL + ", CASE WHEN " + ORDER_CANCELLED_SQL +
+                           " THEN '" + LEFT_OUT_ORDER_CANCELLED + "' END) " + """
                            AS ended_reason
                     FROM pickup_shipments ps
                     JOIN shipments s ON s.id = ps.shipment_id
@@ -506,7 +531,8 @@ public class PickupSessionService {
 
                 List<String> pieceExceptions = new ArrayList<>();
 
-                // 2b. A leg that ended since its scan (cancelled / terminated / deleted in Bosta) is
+                // 2b. A leg that ended since its scan (cancelled / terminated / deleted in Bosta), or whose
+                // ORDER was cancelled since (S0, ORDER_CANCELLED_SQL — reason 'order_cancelled'), is
                 // left out of the handover: no with_courier, no history row, its pieces stay packed.
                 // Its scan row is removed so the session and its manifest list only what the courier
                 // took — after an audit_log entry (same transaction) records that it was scanned and
