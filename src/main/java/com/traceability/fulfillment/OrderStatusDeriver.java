@@ -31,6 +31,24 @@ public final class OrderStatusDeriver {
     private OrderStatusDeriver() {}
 
     /**
+     * Cancel pending (ClickUp 123ru7v3m7g, 2026-11-30) — THE rule for "cancelled, still to be unpacked": a cancel was
+     * flagged ({@code cancel_requested_at}, FulfillService.cancelOrder — Traced's Cancel or Shopify's orders/cancelled)
+     * on an order whose packed pieces are still in the warehouse, so its status is still packed / awaiting_pickup /
+     * self_pickup_pending until the unpack sets it 'cancelled'. Every reader that asks "is this order cancelled" (the
+     * Orders badge and Cancelled tab, analytics and finances) treats it as cancelled from the moment it is flagged.
+     * {@code o} = an orders / merchant_orders / warehouse_orders alias; never NULL.
+     */
+    public static String cancelPendingSql(String o) {
+        return " (" + o + ".cancel_requested_at IS NOT NULL AND " + o + ".status IN ('packed'::order_status, "
+            + "'awaiting_pickup'::order_status, 'self_pickup_pending'::order_status)) ";
+    }
+
+    /** The status {@link #derive} is given: 'cancelled' while a cancel is pending ({@link #cancelPendingSql}). */
+    public static String statusForDerive(String orderStatus, boolean cancelPending) {
+        return cancelPending ? "cancelled" : orderStatus;
+    }
+
+    /**
      * Deleted-in-Bosta slice 4: the forward legs that feed {@link #derive} and the shipping badge — a leg
      * confirmed deleted in Bosta ({@code provider_deleted_at}) is "no shipment" there, so the order shows its
      * own status and the badge "Awaiting booking" until a new delivery links. Appended (unqualified columns)

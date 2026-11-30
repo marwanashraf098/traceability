@@ -60,6 +60,10 @@ import static org.mockito.Mockito.verifyNoInteractions;
  *   a2 — cancelled_live_shipment (#1414, live waybill) reads "Cancel waybill <tn> in Bosta" after the unpack and
  *        stays until the waybill ends; it clears when Bosta cancels the waybill
  *
+ * Cancel pending everywhere else (follow-up, 2026-11-30) — a flagged order stays awaiting_pickup until unpacked:
+ *   o1 — Orders list badge "Cancelled", Cancelled tab (not To ship), drawer "Cancelled"; an unflagged control keeps
+ *        its "Label created" badge in To ship
+ *
  * Fulfill search (S5) — server-side, each section's own predicate:
  *   s1 — packed list: "#3290", "3290", the raw label "N-07-<tn>", the bare tn, Arabic-Indic digits and stray spaces
  *        each find #3290 (badge + reason kept); exact before prefix; no match → []
@@ -214,6 +218,41 @@ class CancelledPackedOrdersTest {
         assertThat(pieceStatus(s, o.pieceB())).isEqualTo("available");
     }
 
+
+    // ── cancel pending elsewhere (follow-up) ─────────────────────────────────
+
+    @Test
+    void o1_ordersList_flaggedOrder_isCancelled_badgeTabAndDrawer() {
+        Shop s = new Shop("O1");
+        Order flagged = s.awaitingPickup("#O1-1414");
+        Order control = s.awaitingPickup("#O1-1600");
+        call(s.managerToken, HttpMethod.POST, "/api/v1/fulfill/" + flagged.id() + "/cancel", Map.of());
+        assertThat(status(flagged.id())).isEqualTo("awaiting_pickup");
+
+        List<Map<String, Object>> cancelled = orderItems(s, "cancelled");
+        assertThat(cancelled).extracting(r -> r.get("number")).containsExactly("#O1-1414");
+        assertThat(primaryKey(cancelled.get(0))).isEqualTo("status.cancelled");
+        List<Map<String, Object>> toShip = orderItems(s, "toShip");
+        assertThat(toShip).extracting(r -> r.get("number")).containsExactly("#O1-1600");
+        assertThat(primaryKey(toShip.get(0))).as("control").isEqualTo("status.label_created");
+
+        assertThat(primaryKey(call(s.managerToken, HttpMethod.GET, "/api/v1/orders/" + flagged.id(), null).getBody()))
+            .isEqualTo("status.cancelled");
+        assertThat(primaryKey(call(s.managerToken, HttpMethod.GET, "/api/v1/orders/" + control.id(), null).getBody()))
+            .isEqualTo("status.label_created");
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> orderItems(Shop s, String tab) {
+        ResponseEntity<Map> r = call(s.managerToken, HttpMethod.GET, "/api/v1/orders?tab=" + tab + "&size=50", null);
+        assertThat(r.getStatusCode()).as(String.valueOf(r.getBody())).isEqualTo(HttpStatus.OK);
+        return (List<Map<String, Object>>) r.getBody().get("items");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Object primaryKey(Map<String, Object> row) {
+        return ((Map<String, Object>) row.get("derivedStatus")).get("primaryKey");
+    }
 
     // ── packed list (S1) ─────────────────────────────────────────────────────
 

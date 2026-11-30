@@ -52,7 +52,10 @@ public final class OrderListFilters {
         "(o.status <> 'cancelled' AND COALESCE(o.raw_cancelled, false)"
         + " AND COALESCE(s.internal_state IN ('returned', 'terminated', 'cancelled', 'lost'), false))";
 
-    private static final String CANCELLED = "(o.status = 'cancelled' OR " + CANCELLED_IN_SHOPIFY_SQL + ")";
+    /** Cancelled tab: status 'cancelled', a cancel pending unpack ({@link OrderStatusDeriver#cancelPendingSql} — the
+     *  deriver shows it "Cancelled" too, ClickUp 123ru7v3m7g), or cancelled in Shopify after the parcel came back. */
+    private static final String CANCELLED = "(o.status = 'cancelled' OR " + OrderStatusDeriver.cancelPendingSql("o")
+        + " OR " + CANCELLED_IN_SHOPIFY_SQL + ")";
 
     private static final String NOT_CANCELLED = "NOT " + CANCELLED;
 
