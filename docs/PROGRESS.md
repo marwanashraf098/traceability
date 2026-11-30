@@ -6,7 +6,8 @@
 
 **Stock take — moved / received during the count (ClickUp 123ru7v2cc0, 2026-11-30; branch
 `fix/stocktake-moved-during-count`, worktree ../traceability-stocktake, from origin/main caf7835f; NO migration; merged to main
-(no squash), NOT deployed).** Step 0 (diagnosis) → D1–D4 approved → build.
+332dafea (no squash); DEPLOYED 2026-11-30, live-verified on Demo (receiving banner shows; pieces received during the
+count are counted when scanned); ClickUp task closed).** Step 0 (diagnosis) → D1–D4 approved → build.
 - **Step 0 facts (prod, read-only):** Allura's open take e1cd47f4 (opened 2026-11-22) has 19 unscanned (not ~117), all
   available at main, no event since open → today they ARE written off at finalize. The bug showed in Allura's cancelled
   034e2484 (13 out_of_scope scans, all created after open); Allura cancelled / reopened 7 times 11-08 → 11-22. Nuvira:
@@ -47,7 +48,9 @@
   session during this work — check `git worktree list` before assuming main is checked out there.
 - **Branch full suite rerun 2026-11-30:** 5195 run, only ExchangeBackfillTest red; PlacesRolloutTest's 6 failures in
   the first run were a load flake (green on origin/main's full run and on the rerun).
-- **Next up:** deploy (Marawan). Allura's take finalizes with 19 write-offs unless they scan them.
+- **Follow-ups:** (1) Demo hourly reseed failing since 11-17 (FK error deleting transfers), ClickUp 123ru7v3mx6 — safe
+  to fix now. (2) `TransferService.closeShortfallPiece` writes no location_id on condemned scan-backs (54 NULL rows,
+  all Nuvira) — reported, not fixed. (3) Allura: scan the remaining 19 + 2 before finalizing.
 
 **Stuck packed pieces of cancelled / deleted-waybill orders + Fulfill search (ClickUp 123ru7v3m7g, 2026-11-30;
 branch `fix/pickup-scan-cancelled-order` off origin/main caf7835f, S0 → S5 + 4 cancel-pending follow-ups; NO migration;
