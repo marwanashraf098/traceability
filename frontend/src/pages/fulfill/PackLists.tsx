@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ChevronRight, Printer } from 'lucide-react'
@@ -10,6 +10,7 @@ import { Alert, Button, Modal, Skeleton, cn } from '../../components/ui'
 import { useCapabilities } from '../../capabilities'
 import { PrintJobPanel } from './PrintJobPanel'
 import { orderPlaceSummary } from './placeSplit'
+import type { SectionResult } from './FulfillSearchBox'
 
 // Pick & Pack S4 — the two lists on the waybill-mode page (design/pick-pack-waybill-mockup/
 // Main.html): "Print batches today" (with Reprint) and "Printed but not packed". Each loads its
@@ -25,21 +26,33 @@ function setAsideReasonKey(r: string | null) {
 
 // ── Print batches today ─────────────────────────────────────────────────────
 
-export function PrintBatchesToday({ refreshKey }: { refreshKey: number }) {
+export function PrintBatchesToday({ refreshKey, query = '', onResult }: {
+  refreshKey: number
+  /** S5: the Fulfill search (server-side); '' = every batch of today. */
+  query?: string
+  onResult?: (r: SectionResult) => void
+}) {
   const { t, i18n } = useTranslation()
   const [rows, setRows] = useState<PrintBatchToday[] | null>(null)
   const [reprinting, setReprinting] = useState<string | null>(null)
   /** The reprint job being followed (merged-PDF slice C: a reprint is a background print job). */
   const [reprintJob, setReprintJob] = useState<{ jobId: string; batchNo: number; alreadyRunning: boolean } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const onResultRef = useRef(onResult)
+  onResultRef.current = onResult
 
   useEffect(() => {
     let cancelled = false
-    getPrintBatchesToday()
-      .then(r => { if (!cancelled) setRows(Array.isArray(r) ? r : []) })
-      .catch(() => { if (!cancelled) setRows([]) })
+    getPrintBatchesToday(query || undefined)
+      .then(r => {
+        if (cancelled) return
+        const list = Array.isArray(r) ? r : []
+        setRows(list)
+        onResultRef.current?.({ q: query, count: list.length, orderIds: [] })
+      })
+      .catch(() => { if (!cancelled) { setRows([]); onResultRef.current?.({ q: query, count: 0, orderIds: [] }) } })
     return () => { cancelled = true }
-  }, [refreshKey])
+  }, [refreshKey, query])
 
   async function reprint(b: PrintBatchToday) {
     if (reprinting) return
@@ -60,6 +73,9 @@ export function PrintBatchesToday({ refreshKey }: { refreshKey: number }) {
       setReprinting(null)
     }
   }
+
+  // S5: while searching, a section with nothing matching steps aside (the page says what didn't match).
+  if (query && rows && rows.length === 0) return null
 
   return (
     <section className="card p-5 space-y-3" data-testid="batches-today">
@@ -155,19 +171,33 @@ const STATUS_TONE: Record<NotPackedRow['status'], string> = {
   waiting:   'bg-elevated text-muted',
 }
 
-export function PrintedNotPacked({ refreshKey }: { refreshKey: number }) {
+export function PrintedNotPacked({ refreshKey, query = '', onResult, highlightOrderId }: {
+  refreshKey: number
+  /** S5: the Fulfill search (server-side); '' = the whole list. */
+  query?: string
+  onResult?: (r: SectionResult) => void
+  /** S5: the one order the search matched — its row is marked. */
+  highlightOrderId?: string | null
+}) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const canOpenException = ['owner', 'manager'].includes(getRoleFromToken() ?? '')
   const [rows, setRows] = useState<NotPackedRow[] | null>(null)
+  const onResultRef = useRef(onResult)
+  onResultRef.current = onResult
 
   useEffect(() => {
     let cancelled = false
-    getPrintedNotPacked()
-      .then(r => { if (!cancelled) setRows(Array.isArray(r) ? r : []) })
-      .catch(() => { if (!cancelled) setRows([]) })
+    getPrintedNotPacked(query || undefined)
+      .then(r => {
+        if (cancelled) return
+        const list = Array.isArray(r) ? r : []
+        setRows(list)
+        onResultRef.current?.({ q: query, count: list.length, orderIds: list.map(x => x.orderId) })
+      })
+      .catch(() => { if (!cancelled) { setRows([]); onResultRef.current?.({ q: query, count: 0, orderIds: [] }) } })
     return () => { cancelled = true }
-  }, [refreshKey])
+  }, [refreshKey, query])
 
   // Warehouse places S3: each order's places, one request after the list loads; the list is then sorted by place
   // (walking order, like the gather list). Places off or the request fails → today's list, unchanged.
@@ -204,6 +234,9 @@ export function PrintedNotPacked({ refreshKey }: { refreshKey: number }) {
       default:          return t('fulfill.waybill.lists.statusWaiting')
     }
   }
+
+  // S5: while searching, a section with nothing matching steps aside (the page says what didn't match).
+  if (query && rows && rows.length === 0) return null
 
   return (
     <section className="card p-5 space-y-3" data-testid="printed-not-packed">
@@ -261,7 +294,9 @@ export function PrintedNotPacked({ refreshKey }: { refreshKey: number }) {
               </>
             )
             return (
-              <li key={r.shipmentId} data-testid="not-packed-row">
+              <li key={r.shipmentId} data-testid="not-packed-row"
+                data-highlighted={highlightOrderId === r.orderId ? 'true' : undefined}
+                className={highlightOrderId === r.orderId ? 'bg-trace-blue/[0.06] rounded-lg px-2 -mx-2' : undefined}>
                 {opens ? (
                   <button type="button"
                     className="w-full py-3 flex items-center gap-3 text-start hover:bg-elevated rounded-lg px-1 -mx-1 transition-colors"

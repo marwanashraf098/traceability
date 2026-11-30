@@ -2,6 +2,7 @@ package com.traceability.inventory;
 
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -23,7 +24,7 @@ public class PackedOrderController {
 
     @GetMapping("/packed")
     @PreAuthorize("isAuthenticated()")
-    public List<PackedOrderService.PackedOrderRow> packed() {
-        return svc.list();
+    public List<PackedOrderService.PackedOrderRow> packed(@RequestParam(name = "q", required = false) String q) {
+        return svc.list(FulfillSearch.parse(q));
     }
 }

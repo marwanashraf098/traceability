@@ -108,7 +108,16 @@ public class PackedOrderService {
     /** Packed, not picked up — newest pack first. */
     @Transactional(readOnly = true)
     public List<PackedOrderRow> list() {
+        return list(null);
+    }
+
+    /** {@link #list()} filtered by the Fulfill search (S5) — same predicate, exact matches first. null = everything. */
+    @Transactional(readOnly = true)
+    public List<PackedOrderRow> list(FulfillSearch search) {
         UUID tenantId = TenantContext.require();
+        List<Object> binds = new java.util.ArrayList<>();
+        binds.add(tenantId);
+        if (search != null) { binds.addAll(search.matchBinds()); binds.addAll(search.rankBinds()); }
         return jdbc.query(
             "SELECT o.id AS order_id, o.number, o.customer_name, o.status::text AS status, o.is_self_pickup, " +
             "       o.payment_method::text AS payment_method, o.cod_amount AS order_cod, " +
@@ -137,7 +146,8 @@ public class PackedOrderService {
             ") pe ON true " +
             OPEN_PICKUP_SESSION_LATERAL +
             "WHERE o.tenant_id = ? AND " + IN_WAREHOUSE_SQL +
-            "ORDER BY pe.created_at DESC NULLS LAST, o.number ASC",
+            (search == null ? "" : "AND " + search.matchSql("o") + " ") +
+            "ORDER BY " + (search == null ? "" : search.rankSql("o") + ", ") + "pe.created_at DESC NULLS LAST, o.number ASC",
             (rs, i) -> {
                 String provider = rs.getString("provider");
                 BigDecimal legCod = rs.getBigDecimal("leg_cod");
@@ -156,6 +166,6 @@ public class PackedOrderService {
                     rs.getString("scheduled_time_slot"), rs.getBoolean("edit_conflict"),
                     mismatch, mismatch ? legCod : null, mismatch ? orderCod : null, rs.getString("reason"));
             },
-            tenantId);
+            binds.toArray());
     }
 }

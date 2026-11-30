@@ -2801,12 +2801,14 @@ export interface SessionSummary {
   unscannedFromTodaysBatches: number
 }
 
-export function getPrintBatchesToday() {
-  return request<PrintBatchToday[]>('/fulfill/print-batches/today')
+/** q (S5, ClickUp 123ru7v3m7g): the Fulfill search — order number or waybill, matched on the server. */
+export function getPrintBatchesToday(q?: string) {
+  return request<PrintBatchToday[]>('/fulfill/print-batches/today' + (q ? `?q=${encodeURIComponent(q)}` : ''))
 }
 
-export function getPrintedNotPacked() {
-  return request<NotPackedRow[]>('/fulfill/printed-not-packed')
+/** q (S5, ClickUp 123ru7v3m7g): the Fulfill search — order number or waybill, matched on the server. */
+export function getPrintedNotPacked(q?: string) {
+  return request<NotPackedRow[]>('/fulfill/printed-not-packed' + (q ? `?q=${encodeURIComponent(q)}` : ''))
 }
 
 /** Unpack-order S2 — a packed order still in the warehouse (PackedOrderService.IN_WAREHOUSE_SQL). */
@@ -2839,8 +2841,9 @@ export interface PackedOrderRow {
   reason?: 'cancelled' | 'waybill_deleted' | null
 }
 
-export function getPackedOrders() {
-  return request<PackedOrderRow[]>('/fulfill/packed')
+/** q (S5, ClickUp 123ru7v3m7g): the Fulfill search — order number or waybill, matched on the server. */
+export function getPackedOrders(q?: string) {
+  return request<PackedOrderRow[]>('/fulfill/packed' + (q ? `?q=${encodeURIComponent(q)}` : ''))
 }
 
 export type UnpackReason = 'customer_edited_order' | 'packed_wrong_item' | 'other' | 'order_cancelled'

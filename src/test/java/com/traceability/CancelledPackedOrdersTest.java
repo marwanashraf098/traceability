@@ -59,6 +59,12 @@ import static org.mockito.Mockito.verifyNoInteractions;
  *        Unpack link to the packed row; a normal packed order isn't listed; the alert clears once unpacked
  *   a2 — cancelled_live_shipment (#1414, live waybill) reads "Cancel waybill <tn> in Bosta" after the unpack and
  *        stays until the waybill ends; it clears when Bosta cancels the waybill
+ *
+ * Fulfill search (S5) — server-side, each section's own predicate:
+ *   s1 — packed list: "#3290", "3290", the raw label "N-07-<tn>", the bare tn, Arabic-Indic digits and stray spaces
+ *        each find #3290 (badge + reason kept); exact before prefix; no match → []
+ *   s2 — printed-not-packed and today's print batches filter by order number and by waybill
+ *   x2 — app_user under RLS: the search finds own #3290 (positive control), never another tenant's #3290
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Testcontainers
@@ -395,7 +401,92 @@ class CancelledPackedOrdersTest {
         assertThat(alerts(s, "cancelled_live_shipment")).doesNotContainKey("#1414");
     }
 
+    // ── Fulfill search (S5) ──────────────────────────────────────────────────
+
+    @Test
+    void s1_packedSearch_byOrderNumberAndWaybill_throughTheScanNormalization() {
+        Shop s = new Shop("S1");
+        Order storm = s.stuckCancelled("#3290");
+        deleteWaybill(storm);
+        s.awaitingPickup("#32901");
+        s.awaitingPickup("#1600");
+        String tn = storm.tracking();
+        String arabic = tn.chars().mapToObj(c -> String.valueOf((char) ('\u0660' + (c - '0')))).reduce("", String::concat);
+        String spaced = " " + String.join(" ", tn.split("")) + " ";
+
+        for (String q : List.of("#3290", "3290", "N-07-" + tn, tn, arabic, spaced, "BOSTA_" + tn)) {
+            List<Map<String, Object>> rows = packedSearch(s, q);
+            assertThat(rows).as("q=" + q).isNotEmpty();
+            assertThat(rows.get(0).get("orderNumber")).as("q=" + q + " — the exact match first").isEqualTo("#3290");
+            assertThat(rows.get(0).get("reason")).isEqualTo("cancelled");
+        }
+        assertThat(packedSearch(s, "3290")).extracting(r -> r.get("orderNumber")).containsExactly("#3290", "#32901");
+        assertThat(packedSearch(s, "#329")).extracting(r -> r.get("orderNumber")).containsExactlyInAnyOrder("#3290", "#32901");
+        assertThat(packedSearch(s, "N-07-" + tn)).extracting(r -> r.get("orderNumber")).containsExactly("#3290");
+        assertThat(packedSearch(s, "9999")).isEmpty();
+        assertThat(packedSearch(s, "  ")).hasSize(3);
+    }
+
+    @Test
+    void s2_printedNotPackedAndBatches_filterByOrderNumberAndWaybill() {
+        Shop s = new Shop("S2");
+        UUID a = s.f.order("#4410", 0);
+        s.f.item(a, s.variantA, 1);
+        String tnA = s.f.forward(a);
+        UUID b = s.f.order("#4411", 0);
+        s.f.item(b, s.variantA, 1);
+        String tnB = s.f.forward(b);
+        UUID batch1 = batch(s, 1, a, tnA);
+        UUID batch2 = batch(s, 2, b, tnB);
+
+        assertThat(getList(s.workerToken, "/api/v1/fulfill/printed-not-packed?q=%234410")).extracting(r -> r.get("orderNumber"))
+            .containsExactly("#4410");
+        assertThat(getList(s.workerToken, "/api/v1/fulfill/printed-not-packed?q=N-07-" + tnB)).extracting(r -> r.get("orderNumber"))
+            .containsExactly("#4411");
+        assertThat(getList(s.workerToken, "/api/v1/fulfill/printed-not-packed?q=441")).hasSize(2);
+        assertThat(getList(s.workerToken, "/api/v1/fulfill/print-batches/today?q=" + tnA)).extracting(r -> r.get("batchId"))
+            .containsExactly(batch1.toString());
+        assertThat(getList(s.workerToken, "/api/v1/fulfill/print-batches/today?q=4411")).extracting(r -> r.get("batchId"))
+            .containsExactly(batch2.toString());
+        assertThat(getList(s.workerToken, "/api/v1/fulfill/print-batches/today")).hasSize(2);
+        assertThat(getList(s.workerToken, "/api/v1/fulfill/print-batches/today?q=9999")).isEmpty();
+    }
+
+    @Test
+    void x2_appUser_underRls_search_findsOwn3290_neverAnotherTenants() {
+        Shop mine = new Shop("X2a");
+        Shop theirs = new Shop("X2b");
+        Order m = mine.stuckCancelled("#3290");
+        Order t = theirs.stuckCancelled("#3290");
+
+        TenantContext.set(mine.f.tenant);
+        try {
+            var svc = new com.traceability.inventory.PackedOrderService(appUserJdbc());
+            var byNumber = appUserTx().execute(st -> svc.list(com.traceability.inventory.FulfillSearch.parse("#3290")));
+            assertThat(byNumber).as("same-tenant positive control")
+                .extracting(com.traceability.inventory.PackedOrderService.PackedOrderRow::orderId).containsExactly(m.id());
+            var byTheirWaybill = appUserTx().execute(st -> svc.list(com.traceability.inventory.FulfillSearch.parse("N-07-" + t.tracking())));
+            assertThat(byTheirWaybill).as("another tenant's waybill finds nothing").isEmpty();
+        } finally {
+            TenantContext.clear();
+        }
+        assertThat(packedSearch(theirs, "N-07-" + m.tracking())).as("over HTTP too").isEmpty();
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
+
+    List<Map<String, Object>> packedSearch(Shop s, String q) {
+        return getList(s.workerToken, "/api/v1/fulfill/packed?q=" + java.net.URLEncoder.encode(q, java.nio.charset.StandardCharsets.UTF_8).replace("+", "%20"));
+    }
+
+    UUID batch(Shop s, int no, UUID orderId, String tn) {
+        UUID batch = jdbc.queryForObject(
+            "INSERT INTO pack_print_batches (tenant_id, batch_no, printed_by, paper, sort, scope, waybill_count, order_guaranteed) " +
+            "VALUES (?, ?, ?, 'A6', 'oldest', 'new', 1, true) RETURNING id", UUID.class, s.f.tenant, no, s.worker);
+        jdbc.update("INSERT INTO pack_print_batch_items (batch_id, tenant_id, order_id, shipment_id, tracking_number, position) " +
+                    "SELECT ?, tenant_id, order_id, id, tracking_number, 1 FROM shipments WHERE tracking_number = ?", batch, tn);
+        return batch;
+    }
 
     @SuppressWarnings("unchecked")
     Map<String, Map<String, Object>> alerts(Shop s, String type) {
@@ -478,7 +569,8 @@ class CancelledPackedOrdersTest {
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     List<Map<String, Object>> getList(String token, String path) {
-        ResponseEntity<List> r = rest.exchange("http://localhost:" + port + path, HttpMethod.GET,
+        // A URI, not a template string: the search value is already encoded ("%23" for '#').
+        ResponseEntity<List> r = rest.exchange(java.net.URI.create("http://localhost:" + port + path), HttpMethod.GET,
             new HttpEntity<>(headers(token)), List.class);
         assertThat(r.getStatusCode()).as(path).isEqualTo(HttpStatus.OK);
         return (List<Map<String, Object>>) r.getBody();

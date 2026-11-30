@@ -1433,6 +1433,11 @@
       "pieces_one": "{{count}} piece",
       "pieces_other": "{{count}} pieces"
     },
+    "search": {
+      "placeholder": "Search order number or waybill",
+      "clear": "Clear search",
+      "noMatch": "No order or waybill matches '{{q}}'"
+    },
     "packed": {
       "title": "Packed, not picked up",
       "count_one": "{{count}} order",

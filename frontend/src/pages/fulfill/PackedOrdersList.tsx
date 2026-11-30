@@ -5,6 +5,7 @@ import { AlertTriangle, PackageOpen, Truck } from 'lucide-react'
 import { getPackedOrders, getRoleFromToken, PackedOrderRow } from '../../api'
 import { Alert, Button, Skeleton, cn } from '../../components/ui'
 import { UnpackOrderDialog } from './UnpackOrderDialog'
+import type { SectionResult } from './FulfillSearchBox'
 
 // Unpack-order S2 — "Packed, not picked up" on Pick & Pack, both packing modes (a section on the waybill page,
 // the "Packed" tab on the queue page). Which orders are on it is the server's rule (PackedOrderService
@@ -24,9 +25,14 @@ const STATUS_TONE: Record<PackedOrderRow['status'], string> = {
   cancelled:           'bg-danger/[0.12] text-danger',
 }
 
-export function PackedOrdersList({ refreshKey, focusOrderId, onUnpacked }: {
+export function PackedOrdersList({ refreshKey, focusOrderId: focusFromUrl, onUnpacked, query = '', onResult, highlightOrderId }: {
   refreshKey: number
   focusOrderId?: string | null
+  /** S5: the Fulfill search (server-side); '' = the whole list. */
+  query?: string
+  onResult?: (r: SectionResult) => void
+  /** S5: the one order the search matched — marked like a deep-linked row. */
+  highlightOrderId?: string | null
   /** Called after an unpack, so the page reloads its own lists (queue, batches, printed-not-packed). */
   onUnpacked?: () => void
 }) {
@@ -39,14 +45,22 @@ export function PackedOrdersList({ refreshKey, focusOrderId, onUnpacked }: {
   const [searchParams] = useSearchParams()
   const autoOpen = useRef(searchParams.get('unpack') === '1')
   const focusRef = useRef<HTMLLIElement | null>(null)
+  const focusOrderId = focusFromUrl ?? highlightOrderId ?? null
+  const onResultRef = useRef(onResult)
+  onResultRef.current = onResult
 
   useEffect(() => {
     let cancelled = false
-    getPackedOrders()
-      .then(r => { if (!cancelled) setRows(Array.isArray(r) ? r : []) })
-      .catch(() => { if (!cancelled) setRows([]) })
+    getPackedOrders(query || undefined)
+      .then(r => {
+        if (cancelled) return
+        const list = Array.isArray(r) ? r : []
+        setRows(list)
+        onResultRef.current?.({ q: query, count: list.length, orderIds: list.map(x => x.orderId) })
+      })
+      .catch(() => { if (!cancelled) { setRows([]); onResultRef.current?.({ q: query, count: 0, orderIds: [] }) } })
     return () => { cancelled = true }
-  }, [refreshKey, reload])
+  }, [refreshKey, reload, query])
 
   // The deep link: scroll to the marked row once it's there, and open its dialog when asked (once).
   useEffect(() => {
@@ -68,6 +82,9 @@ export function PackedOrdersList({ refreshKey, focusOrderId, onUnpacked }: {
   }
 
   const money = (n: number | null) => (n ?? 0).toLocaleString(i18n.language)
+
+  // S5: while searching, nothing matching here → the section steps aside (the page says what didn't match).
+  if (query && rows && rows.length === 0 && !done && !unpacking) return null
 
   return (
     <section className="card p-5 space-y-3" data-testid="packed-orders">

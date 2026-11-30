@@ -1511,6 +1511,11 @@
       "pieces_many": "{{count}} قطعة",
       "pieces_other": "{{count}} قطعة"
     },
+    "search": {
+      "placeholder": "ابحث برقم الطلب أو البوليصة",
+      "clear": "مسح البحث",
+      "noMatch": "لا يوجد طلب أو بوليصة تطابق '{{q}}'"
+    },
     "packed": {
       "title": "مغلّفة ولم تُستلم",
       "count_one": "طلب واحد",

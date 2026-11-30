@@ -33,8 +33,8 @@ public class PackListController {
     /** Print batches created today (Africa/Cairo), newest first, with progress counts. */
     @GetMapping("/fulfill/print-batches/today")
     @PreAuthorize("isAuthenticated()")
-    public List<PackListService.BatchToday> batchesToday() {
-        return svc.batchesToday();
+    public List<PackListService.BatchToday> batchesToday(@RequestParam(name = "q", required = false) String q) {
+        return svc.batchesToday(FulfillSearch.parse(q));
     }
 
     /** Regenerate one batch's PDF in its stored order; writes no batch row. */
@@ -56,8 +56,8 @@ public class PackListController {
     /** Printed waybills whose order isn't packed yet (+ unresolved cancelled-after-print). */
     @GetMapping("/fulfill/printed-not-packed")
     @PreAuthorize("isAuthenticated()")
-    public List<PackListService.NotPackedRow> printedNotPacked() {
-        return svc.printedNotPacked();
+    public List<PackListService.NotPackedRow> printedNotPacked(@RequestParam(name = "q", required = false) String q) {
+        return svc.printedNotPacked(FulfillSearch.parse(q));
     }
 
     @GetMapping("/pack-sessions/{sessionId}/summary")
