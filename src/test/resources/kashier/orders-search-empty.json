@@ -1,0 +1,24 @@
+{
+ "_source": "kashier-spike 2026-11-30, scrubbed",
+ "request": {
+  "method": "GET",
+  "path": "/v3/payment/orders",
+  "query": "search=spike-e8-after-delete-1",
+  "headerNames": [
+   "Authorization"
+  ],
+  "body": null
+ },
+ "httpStatus": 200,
+ "body": {
+  "status": "SUCCESS",
+  "message": "Orders retrieved successfully",
+  "data": [],
+  "pagination": {
+   "total": 0,
+   "page": 1,
+   "limit": 20,
+   "pages": 0
+  }
+ }
+}

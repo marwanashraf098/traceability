@@ -1,0 +1,28 @@
+{
+ "_source": "kashier-spike 2026-11-30, scrubbed",
+ "request": {
+  "method": "PUT",
+  "path": "/v3/orders/3ef14ef0-caaa-4529-95f3-6a63a2409fee",
+  "query": "",
+  "headerNames": [
+   "Authorization"
+  ],
+  "body": {
+   "apiOperation": "REFUND",
+   "reason": "spike E6",
+   "transaction": {}
+  }
+ },
+ "httpStatus": 500,
+ "body": {
+  "error": {
+   "cause": "Something went wrong"
+  },
+  "messages": {
+   "ar": "حدث خطأ ما",
+   "en": "Something went wrong."
+  },
+  "status": "FAILURE",
+  "statusCode": 500
+ }
+}

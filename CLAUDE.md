@@ -522,6 +522,34 @@ inside a transaction with that tenant's context).
   (normalised lowercase `*.myshopify.com`, via `ShopDomainNormalizer`); RLS hides other tenants' claims but the key still
   refuses a second tenant.
 
+**S2 (2026-12-01) — the Kashier client, `billing.kashier`, no callers yet.** `KashierConfig` / `KashierConfigPostProcessor`
+(spring.factories, checked only while billing can be on — `traced.billing.enabled` OR any `TRACED_BILLING_TENANTS`
+entry): `KASHIER_MODE` test | live; hosts come from the mode (`KashierMode`) and are NEVER configured; only the current
+mode's `KASHIER_{TEST|LIVE}_{MERCHANT_ID,PAYMENT_API_KEY,SECRET_KEY}` are read; live only with
+`TRACED_ENVIRONMENT=production`; test in production only with `KASHIER_ALLOW_TEST_IN_PRODUCTION=true`; the secret key
+must start with `ksk_test_` / `ksk_live_`; webhook / redirect URLs from config (https in production), never a request.
+- **`KashierAmount` is the ONE minor ↔ major conversion** ("999.00"); sends refuse < 0.25 EGP and > the cap
+  (`KASHIER_MAX_AMOUNT_EGP`, 30,000).
+- **`KashierSignatures`** — order hash (customerReference suffix only with a token / save-card / agreement), token hash,
+  webhook verifier (sorted signatureKeys, RFC 3986 values; only SIGNED values can be read — `signed(key)` refuses any
+  other), redirect verifier (fixed order, absent = "null"). HMAC keyed with the Payment API Key; every compare is
+  `MessageDigest.isEqual` (source scan `KashierSignaturesTest.c1`). Kashier's documented examples are golden tests.
+- **`KashierSanitizer` runs on every Kashier body before it is logged** (removes *apikey* / *token* / *secret* /
+  agreement fields at any depth, maskedCard → last 4). `KashierException` messages carry operation + HTTP status +
+  Kashier code only, never a body.
+- **`KashierClient`: one HTTP attempt per call** (own JDK HttpClient, no Resilience4j, no redirects, connect / read
+  timeouts), refuses inside a DB transaction. Pay / refund → SUCCEEDED (2xx + `response.result` SUCCESS +
+  `response.status` CAPTURED / REFUNDED + `transactionResponseCode` 00) | DECLINED (FAILURE / 4xx) | NOT_SENT (never
+  connected) | AMBIGUOUS (timeout, 5xx, unreadable 2xx, PENDING / SUBMITTED / UNKNOWN / TIMED_OUT / k_timeout, and a
+  400 "Session already paid" — that reference WAS charged) — never re-send an AMBIGUOUS one: `getOrderByReference`
+  (exact `merchantOrderId` match over Kashier's partial search; 0 → NOT_FOUND, > 1 or a cut-short search → AMBIGUOUS).
+  The Kashier order id is `orderId` (never `_id`, a different id). Renewals use interactionSource CONTAUTH (RECURRING is
+  refused on renewals), Kashier-Hash only. Card token + agreement id come only from `getSessionPayment`
+  (`data.sourceOfFunds`), only for a PAID session (a failed save still issues a useless token), in `CardCredentials`
+  (toString redacted). Token-list endpoints don't work — not implemented. Request / response shapes are pinned by the
+  spike's recorded, scrubbed fixtures in `src/test/resources/kashier/` (`KashierFixtures`) — change a shape only against
+  a new recording. Manual contract check (never in the suite): `KashierContractCheck` in src/test (javadoc).
+
 ## Pre-merge checklist
 
 - **Any change to a shared component in `frontend/src/components/ui.tsx`:** run `npm run test:browser` (from

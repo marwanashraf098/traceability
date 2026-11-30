@@ -1,0 +1,51 @@
+{
+ "_source": "kashier-spike 2026-11-30, scrubbed",
+ "request": {
+  "method": "POST",
+  "path": "/v3/orders/",
+  "query": "",
+  "headerNames": [
+   "Kashier-Hash"
+  ],
+  "body": {
+   "apiOperation": "PAY",
+   "paymentMethod": {
+    "type": "CARD",
+    "card": {
+     "cardToken": "fake-card-token-1",
+     "enable3DS": false,
+     "agreement": {
+      "id": "fake-agreement-1"
+     }
+    }
+   },
+   "order": {
+    "reference": "spike-e8-after-delete-1",
+    "amount": "25",
+    "currency": "EGP",
+    "description": "spike renewal spike-e8-after-delete-1"
+   },
+   "customer": {
+    "reference": "spike-cust-6"
+   },
+   "interactionSource": "CONTAUTH",
+   "reconciliation": {
+    "webhookUrl": "https://api.traced.example/api/v1/billing/kashier/webhook",
+    "redirect": false
+   },
+   "serverWebhook": "https://api.traced.example/api/v1/billing/kashier/webhook",
+   "merchantId": "MID-12345-67"
+  }
+ },
+ "httpStatus": 400,
+ "body": {
+  "error": {
+   "cause": "Invalid Card Details"
+  },
+  "messages": {
+   "en": "card details is invalid",
+   "ar": "معلومات الكارت غير صحيحة"
+  },
+  "status": "FAILURE"
+ }
+}

@@ -1,0 +1,34 @@
+{
+ "_source": "kashier-spike 2026-11-30, scrubbed",
+ "request": {
+  "method": "POST",
+  "path": "/v3/payment/sessions",
+  "query": "",
+  "headerNames": [
+   "Authorization",
+   "api-key"
+  ],
+  "body": {
+   "expireAt": "2026-11-30T13:49:38.672Z",
+   "maxFailureAttempts": 3,
+   "paymentType": "credit",
+   "amount": "999",
+   "currency": "EGP",
+   "order": "spike-e1-003",
+   "merchantOrderId": "spike-e1-003",
+   "merchantId": "MID-12345-67",
+   "merchantRedirect": "https://app.traced.example/billing/return",
+   "display": "en",
+   "type": "one-time",
+   "allowedMethods": "card",
+   "failureRedirect": true,
+   "description": "spike spike-e1-003",
+   "serverWebhook": "https://api.traced.example/api/v1/billing/kashier/webhook",
+   "enable3DS": true
+  }
+ },
+ "httpStatus": 400,
+ "body": {
+  "message": "\"customer\" is required"
+ }
+}

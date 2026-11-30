@@ -1,0 +1,26 @@
+{
+ "_source": "kashier-spike 2026-11-30, scrubbed",
+ "request": {
+  "method": "DELETE",
+  "path": "/v3/cards/tokens/fake-card-token-1",
+  "query": "customerReference=spike-cust-6&merchantId=MID-12345-67",
+  "headerNames": [
+   "Authorization",
+   "Kashier-Hash"
+  ],
+  "body": null
+ },
+ "httpStatus": 200,
+ "body": {
+  "status": "SUCCESS",
+  "messages": {
+   "en": "Token deleted successfully.",
+   "ar": "Token deleted successfully."
+  },
+  "response": {
+   "token": "fake-card-token-1",
+   "merchantId": "MID-12345-67",
+   "customerReference": "spike-cust-6"
+  }
+ }
+}

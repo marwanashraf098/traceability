@@ -1,0 +1,179 @@
+{
+ "_source": "kashier-spike 2026-11-30, scrubbed",
+ "request": {
+  "method": "GET",
+  "path": "/v3/payment/sessions/6b0d73d8224703821ecd4687/payment",
+  "query": "",
+  "headerNames": [
+   "Authorization"
+  ],
+  "body": null
+ },
+ "httpStatus": 200,
+ "body": {
+  "message": "success",
+  "data": {
+   "sessionId": "6b0d73d8224703821ecd4687",
+   "status": "PAID",
+   "createdAt": "2026-11-30T13:02:16.612Z",
+   "updatedAt": "2026-11-30T13:03:29.264Z",
+   "merchantId": "MID-12345-67",
+   "merchantOrderId": "spike-e6-001",
+   "amount": 1,
+   "currency": "EGP",
+   "method": "card",
+   "pcc": {
+    "rfs_due_after": 1
+   },
+   "provider": "mpgs",
+   "acquirer": "qnb",
+   "orderId": "3ef14ef0-caaa-4529-95f3-6a63a2409fee",
+   "capturedAmount": 1,
+   "refundedAmount": 0,
+   "paymentChannel": "ONLINE",
+   "hasSuccessfulAuthorization": false,
+   "rfsDate": "NA",
+   "lastTransactionType": "pay",
+   "issuerAuthorizationCode": "156881",
+   "merchantType": "PF",
+   "metaData": {
+    "kashier payment UI version": "V3",
+    "termsAndConditions": {
+     "ip": "192.0.2.1"
+    }
+   },
+   "fees": "5.00",
+   "shopifyFees": "NA",
+   "vat": "0.70",
+   "settlementAmount": "-4.70",
+   "sourceOfFunds": {
+    "maskedCard": "400000******0002",
+    "extendedMaskedCard": "40000000****0002",
+    "cardBrand": "Visa",
+    "cardHolderName": "Test Holder",
+    "cardDataToken": "fake-card-token-1",
+    "ccvToken": "fake-ccv-token-1",
+    "expiryYear": "27",
+    "expiryMonth": "06",
+    "agreement": {
+     "type": "RECURRING",
+     "amountVariability": "VARIABLE",
+     "paymentFrequency": "MONTHLY",
+     "expiryDate": "2028-12-31",
+     "minimumDaysBetweenPayments": 1,
+     "maximumAmountPerPayment": 10000,
+     "numberOfPayments": 24,
+     "id": "fake-agreement-1"
+    },
+    "storedOnFile": "TO_BE_STORED",
+    "save": true
+   },
+   "customer": {
+    "reference": "spike-cust-6",
+    "email": "owner@example.com"
+   },
+   "posTerminal": {
+    "terminalId": "NA"
+   },
+   "targetTransactionId": "TX-498701318",
+   "history": [
+    {
+     "orderId": "3ef14ef0-caaa-4529-95f3-6a63a2409fee",
+     "method": "card",
+     "provider": "mpgs",
+     "status": "SUCCESS",
+     "date": "2026-11-30T13:03:28.070Z",
+     "transactionId": "TX-498701318",
+     "operation": "pay",
+     "amount": 1,
+     "transactionResponseCode": "00",
+     "transactionResponseMessage": {
+      "en": "Approved",
+      "ar": "تمت الموافقة"
+     },
+     "performedBy": {
+      "fullName": null,
+      "userId": null,
+      "email": null
+     },
+     "sourceOfFunds": {
+      "maskedCard": "400000******0002",
+      "extendedMaskedCard": "40000000****0002",
+      "cardBrand": "Visa",
+      "cardHolderName": "Test Holder",
+      "cardDataToken": "fake-card-token-1",
+      "ccvToken": "fake-ccv-token-1",
+      "expiryYear": "27",
+      "expiryMonth": "06",
+      "agreement": {
+       "type": "RECURRING",
+       "amountVariability": "VARIABLE",
+       "paymentFrequency": "MONTHLY",
+       "expiryDate": "2028-12-31",
+       "minimumDaysBetweenPayments": 1,
+       "maximumAmountPerPayment": 10000,
+       "numberOfPayments": 24,
+       "id": "fake-agreement-1"
+      },
+      "storedOnFile": "TO_BE_STORED",
+      "save": true
+     }
+    },
+    {
+     "orderId": "3ef14ef0-caaa-4529-95f3-6a63a2409fee",
+     "method": "card",
+     "provider": "mpgs",
+     "status": "SUCCESS",
+     "date": "2026-11-30T13:03:27.330Z",
+     "transactionId": "TX-498701317",
+     "operation": "3ds",
+     "amount": 1,
+     "transactionResponseCode": "APPROVED",
+     "transactionResponseMessage": {
+      "en": "Approved",
+      "ar": "تمت الموافقة"
+     },
+     "performedBy": {
+      "fullName": null,
+      "userId": null,
+      "email": null
+     },
+     "sourceOfFunds": {
+      "maskedCard": "400000******0002",
+      "extendedMaskedCard": "40000000****0002",
+      "cardBrand": "Visa",
+      "cardHolderName": "Test Holder",
+      "cardDataToken": "fake-card-token-1",
+      "ccvToken": "fake-ccv-token-1",
+      "expiryYear": "27",
+      "expiryMonth": "06",
+      "agreement": {
+       "type": "RECURRING",
+       "amountVariability": "VARIABLE",
+       "paymentFrequency": "MONTHLY",
+       "expiryDate": "2028-12-31",
+       "minimumDaysBetweenPayments": 1,
+       "maximumAmountPerPayment": 10000,
+       "numberOfPayments": 24,
+       "id": "fake-agreement-1"
+      },
+      "storedOnFile": "TO_BE_STORED",
+      "save": true
+     }
+    },
+    {
+     "status": "PENDING",
+     "date": "2026-11-30T13:03:18.036Z"
+    },
+    {
+     "status": "OPENED",
+     "date": "2026-11-30T13:03:12.676Z"
+    },
+    {
+     "status": "CREATED",
+     "date": "2026-11-30T13:02:16.610Z"
+    }
+   ]
+  }
+ }
+}

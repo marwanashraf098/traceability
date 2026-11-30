@@ -1,0 +1,128 @@
+{
+ "_source": "kashier-spike 2026-11-30, scrubbed",
+ "request": {
+  "method": "PUT",
+  "path": "/v3/orders/3ef14ef0-caaa-4529-95f3-6a63a2409fee",
+  "query": "",
+  "headerNames": [
+   "Authorization"
+  ],
+  "body": {
+   "apiOperation": "REFUND",
+   "reason": "spike E6",
+   "transaction": {
+    "amount": 1
+   }
+  }
+ },
+ "httpStatus": 200,
+ "body": {
+  "response": {
+   "apiOperation": "REFUND",
+   "operation": "refund",
+   "currency": "EGP",
+   "result": "SUCCESS",
+   "status": "REFUNDED",
+   "authorizationNumber": "154751",
+   "amount": 1,
+   "creationTime": "2026-11-30T13:03:27.895Z",
+   "lastUpdatedTime": "2026-11-30T13:03:50.331Z",
+   "merchantCurrency": "EGP",
+   "reference": "3ef14ef0-caaa-4529-95f3-6a63a2409fee",
+   "totalAuthorizedAmount": 1,
+   "totalCapturedAmount": 1,
+   "totalDisbursedAmount": 0,
+   "totalRefundedAmount": 1,
+   "authentication": {},
+   "paymentMethod": {
+    "type": "card",
+    "card": {
+     "cardBrand": "Visa",
+     "agreement": {
+      "type": "RECURRING",
+      "amountVariability": "VARIABLE",
+      "paymentFrequency": "MONTHLY",
+      "expiryDate": "2028-12-31",
+      "minimumDaysBetweenPayments": 1,
+      "maximumAmountPerPayment": 10000,
+      "numberOfPayments": 24,
+      "id": "fake-agreement-1"
+     },
+     "number": "400000******0002",
+     "nameOnCard": "Test Holder",
+     "expiry": {
+      "month": "06",
+      "year": "27"
+     },
+     "cardToken": "fake-card-token-1"
+    }
+   },
+   "metaData": {
+    "kashier payment UI version": "V3",
+    "termsAndConditions": {
+     "ip": "192.0.2.1"
+    }
+   },
+   "customer": {
+    "reference": "spike-cust-6",
+    "email": "owner@example.com"
+   },
+   "branch": {
+    "name": "Branch Name",
+    "address": {
+     "street": "street",
+     "city": "branch city",
+     "country": "branch country",
+     "address": "Branch Address"
+    }
+   },
+   "reconciliation": {
+    "webhookUrl": "https://api.traced.example/api/v1/billing/kashier/webhook",
+    "redirect": false
+   },
+   "merchantId": "MID-12345-67",
+   "order": {
+    "amount": 1,
+    "currency": "EGP",
+    "originalAmount": 1,
+    "callbackURL": "https://app.traced.example/billing/return",
+    "systemOrderId": "3ef14ef0-caaa-4529-95f3-6a63a2409fee",
+    "reference": "spike-e6-001"
+   },
+   "apiKeyId": "fake-api-key-id",
+   "method": "card",
+   "creationDate": "2026-11-30T15:03:18.092Z",
+   "orderId": "3ef14ef0-caaa-4529-95f3-6a63a2409fee",
+   "provider": "mpgs",
+   "merchantOrderId": "spike-e6-001",
+   "orderReference": "TEST-ORD-193556553",
+   "interactionSource": "ECOMMERCE",
+   "device": {
+    "browserDetails": {
+     "javaEnabled": false,
+     "language": "en-US",
+     "screenHeight": 835,
+     "screenWidth": 1470,
+     "timeZone": -120,
+     "colorDepth": 30,
+     "3DSecureChallengeWindowSize": "390_X_400"
+    },
+    "browser": "Chrome",
+    "ipAddress": "192.0.2.1"
+   },
+   "transactionId": "TX-498701320",
+   "sessionId": "6b0d73d8224703821ecd4687",
+   "transactionResponseCode": "00",
+   "transactionResponseMessage": {
+    "en": "Approved",
+    "ar": "تمت الموافقة"
+   }
+  },
+  "messages": {
+   "en": "Approved",
+   "ar": "تمت الموافقة"
+  },
+  "status": "SUCCESS",
+  "statusCode": 200
+ }
+}
