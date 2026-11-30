@@ -1356,8 +1356,13 @@ public class FulfillService {
                 "Pieces will be released once the courier returns them.");
         }
 
-        // Post-pack: all pieces are physically in a box
-        if ("packed".equals(status) || "self_pickup_pending".equals(status)) {
+        // Post-pack: all pieces are physically in a box. awaiting_pickup is post-pack too (ClickUp 123ru7v3m7g,
+        // approved 2026-11-30): before, it fell through to the pre-pack branch below, which set the order 'cancelled'
+        // with its packed allocations and awaiting_pickup pieces left in place — stuck, off every list. An order with
+        // packed pieces is never set straight to 'cancelled': it is flagged (cancel_requested_at) and shows on
+        // "Packed, not picked up" as Cancelled until it is unpacked; the unpack sets it 'cancelled'. Both callers —
+        // the Shopify orders/cancelled webhook and Traced's Cancel button — come through here.
+        if ("packed".equals(status) || "self_pickup_pending".equals(status) || "awaiting_pickup".equals(status)) {
             Integer packedCount = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM allocations a " +
                 "JOIN order_items oi ON oi.id = a.order_item_id " +
@@ -1425,8 +1430,10 @@ public class FulfillService {
         Integer check = jdbc.queryForObject(
             "SELECT COUNT(*) FROM warehouse_orders " +
             "WHERE id = ? AND tenant_id = ? " +
-            "  AND cancel_requested_at IS NOT NULL " +
-            "  AND status IN ('packed'::order_status, 'self_pickup_pending'::order_status)",
+            "  AND ((cancel_requested_at IS NOT NULL " +
+            "        AND status IN ('packed'::order_status, 'self_pickup_pending'::order_status, 'awaiting_pickup'::order_status)) " +
+            // A cancelled order still holding packed pieces (the pre-fix awaiting_pickup cancel, ClickUp 123ru7v3m7g).
+            "       OR status = 'cancelled'::order_status)",
             Integer.class, orderId, tenantId);
         if (check == null || check == 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
@@ -1434,8 +1441,8 @@ public class FulfillService {
         }
 
         List<Map<String, Object>> allocs = jdbc.queryForList(
-            "SELECT a.id FROM allocations a " +
-            "JOIN order_items oi ON oi.id = a.order_item_id " +
+            "SELECT a.id, p.status::text AS piece_status FROM allocations a " +
+            "JOIN order_items oi ON oi.id = a.order_item_id JOIN pieces p ON p.id = a.piece_id " +
             "WHERE a.piece_id = ? AND oi.order_id = ? AND a.status = 'packed' AND a.tenant_id = ?",
             pieceId, orderId, tenantId);
         if (allocs.isEmpty()) {
@@ -1444,8 +1451,12 @@ public class FulfillService {
         }
 
         UUID allocId = (UUID) allocs.get(0).get("id");
+        // awaiting_pickup:available is an existing ledger edge; any other state is expected as PACKED so the ledger's
+        // race guard refuses it.
+        PieceStatus from = "awaiting_pickup".equals(allocs.get(0).get("piece_status"))
+            ? PieceStatus.AWAITING_PICKUP : PieceStatus.PACKED;
 
-        ledger.transition(pieceId, PieceStatus.PACKED, PieceStatus.AVAILABLE,
+        ledger.transition(pieceId, from, PieceStatus.AVAILABLE,
             "unpacked", actorUserId,
             new TransitionContext(orderId, null, null, null, null));
 
