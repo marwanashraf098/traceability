@@ -65,6 +65,9 @@ import static org.mockito.Mockito.verifyNoInteractions;
  *        its "Label created" badge in To ship
  *   o2 — analytics, finances and Overview top SKUs count it as cancelled from the moment it is flagged (no expected
  *        COD, no units sold); the unflagged control is counted
+ *   a3 — waybill_deleted_in_bosta ("find the parcel and book a new waybill") never fires for a cancelled order whose
+ *        pieces are still in the warehouse (stuck #3290, a flagged one) — guided_unpack says unpack; it still fires for
+ *        a deleted-waybill-only order (#3172, control)
  *
  * Fulfill search (S5) — server-side, each section's own predicate:
  *   s1 — packed list: "#3290", "3290", the raw label "N-07-<tn>", the bare tn, Arabic-Indic digits and stray spaces
@@ -469,6 +472,23 @@ class CancelledPackedOrdersTest {
 
         jdbc.update("UPDATE shipments SET internal_state = 'cancelled' WHERE tracking_number = ?", o.tracking());
         assertThat(alerts(s, "cancelled_live_shipment")).doesNotContainKey("#1414");
+    }
+
+    @Test
+    void a3_waybillDeletedInBosta_neverAsksToRebookACancelledOrder_stillDoesForALiveOne() {
+        Shop s = new Shop("A3");
+        Order storm = s.stuckCancelled("#3290");
+        deleteWaybill(storm);
+        Order flagged = s.awaitingPickup("#1500");
+        call(s.managerToken, HttpMethod.POST, "/api/v1/fulfill/" + flagged.id() + "/cancel", Map.of());
+        deleteWaybill(flagged);
+        Order sparkle = s.awaitingPickup("#3172");
+        deleteWaybill(sparkle);
+
+        Map<String, Map<String, Object>> rebook = alerts(s, "waybill_deleted_in_bosta");
+        assertThat(rebook).as("control: a live order still gets it").containsOnlyKeys("#3172");
+        assertThat(rebook.get("#3172").get("suggestedAction")).isEqualTo("recover_parcel_rebook");
+        assertThat(alerts(s, "guided_unpack")).containsOnlyKeys("#3290", "#1500", "#3172");
     }
 
     // ── Fulfill search (S5) ──────────────────────────────────────────────────

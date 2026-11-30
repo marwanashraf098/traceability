@@ -2425,7 +2425,10 @@ public class ExceptionService {
             "  AND NOT EXISTS (SELECT 1 FROM exception_resolutions er WHERE er.tenant_id = s.tenant_id " +
             "        AND er.exception_type = 'waybill_deleted_in_bosta' " +
             "        AND er.subject_key = 'waybill_deleted_in_bosta:shipment:' || s.id) " +
-            "GROUP BY s.id, s.tracking_number, o.id, o.number, s.provider_deleted_at",
+            "GROUP BY s.id, s.tracking_number, o.id, o.number, s.provider_deleted_at " +
+            // A cancelled order whose pieces are still in the warehouse is never "book a new waybill" (ClickUp
+            // 123ru7v3m7g): guided_unpack says unpack it. A piece already with the courier still raises it.
+            "HAVING bool_or(p.status = 'with_courier') OR NOT bool_or(" + PackedOrderService.ORDER_CANCELLED_SQL + ")",
             tid);
     }
 
