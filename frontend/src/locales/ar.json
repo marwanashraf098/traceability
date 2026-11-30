@@ -4781,7 +4781,9 @@
       "factoryReceiving": "ملصقات وتأكيد · {{ref}}",
       "putAway": "وضع على الرفوف",
       "placeCount": "جرد {{code}}",
-      "boxMove": "نقل صندوق"
+      "boxMove": "نقل صندوق",
+      "pickup": "استلام المندوب · {{date}} · {{slot}}",
+      "pickupNoSlot": "استلام المندوب · {{date}}"
     },
     "viaPhone": "عبر الهاتف",
     "counted": "تم العدّ · {{label}}",
@@ -4797,7 +4799,10 @@
     "returnsPhoneScans_two": "عمليتا مسح تمتا من هاتف",
     "returnsPhoneScans_few": "{{count}} عمليات مسح تمت من هاتف",
     "returnsPhoneScans_many": "{{count}} عملية مسح تمت من هاتف",
-    "returnsPhoneScans_other": "{{count}} عملية مسح تمت من هاتف"
+    "returnsPhoneScans_other": "{{count}} عملية مسح تمت من هاتف",
+    "pickupAdded": "تمت الإضافة · {{ref}}",
+    "pickupAlready": "موجود بالفعل في هذا الاستلام",
+    "pickupLegEnded": "ملغاة في Bosta — لا تسلّمها"
   },
   "connectShopify": {
     "title": "اربط متجر Shopify الخاص بك",

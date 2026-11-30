@@ -109,15 +109,34 @@ public class PickupSessionService {
             String scheduledTimeSlot, int scannedCount,
             String openedByName, String createdAt) {}
 
-    /** {@code carrierName}: G3, a generic shipment's carrier only — absent from the JSON for Bosta parcels. */
+    /**
+     * {@code carrierName}: G3, a generic shipment's carrier only — absent from the JSON for Bosta parcels.
+     * {@code scanDevice}: P1 (V250), {@code "phone"} for a scan verified as a phone scan
+     * ({@link PhoneScanSource}); absent (null) for a hardware scan, so a store that never pairs a
+     * phone gets exactly the JSON it got before.
+     */
     public record ScanEntry(
             UUID shipmentId, String trackingNumber, String orderNumber,
             BigDecimal codAmount, String scannedAt, String scannedByName,
-            @JsonInclude(JsonInclude.Include.NON_NULL) String carrierName) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) String carrierName,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String scanDevice) {
+        public ScanEntry(UUID shipmentId, String trackingNumber, String orderNumber,
+                         BigDecimal codAmount, String scannedAt, String scannedByName, String carrierName) {
+            this(shipmentId, trackingNumber, orderNumber, codAmount, scannedAt, scannedByName, carrierName, null);
+        }
         public ScanEntry(UUID shipmentId, String trackingNumber, String orderNumber,
                          BigDecimal codAmount, String scannedAt, String scannedByName) {
-            this(shipmentId, trackingNumber, orderNumber, codAmount, scannedAt, scannedByName, null);
+            this(shipmentId, trackingNumber, orderNumber, codAmount, scannedAt, scannedByName, null, null);
         }
+    }
+
+    /** V250's values of {@code pickup_shipments.scan_device}. */
+    public static final String DEVICE_HARDWARE = "hardware";
+    public static final String DEVICE_PHONE    = "phone";
+
+    /** The JSON value of a stored scan_device: "phone", else null (absent). */
+    static String deviceForJson(String stored) {
+        return DEVICE_PHONE.equals(stored) ? DEVICE_PHONE : null;
     }
 
     /** {@code carrier}: G3, the generic carrier of a session holding other couriers' parcels — absent for Bosta sessions. */
@@ -227,7 +246,8 @@ public class PickupSessionService {
                 SELECT s.id AS shipment_id, s.tracking_number,
                        o.number AS order_number, s.cod_amount,
                        ps.scanned_at::text, u.name AS scanned_by_name,
-                       CASE WHEN s.provider = 'generic' THEN COALESCE(btrim(s.carrier_name), '') END AS generic_carrier
+                       CASE WHEN s.provider = 'generic' THEN COALESCE(btrim(s.carrier_name), '') END AS generic_carrier,
+                       ps.scan_device
                 FROM pickup_shipments ps
                 JOIN shipments s ON s.id = ps.shipment_id
                 JOIN warehouse_orders    o ON o.id = s.order_id
@@ -242,7 +262,8 @@ public class PickupSessionService {
                     rs.getBigDecimal("cod_amount"),
                     rs.getString("scanned_at"),
                     rs.getString("scanned_by_name"),
-                    rs.getString("generic_carrier")),
+                    rs.getString("generic_carrier"),
+                    deviceForJson(rs.getString("scan_device"))),
                 pickupId, tenantId)));
 
         // G3: one courier per session — a session of generic parcels names their carrier (manifest, header).
@@ -257,7 +278,18 @@ public class PickupSessionService {
 
     // ── Scan ──────────────────────────────────────────────────────────────────
 
+    /** A hardware scan (keyboard / HID, the seeders and every pre-P1 caller). */
     public ScanResult scan(UUID tenantId, UUID pickupId, UUID actorUserId, String trackingNumber) {
+        return scan(tenantId, pickupId, actorUserId, trackingNumber, false);
+    }
+
+    /**
+     * One pickup scan. {@code viaPhone} is decided by the caller ONLY through
+     * {@link PhoneScanSource#isPhone} — it changes nothing but the stored {@code scan_device}:
+     * the same guards, in the same order, for a phone scan and a hardware scan.
+     */
+    public ScanResult scan(UUID tenantId, UUID pickupId, UUID actorUserId, String trackingNumber, boolean viaPhone) {
+        String device = viaPhone ? DEVICE_PHONE : DEVICE_HARDWARE;
         record ShipmentRow(UUID id, UUID orderId, String leg, String internalState,
                            String orderNumber, BigDecimal cod, boolean ended) {}
 
@@ -413,11 +445,16 @@ public class PickupSessionService {
                     packableCount == null || packableCount == 0)
                     return new ScanResult(ScanOutcome.NOT_PACKED, null);
 
-                // 7. Insert scan record.
-                jdbc.update(
+                // 7. Insert scan record. Two scanners can pass check 4 for the same parcel at once (a
+                //    Bosta session's scans aren't serialised on the session row): the primary key
+                //    (pickup_id, shipment_id) decides, and the loser answers DUPLICATE — ON CONFLICT
+                //    DO NOTHING never raises, so the transaction stays usable.
+                int inserted = jdbc.update(
                     "INSERT INTO pickup_shipments (pickup_id, shipment_id, tenant_id, " +
-                    "scanned_at, scanned_by_user_id) VALUES (?, ?, ?, now(), ?)",
-                    pickupId, shipment.id(), tenantId, actorUserId);
+                    "scanned_at, scanned_by_user_id, scan_device) VALUES (?, ?, ?, now(), ?, ?) " +
+                    "ON CONFLICT (pickup_id, shipment_id) DO NOTHING",
+                    pickupId, shipment.id(), tenantId, actorUserId, device);
+                if (inserted == 0) return new ScanResult(ScanOutcome.DUPLICATE, null);
 
                 String scannedAt = jdbc.queryForObject(
                     "SELECT scanned_at::text FROM pickup_shipments " +
@@ -431,7 +468,7 @@ public class PickupSessionService {
                     ? (generic.match().carrierName() == null ? "" : generic.match().carrierName().trim()) : null;
                 return new ScanResult(ScanOutcome.ACCEPTED,
                     new ScanEntry(shipment.id(), echoTracking, shipment.orderNumber(),
-                                  shipment.cod(), scannedAt, actorName, genericCarrier));
+                                  shipment.cod(), scannedAt, actorName, genericCarrier, deviceForJson(device)));
             }));
     }
 
@@ -462,7 +499,7 @@ public class PickupSessionService {
 
     public CloseResult closeSession(UUID tenantId, UUID pickupId, UUID actorUserId) {
         record ScannedShipment(UUID shipmentId, UUID orderId, String trackingNumber,
-                               String orderNumber, String endedReason, boolean generic) {
+                               String orderNumber, String endedReason, boolean generic, String scanDevice) {
             boolean ended() { return endedReason != null; }
         }
 
@@ -483,7 +520,7 @@ public class PickupSessionService {
                 List<ScannedShipment> scanned = jdbc.query(
                     """
                     SELECT ps.shipment_id, s.order_id, s.tracking_number, o.number AS order_number,
-                           (s.provider = 'generic') AS generic,
+                           (s.provider = 'generic') AS generic, ps.scan_device,
                            """ + LEG_ENDED_REASON_SQL + """
                            AS ended_reason
                     FROM pickup_shipments ps
@@ -497,7 +534,8 @@ public class PickupSessionService {
                         rs.getString("tracking_number"),
                         rs.getString("order_number"),
                         rs.getString("ended_reason"),
-                        rs.getBoolean("generic")),
+                        rs.getBoolean("generic"),
+                        rs.getString("scan_device")),
                     pickupId, tenantId);
 
                 if (scanned.isEmpty())
@@ -580,7 +618,7 @@ public class PickupSessionService {
                         if (current == PieceStatus.PACKED || current == PieceStatus.AWAITING_PICKUP) {
                             TransitionContext ctx = new TransitionContext(
                                 sh.orderId(), sh.shipmentId(), null, sh.orderId(),
-                                "{\"event\":\"pickup_session_close\",\"pickup_id\":\"" + pickupId + "\"}");
+                                closeMetadata(pickupId, sh.scanDevice()));
                             try {
                                 ledger.transition(pr.id(), current, PieceStatus.WITH_COURIER,
                                     "handed_to_courier", actorUserId, ctx);
@@ -675,6 +713,25 @@ public class PickupSessionService {
     }
 
     // ── Private helpers ───────────────────────────────────────────────────────
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    /**
+     * The handed_to_courier events' metadata at close: {@code {"event":"pickup_session_close",
+     * "pickup_id":"…"}} — exactly the pre-P1 text for a hardware scan — plus
+     * {@code "scan_device":"phone"} when the parcel's scan was a verified phone scan (V250).
+     */
+    public static String closeMetadata(UUID pickupId, String scanDevice) {
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("event", "pickup_session_close");
+        meta.put("pickup_id", pickupId.toString());
+        if (DEVICE_PHONE.equals(scanDevice)) meta.put("scan_device", DEVICE_PHONE);
+        try {
+            return JSON.writeValueAsString(meta);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException(e);
+        }
+    }
 
     /**
      * G3 — the session's courier, when {@code shipmentId} isn't for it: the first other scan of the session

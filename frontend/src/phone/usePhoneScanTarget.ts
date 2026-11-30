@@ -20,6 +20,9 @@ import { usePhoneScanApi, type PhoneTargetHandle } from './PhoneScanProvider'
 //   • the attached scanner's clearQueue() answers every phone scan it drops "Not applied";
 //   • `paused` (a dialog that doesn't take scans is open) → the provider rejects phone scans
 //     "Tablet busy — finish the dialog" instead of queueing them.
+//   • `active` (default true) false → the screen is not a target at all (as if unmounted): e.g.
+//     Pickups registers only while its session is open, so a closed session's manifest answers
+//     "No scanning screen open on the tablet".
 // Without a PhoneScanProvider (unit tests of a screen) everything is a pass-through.
 
 export interface PhoneScanTargetOptions {
@@ -28,6 +31,8 @@ export interface PhoneScanTargetOptions {
   /** The one line the phone shows for a finished phone scan (default: Done / Not accepted). */
   describe?: (code: string, outcome: ScanOutcome) => string | null | undefined
   paused?: boolean
+  /** False → not registered (default true). Turning it false answers handed scans "Not applied". */
+  active?: boolean
 }
 
 type OnScan = (code: string, meta?: ScanMeta) => Promise<ScanOutcome>
@@ -46,9 +51,10 @@ const eventIdOf = (meta?: ScanMeta) => (typeof meta?.relayEventId === 'string' ?
  * screens on useScanner use usePhoneScanTarget; a dialog that takes scans another way
  * (AwbLinkDialog) uses this with its own deliver.
  */
-export function usePhoneScanRegistration({ label, paused = false, deliver }: {
+export function usePhoneScanRegistration({ label, paused = false, active = true, deliver }: {
   label: string
   paused?: boolean
+  active?: boolean
   deliver: (code: string, eventId: string) => void
 }) {
   const api = usePhoneScanApi()
@@ -56,16 +62,16 @@ export function usePhoneScanRegistration({ label, paused = false, deliver }: {
   handle.current = { label, paused, deliver }
 
   useEffect(() => {
-    if (!api) return
+    if (!api || !active) return
     return api.register(() => handle.current)
-  }, [api])
+  }, [api, active])
 
   useEffect(() => { api?.touch() }, [api, label, paused])
 
   return api
 }
 
-export function usePhoneScanTarget({ label, describe, paused = false }: PhoneScanTargetOptions): PhoneScanTarget {
+export function usePhoneScanTarget({ label, describe, paused = false, active = true }: PhoneScanTargetOptions): PhoneScanTarget {
   const { t } = useTranslation()
   const scannerRef = useRef<UseScannerResult | null>(null)
   const describeRef = useRef(describe)
@@ -85,7 +91,7 @@ export function usePhoneScanTarget({ label, describe, paused = false }: PhoneSca
     if (input && typed) input.value = typed           // a phone scan never wipes a scan being typed here
   }, [])
 
-  const api = usePhoneScanRegistration({ label, paused, deliver })
+  const api = usePhoneScanRegistration({ label, paused, active, deliver })
 
   const message = useCallback((code: string, outcome: ScanOutcome) =>
     describeRef.current?.(code, outcome) || tRef.current(outcome.success ? 'phone.accepted' : 'phone.rejected'), [])
