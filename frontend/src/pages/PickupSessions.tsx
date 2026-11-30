@@ -7,6 +7,9 @@ import { useCapabilities } from '../capabilities'
 import ScanHelperChips from '../components/scanHelpers/ScanHelperChips'
 import { useScanner, ScanMeta, ScanOutcome } from '../hooks/useScanner'
 import { PageTour, TourHelpButton } from '../tours/TourCard'
+import { usePhoneScanTarget } from '../phone/usePhoneScanTarget'
+import { PhoneScanButton } from '../phone/PhoneScanButton'
+import { ViaPhoneTag } from '../phone/ViaPhoneTag'
 
 // Every call goes through the shared request(): an expired access token is refreshed and the call
 // retried once. The page's old helper cleared the token on the first 401 and sent a worker to /login —
@@ -34,6 +37,8 @@ interface ScanEntry {
   scannedByName: string | null
   /** G3: a generic (non-Bosta courier) parcel's carrier ('' when it names none); absent for Bosta. */
   carrierName?: string
+  /** P1 (V250): 'phone' when the server verified the scan as a phone scan; absent = hardware. */
+  scanDevice?: 'phone'
 }
 
 interface SessionDetail extends SessionSummary {
@@ -228,6 +233,28 @@ type FeedbackOutcome = 'ACCEPTED' | 'DUPLICATE' | 'OTHER_SESSION' | 'NOT_FORWARD
 /** A scanned waybill whose leg was cancelled / deleted in Bosta before close — not handed over. */
 interface LeftOut { shipmentId: string; trackingNumber: string; orderNumber: string | null; reason?: string | null }
 
+/** What a finished scan tells the phone (ScanOutcome.data). */
+interface PickupScanData { outcome: string; ref?: string; carrier?: string; quiet?: boolean }
+
+/** D2: a DUPLICATE of the parcel accepted on this screen this recently is quiet. */
+const QUIET_DUPLICATE_MS = 5000
+
+/**
+ * The key two reads of ONE waybill share: whitespace removed, Bosta's QR prefix (BOSTA_) and the
+ * label's hub prefix (everything up to the last '-', when digits follow) dropped, upper case —
+ * so the top barcode, the bottom barcode and the QR of one Bosta label match. Only used to decide
+ * whether a DUPLICATE is quiet; the server still decides everything else.
+ */
+export function pickupScanKey(code: string): string {
+  let s = code.replace(/\s+/g, '').toUpperCase()
+  if (s.startsWith('BOSTA_')) s = s.slice('BOSTA_'.length)
+  const dash = s.lastIndexOf('-')
+  if (dash >= 0 && /^[0-9]+$/.test(s.slice(dash + 1))) s = s.slice(dash + 1)
+  return s
+}
+
+const scanOf = (data: unknown) => data as PickupScanData | undefined
+
 function SessionView({ session: initial, onRefresh, onBack }: {
   session: SessionDetail
   onRefresh: () => void
@@ -253,6 +280,10 @@ function SessionView({ session: initial, onRefresh, onBack }: {
   // undefined for a Bosta session, which shows nothing new).
   const firstReal = [...scans].reverse().find(s => !s.shipmentId.startsWith('optimistic-'))
   const sessionCarrier = session.carrier ?? firstReal?.carrierName
+  // P1: "N of M scans came from a phone" (shown only when N > 0).
+  const realScans = scans.filter(s => !s.shipmentId.startsWith('optimistic-'))
+  const realScanCount = realScans.length
+  const phoneScanCount = realScans.filter(s => s.scanDevice === 'phone').length
 
   // Handover manifest: fetched through the authenticated request, shown in the manifest card,
   // then the page is printed (print styles below keep only that card). COD is money — owner /
@@ -276,7 +307,13 @@ function SessionView({ session: initial, onRefresh, onBack }: {
   // the previous code. onScan is the old handleScan: optimistic row, rollback on failure,
   // outcome feedback. Focus: useScanner's own (after every scan, any click), plus this screen's
   // refocus on blur / after removing a scan, as before.
-  const onScan = useCallback(async (tn: string, _meta?: ScanMeta): Promise<ScanOutcome> => {
+  // D2: the parcel last accepted on this screen (any source) — a DUPLICATE of it within
+  // QUIET_DUPLICATE_MS is quiet (a camera re-reading the label, or its other barcode / QR).
+  const lastAccepted = useRef<{ keys: string[]; at: number } | null>(null)
+
+  const onScan = useCallback(async (tn: string, meta?: ScanMeta): Promise<ScanOutcome> => {
+    // P1: a phone scan names its relay event; the server alone decides whether it counts as one.
+    const relayEventId = typeof meta?.relayEventId === 'string' ? meta.relayEventId : undefined
     // Optimistic: add a placeholder immediately so worker sees instant response.
     const optimisticEntry: ScanEntry = {
       shipmentId: 'optimistic-' + tn,
@@ -291,29 +328,58 @@ function SessionView({ session: initial, onRefresh, onBack }: {
     try {
       const res = await api<ScanResponse>(`/pickup-sessions/${session.id}/scans`, {
         method: 'POST',
-        body: JSON.stringify({ trackingNumber: tn }),
+        // A keyboard scan's body is exactly the pre-P1 one.
+        body: JSON.stringify(relayEventId ? { trackingNumber: tn, relayEventId } : { trackingNumber: tn }),
       })
       if (res.outcome === 'ACCEPTED' && res.entry) {
         // Replace optimistic entry with real data.
         setScans(prev => [res.entry!, ...prev.filter(e => e.shipmentId !== optimisticEntry.shipmentId)])
+        lastAccepted.current = { keys: [pickupScanKey(tn), pickupScanKey(res.entry.trackingNumber)], at: Date.now() }
         showFeedback('ACCEPTED', tn)
-        return { success: true }
+        return { success: true, data: { outcome: 'ACCEPTED', ref: res.entry.orderNumber ?? res.entry.trackingNumber } satisfies PickupScanData }
       }
       // Rollback optimistic entry.
       setScans(prev => prev.filter(e => e.shipmentId !== optimisticEntry.shipmentId))
+      const recent = lastAccepted.current
+      if (res.outcome === 'DUPLICATE' && recent && Date.now() - recent.at < QUIET_DUPLICATE_MS
+          && recent.keys.includes(pickupScanKey(tn))) {
+        // D2: the parcel just accepted, read again — the green banner stays, nothing new is shown.
+        return { success: true, data: { outcome: 'DUPLICATE', quiet: true } satisfies PickupScanData }
+      }
       showFeedback(res.outcome as FeedbackOutcome, tn, res.carrier)
       // Bosta already has this parcel (its own status moved it): not an error, nothing added to the session.
-      return { success: res.outcome === 'ALREADY_WITH_COURIER' }
+      return { success: res.outcome === 'ALREADY_WITH_COURIER',
+        data: { outcome: res.outcome, carrier: res.carrier } satisfies PickupScanData }
     } catch {
       setScans(prev => prev.filter(e => e.shipmentId !== optimisticEntry.shipmentId))
       showFeedback('UNKNOWN_AWB', tn)
-      return { success: false }
+      return { success: false, data: { outcome: 'UNKNOWN_AWB' } satisfies PickupScanData }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id])
 
+  // P1: the open session is a phone-scan target (never a closed one). Phone scans arrive through
+  // the SAME useScanner queue as the station's scanner — one in flight, in order — and the same
+  // onScan; the close confirm pauses them ("Tablet busy").
+  const phone = usePhoneScanTarget({
+    label: session.scheduledTimeSlot
+      ? t('phone.target.pickup', { date: session.scheduledDate, slot: session.scheduledTimeSlot })
+      : t('phone.target.pickupNoSlot', { date: session.scheduledDate }),
+    describe: (_code, o) => {
+      const d = scanOf(o.data)
+      if (!d) return null
+      if (d.outcome === 'ACCEPTED') return t('phone.pickupAdded', { ref: d.ref ?? '' })
+      if (d.outcome === 'DUPLICATE' && d.quiet) return t('phone.pickupAlready')
+      if (d.outcome === 'LEG_ENDED') return genericCourier ? t('pickups.scanOutcome.LEG_ENDED_NEUTRAL') : t('phone.pickupLegEnded')
+      if (d.outcome === 'WRONG_CARRIER') return t('pickups.scanOutcome.WRONG_CARRIER', { carrier: d.carrier || t('pickups.anotherCourier') })
+      return t(`pickups.scanOutcome.${d.outcome}`, { defaultValue: '' }) || null
+    },
+    paused: showConfirm,
+    active: isOpen,
+  })
+
   // The close confirm owns focus while it's open.
-  const scanner = useScanner({ onScan, focusPaused: showConfirm })
+  const scanner = phone.attach(useScanner({ onScan: phone.wrap(onScan), focusPaused: showConfirm }))
   const handleScan = scanner.handleScan
 
   // Always refocus the input after any interaction.
@@ -430,6 +496,7 @@ function SessionView({ session: initial, onRefresh, onBack }: {
           </p>
         </div>
         <TourHelpButton tourId="pickups" className="ms-auto" />
+        {isOpen && <PhoneScanButton />}
         {!isOpen && (
           <button
             onClick={printManifest}
@@ -528,6 +595,11 @@ function SessionView({ session: initial, onRefresh, onBack }: {
             {t('pickups.scanCount', { count: scans.length })}
           </span>
         </div>
+        {phoneScanCount > 0 && (
+          <p className="px-4 py-2 border-b border-line text-small text-muted" data-testid="pickup-phone-scans">
+            {t('phone.phoneScans', { count: phoneScanCount, total: realScanCount })}
+          </p>
+        )}
         {scans.length === 0 ? (
           <div className="px-4 py-8 text-center text-small text-muted">{t('pickups.noScans')}</div>
         ) : (
@@ -544,7 +616,10 @@ function SessionView({ session: initial, onRefresh, onBack }: {
             <tbody>
               {scans.map(scan => (
                 <tr key={scan.shipmentId} className={`tbl-row ${scan.shipmentId.startsWith('optimistic-') ? 'opacity-50' : ''}`}>
-                  <td className="tbl-cell font-mono text-caption text-muted" dir="ltr">{scan.trackingNumber}</td>
+                  <td className="tbl-cell font-mono text-caption text-muted" dir="ltr">
+                    {scan.trackingNumber}
+                    {scan.scanDevice === 'phone' && <span className="ms-2 font-sans"><ViaPhoneTag /></span>}
+                  </td>
                   <td className="tbl-cell text-primary">{scan.orderNumber ?? '—'}</td>
                   <td className="tbl-cell text-warning">
                     {scan.codAmount != null ? `${scan.codAmount.toLocaleString()} EGP` : <span className="text-muted">—</span>}
@@ -596,6 +671,11 @@ function SessionView({ session: initial, onRefresh, onBack }: {
                 count: scans.filter(s => !s.shipmentId.startsWith('optimistic-')).length
               })}
             </p>
+            {phoneScanCount > 0 && (
+              <p className="text-small text-muted" data-testid="pickup-close-phone-scans">
+                {t('phone.phoneScans', { count: phoneScanCount, total: realScanCount })}
+              </p>
+            )}
             {closeError && (
               <p role="alert" data-testid="pickup-close-error"
                  className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-small text-danger">
@@ -691,7 +771,10 @@ function SessionView({ session: initial, onRefresh, onBack }: {
                 {manifest.shipments.map((row, i) => (
                   <tr key={row.shipmentId} className="border-b border-line">
                     <td className="tbl-cell text-muted tabular-nums">{i + 1}</td>
-                    <td className="tbl-cell font-mono text-primary">{row.trackingNumber}</td>
+                    <td className="tbl-cell font-mono text-primary">
+                      {row.trackingNumber}
+                      {row.scanDevice === 'phone' && <span className="ms-2 font-sans"><ViaPhoneTag /></span>}
+                    </td>
                     <td className="tbl-cell text-primary">{row.orderNumber ?? '—'}</td>
                     {showMoney && (
                       <td className="tbl-cell text-primary tabular-nums">

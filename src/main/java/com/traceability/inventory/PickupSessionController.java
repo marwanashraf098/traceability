@@ -17,9 +17,11 @@ import java.util.UUID;
 public class PickupSessionController {
 
     private final PickupSessionService service;
+    private final PhoneScanSource      phoneScanSource;
 
-    public PickupSessionController(PickupSessionService service) {
+    public PickupSessionController(PickupSessionService service, PhoneScanSource phoneScanSource) {
         this.service = service;
+        this.phoneScanSource = phoneScanSource;
     }
 
     // ── Open ─────────────────────────────────────────────────────────────────
@@ -56,7 +58,8 @@ public class PickupSessionController {
 
     // ── Scan ──────────────────────────────────────────────────────────────────
 
-    record ScanRequest(String trackingNumber) {}
+    /** relayEventId: optional — the phone relay event this scan arrived as (P1); never trusted as-is. */
+    record ScanRequest(String trackingNumber, UUID relayEventId) {}
 
     @PostMapping("/{id}/scans")
     public ResponseEntity<Map<String, Object>> scan(
@@ -64,8 +67,11 @@ public class PickupSessionController {
             @RequestBody ScanRequest req,
             @AuthenticationPrincipal CustomUserDetails user) {
 
+        // P1: 'phone' only when PhoneScanSource verifies the relay event (the caller's own live
+        // pairing, this tenant, the same code); anything else is a hardware scan. Same scan path.
+        boolean viaPhone = phoneScanSource.isPhone(req.relayEventId(), req.trackingNumber(), user.userId());
         PickupSessionService.ScanResult result =
-            service.scan(user.tenantId(), id, user.userId(), req.trackingNumber());
+            service.scan(user.tenantId(), id, user.userId(), req.trackingNumber(), viaPhone);
 
         Map<String, Object> body = new java.util.LinkedHashMap<>();
         body.put("outcome", result.outcome().name());

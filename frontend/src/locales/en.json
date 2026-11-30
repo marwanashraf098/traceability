@@ -4645,7 +4645,9 @@
       "factoryReceiving": "Label & verify · {{ref}}",
       "putAway": "Place on shelves",
       "placeCount": "Counting {{code}}",
-      "boxMove": "Moving a box"
+      "boxMove": "Moving a box",
+      "pickup": "Pickup · {{date}} · {{slot}}",
+      "pickupNoSlot": "Pickup · {{date}}"
     },
     "viaPhone": "via phone",
     "counted": "Counted · {{label}}",
@@ -4657,7 +4659,10 @@
     "receivedNoOrder": "Received",
     "notExpected": "Not expected",
     "returnsPhoneScans_one": "{{count}} scan came from a phone",
-    "returnsPhoneScans_other": "{{count}} scans came from a phone"
+    "returnsPhoneScans_other": "{{count}} scans came from a phone",
+    "pickupAdded": "Added · {{ref}}",
+    "pickupAlready": "Already in this pickup",
+    "pickupLegEnded": "Cancelled in Bosta — don't hand over"
   },
   "connectShopify": {
     "title": "Connect your Shopify store",

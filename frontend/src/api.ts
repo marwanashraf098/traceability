@@ -608,6 +608,8 @@ export interface PickupManifestShipment {
   scannedByName: string | null
   /** G3: a generic shipment's carrier ('' when it names none) — absent for Bosta parcels. */
   carrierName?: string
+  /** P1 (V250): 'phone' when the scan was verified as a phone scan server-side; absent = hardware. */
+  scanDevice?: 'phone'
 }
 
 export interface PickupManifest {

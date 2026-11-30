@@ -4,6 +4,60 @@
 
 ## Current state
 
+**Phone scanner on Pickups — P1, with the "via phone" custody marker (2026-11-30; branch `feat/phone-scan-pickups` from
+origin/main caf7835; MIGRATION V250; pushed, NOT merged, NOT deployed; backend tests written but NOT run — no Docker in the
+cloud session; run on the Mac). Reverses the 2026-10-04 "no phone on Pickups" decision (Marawan, 2026-11-30).**
+- **Step 0 findings (2026-11-30):** Pickups was left out only by omission (no usePhoneScanTarget / PhoneScanButton on the
+  tablet; no relayEventId on the server) — the scan path itself was already phone-ready. A pickup scan writes no piece
+  event (pieces move at close), so the marker needed a column. Owners / managers CAN already pair outside station mode
+  (endpoints `isAuthenticated()`, any role; hatch #15 checks only `users.active`; PhoneScanButton isn't gated) — P2 decision
+  (a): keep that, add a top-bar entry, no hatch change. Provider gotcha for P2: React runs child effects before the parent's,
+  so a Layout-registered search target would sit ABOVE the page's scan screen — the search must be a separate fallback slot
+  used only when the stack is empty. Lookup reads `?q=` only on mount (re-run on /lookup = P2); `lookupTracking` is
+  Bosta-only (`provider = 'bosta'`) — own-courier lookup gap is a SEPARATE ticket, not P1/P2.
+- **V250:** `pickup_shipments.scan_device text NOT NULL DEFAULT 'hardware' CHECK (scan_device IN ('hardware','phone'))`
+  (V141's shape; table already under RLS). MigrationSmokeTest 248 → 249 files, NotTracedBackfillTest 193 → 194.
+- **Backend:** `PickupSessionController.ScanRequest(trackingNumber, relayEventId)`; phone ONLY via
+  `PhoneScanSource.isPhone` (caller's own live pairing, this tenant, same code) — anything else is hardware, never
+  rejected. `PickupSessionService.scan(…, viaPhone)` (the 4-arg overload = hardware, used by seeders / tests): every guard
+  unchanged, the flag only sets the stored device. `ScanEntry.scanDevice` = "phone", ABSENT for hardware (NON_NULL) — so
+  the G2 / G3 / G4b golden files stay byte-identical; on the session detail, the scan response and the manifest. Close:
+  `PickupSessionService.closeMetadata` (Jackson) builds the handed_to_courier metadata — the exact pre-P1 string for
+  hardware, + `"scan_device":"phone"` for a phone scan. **Race fix:** the scan INSERT is `ON CONFLICT (pickup_id,
+  shipment_id) DO NOTHING` + row count → DUPLICATE (was a DuplicateKeyException → 500 → "AWB not found" on the tablet,
+  possible on Bosta sessions, which don't lock the session row).
+- **Frontend:** `PickupSessions` is a phone target only while the session is open (`usePhoneScanTarget` gained an optional
+  `active` flag, default true — every other screen unchanged), paused while the close confirm is open, label
+  "Pickup · <date> · <slot>" (EN + AR), `PhoneScanButton` in the header; phone scans go through the same useScanner queue
+  and onScan. Body: `{"trackingNumber":…}` unchanged for a keyboard scan, + `relayEventId` for a phone scan. Phone lines:
+  "Added · #order", "Already in this pickup", "Cancelled in Bosta — don't hand over" (own-courier stores: the existing
+  neutral LEG_ENDED text), others = the tablet's own outcome text. **D2 quiet duplicate:** a DUPLICATE whose scan key
+  (`pickupScanKey`: whitespace, BOSTA_ and the hub prefix dropped) matches the parcel accepted on this screen < 5 s ago
+  (any source) keeps the green banner, returns success, phone "Already in this pickup"; every other DUPLICATE as today.
+  `ViaPhoneTag` on scan rows and manifest rows; "N of M scans came from a phone" on the session and the close confirm —
+  only when N > 0.
+- **Not touched:** useScanner, the S2 listener, hatch #15, ScanPairPage, PICKABLE_ORDERS_FILTER, ui.tsx.
+- **Deviations (reported):** (1) `scanDevice` is present only for phone scans (absent = hardware) to keep the goldens;
+  (2) the phone page has only accepted / rejected tones (ScanPairPage untouchable), so "Already in this pickup" shows green;
+  (3) the quiet-duplicate match is by scan key, not shipment id — the server's DUPLICATE carries no entry (golden) — a
+  generic label read in a different text shape falls back to the loud duplicate (safe side).
+- **Tests:** backend `PickupPhoneScanTest` (v1 phone vs hardware ×8 incl. revoked / expired / other worker / wrong code /
+  cross-tenant + session + manifest; v2 DUPLICATE / LEG_ENDED / WRONG_CARRIER same for phone; v3 close metadata; v3b exact
+  strings; v4 PK race → DUPLICATE (RED on old code: DuplicateKeyException); v5 app_user isolation with same-tenant positive
+  control) — NOT RUN here. Frontend `phonePickups.test.tsx` (15; 9 RED on origin/main, the 6 others are guards green both
+  ways; mutations quiet-window-0 / active-ignored / paused-ignored / no-relayEventId each red),
+  `pickupsPhoneInterleave.browser.test.tsx` (Chromium; RED on origin/main: 8 of 16 sent).
+- **Environment gotcha (cloud session):** the project's Playwright (1.56) has no matching browsers here and there is no
+  WebKit; the browser suite ran on Chromium only, through an uncommitted config pointing at `/opt/pw-browsers/chromium`.
+  WebKit must run on the Mac.
+- **Next up:** Marawan runs the backend tests + WebKit on the Mac, reviews; then P2 (top-bar search fallback, D3–D6).
+- **Merged origin/main 9b8cdd6e into the branch (2026-11-30, merge commit, not a rebase):** main's S0 / S1 (ClickUp
+  123ru7v3m7g) changed PickupSessionService — a new scan guard 3c ORDER_CANCELLED (`ORDER_CANCELLED_SQL`, now pointing at
+  `PackedOrderService.ORDER_CANCELLED_SQL`) and close's ended_reason `COALESCE(leg ended, 'order_cancelled')`. One conflict
+  (close's SELECT): main's COALESCE kept, P1's `ps.scan_device` added beside it. A phone scan of a cancelled order answers
+  ORDER_CANCELLED like a hardware one (the phone line is the tablet's own text). Main is still at V249 — V250 free,
+  counts unchanged (249 files / 194).
+
 **"Use phone" missing on a station tablet + transferCommandRequest 401 (prod bug 2026-11-30; branch
 `claude/dreamy-knuth-t1vh77` off main 197f96b, rebased onto e347649; frontend only, NO backend / migration; main
 fast-forwarded to it 2026-11-30 (no merge commit); NOT deployed).**
