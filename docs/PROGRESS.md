@@ -4,6 +4,51 @@
 
 ## Current state
 
+**Stock take — moved / received during the count (ClickUp 123ru7v2cc0, 2026-11-30; branch
+`fix/stocktake-moved-during-count`, worktree ../traceability-stocktake, from origin/main caf7835f; NO migration; merged to main
+(no squash), NOT deployed).** Step 0 (diagnosis) → D1–D4 approved → build.
+- **Step 0 facts (prod, read-only):** Allura's open take e1cd47f4 (opened 2026-11-22) has 19 unscanned (not ~117), all
+  available at main, no event since open → today they ARE written off at finalize. The bug showed in Allura's cancelled
+  034e2484 (13 out_of_scope scans, all created after open); Allura cancelled / reopened 7 times 11-08 → 11-22. Nuvira:
+  no open take, its 6 write-offs had no movement during their counts. 0 present pieces with a NULL current location in
+  prod (a return scan with no location left current_location_id where it was — main).
+- **THE rule: `inventory.StockTakeDrift`** (one SQL definition: scan classify, reconciliation(), plan(), finalize, the
+  finalize row lock). receivedDuringCount = no snapshot row + present now (PHYSICALLY_PRESENT) at the take's location +
+  tagged + in scope (variant_subset) + a piece event after opened_at that isn't the take's own (sanity guard; the
+  snapshot holds every present piece at open). changedSinceOpen = a snapshot piece with an event after opened_at that
+  changed status (round trips count) or names another location, or no longer at the location. Never counts: the take's
+  own events (`metadata.session_id` — Apply damaged / finalize damage corrections now carry it via the new
+  `PieceAdjustService.adjustPiece(..., stockTakeSessionId)` overload) and `IGNORED_EVENT_TYPES` (label_reprinted,
+  label_bound, put_away, place_moved, place_cleared, return_unit_linked, return_unit_unlinked). Untagged received pieces
+  are left out (never scanned; slice 7 counts from the snapshot).
+- **Behaviour:** a received piece scans match / condition_mismatch against its LIVE status; an earlier out_of_scope scan
+  reclassifies on read. Unscanned D1 / D2 pieces are never written off and never in the Shopify claim; plan total
+  `movedOrReceivedDuringCount` (driftSkipped kept, a subset); coverage stays snapshot-only (thresholds unchanged).
+  Review: `movedOrReceivedDuringCount` list (rows with `why` moved | received) → one section "Moved or received during
+  the count" (Scan to count = the existing overlay, + Lookup; no new action); a round-trip piece leaves "uncounted".
+  Finalize confirm: "N piece(s): These pieces moved or arrived…" (replaces the drift line when present). Receiving
+  session: `activeStockTake` {sessionId, openedAt, locationName} while not finalized and a take is open there → warning
+  banner EN + AR.
+- **Commit 2 — `inventory.PieceEventLocation`** (caller's location → piece's current location → main → null, never a
+  refusal): Scan returns (no session location exists — return_sessions has no column, the screen sends null) → main on
+  the event AND pieces.current_location_id; Bosta courier_update into return_pending_inspection; Lookup Found it; Not
+  sold. No backfill. Not fixed (report only): condemned_at_vendor NULLs = `TransferService.closeShortfallPiece`
+  (quantity-classified shortfall, ctx location null — the piece stays at the destination; all 54 are Nuvira); the 3 NULL `received` =
+  DemoSeeder (Demo tenant, 2026-11-17, no receipt).
+- **Perf (prod EXPLAIN ANALYZE, Allura):** received set 15 ms, changed-since-open over 453 snapshot rows 11.5 ms, both on
+  `piece_events_piece_time` → no index, no migration (counts stay 248 / 193).
+- **Allura's live take under the new reads (untouched):** scanned 434, write-offs 19 (unchanged), section 2 (two
+  returns restocked after open, unscanned), drift 0, 0 scans to reclassify.
+- **Tests:** StockTakeMovedDuringCountTest (17: r1 r1b r1c r2 r3 w1 i1 s1 l1–l5 l6 l7 l8 c1), PieceEventLocationAppUserTest
+  (e1–e4), PieceEventLocationWebhookTest (w1–w3), stocktakeMovedDuringCount.test.tsx (md1–md5, EN + AR). Revert-checked:
+  on origin/main r1 r1c r2 r3 w1 i1 s1 l1–l5 (writeOffs 1 ≠ 0) l7 l8 RED, l6 + c1 green; on commit 1 alone e1–e4,
+  webhook w1 w2, r1b RED, w3 green.
+- **Gotcha:** main worktree (~/Documents/traceability) was switched to `fix/pickup-scan-cancelled-order` by another
+  session during this work — check `git worktree list` before assuming main is checked out there.
+- **Branch full suite rerun 2026-11-30:** 5195 run, only ExchangeBackfillTest red; PlacesRolloutTest's 6 failures in
+  the first run were a load flake (green on origin/main's full run and on the rerun).
+- **Next up:** deploy (Marawan). Allura's take finalizes with 19 write-offs unless they scan them.
+
 **Stuck packed pieces of cancelled / deleted-waybill orders + Fulfill search (ClickUp 123ru7v3m7g, 2026-11-30;
 branch `fix/pickup-scan-cancelled-order` off origin/main caf7835f, S0 → S5 + 4 cancel-pending follow-ups; NO migration;
 merged to main 1e2b1d51 (no squash); DEPLOYED 2026-11-30 from main 1e2b1d51, confirmed by Marawan).**

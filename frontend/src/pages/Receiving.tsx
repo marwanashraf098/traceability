@@ -62,7 +62,11 @@ export interface Line {
 }
 /** Count-only finished sessions: units of this session's Shopify +N by outcome. */
 interface ShopifySync { applied: number; pending: number; failed: number; skipped: number; shopifyRestocked?: number }
-export interface SessionDetail extends Session { lines: Line[]; shopify?: ShopifySync; factory?: FactoryProgress }
+export interface SessionDetail extends Session {
+  lines: Line[]; shopify?: ShopifySync; factory?: FactoryProgress
+  /** 123ru7v2cc0: a stock take open at this session's location (present only then, while not finalized). */
+  activeStockTake?: { sessionId: string; openedAt: string; locationName: string | null }
+}
 interface Location { id: string; name: string; is_fulfillment?: boolean }
 
 // open → warning, finalized → success, reversed → critical, unknown → neutral
@@ -554,6 +558,14 @@ export function SessionView({ session, returnKey, onDismissReturn, flexibleLabel
         <FactoryOpenPanel progress={session.factory}
           onScan={() => navigate(`/receiving/${session.id}/scan`)}
           onFinish={() => setShowFinalizeModal(true)} finishing={finalizing} />
+      )}
+
+      {/* 123ru7v2cc0: non-blocking — pieces received now join the open stock take. */}
+      {session.activeStockTake && (
+        <div data-testid="receiving-active-stock-take">
+          <Alert tone="warning" title={t('receiving.activeStockTake', {
+            location: session.activeStockTake.locationName ?? session.location_name ?? '' })} />
+        </div>
       )}
 
       {/* S1b: a returned unit from a Return To Receive alert — added as a line linked to its return. */}

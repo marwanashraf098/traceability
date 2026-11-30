@@ -209,6 +209,10 @@ export default function StockTakeReview() {
         <FinalizedLists reconciliation={reconciliation} />
       ) : (
         <div className="space-y-3">
+          {(reconciliation.movedOrReceivedDuringCount?.length ?? 0) > 0 && (
+            <MovedOrReceivedSection rows={reconciliation.movedOrReceivedDuringCount ?? []}
+              canScan={isOpen} onScan={() => setScanOpen(true)} />
+          )}
           {BUCKET_ORDER.map(key => (
             <DispositionBucket
               key={key}
@@ -460,7 +464,12 @@ function FinalizeModal({
                 {t('stocktake.review.finalize.founds', { count: plan.founds, shopify: plan.foundIncrements })}
               </p>
             )}
-            {plan.driftSkipped > 0 && (
+            {(plan.movedOrReceivedDuringCount ?? 0) > 0 ? (
+              <p className="text-small text-muted" data-testid="finalize-moved-or-received">
+                <span className="font-medium text-primary">{t('stocktake.review.finalize.movedOrReceivedCount', { count: plan.movedOrReceivedDuringCount })}</span>{' '}
+                {t('stocktake.review.finalize.movedOrReceived')}
+              </p>
+            ) : plan.driftSkipped > 0 && (
               <p className="text-small text-muted">{t('stocktake.review.finalize.driftSkipped', { count: plan.driftSkipped })}</p>
             )}
             {plan.requiresTypedConfirmation && (
@@ -724,6 +733,53 @@ function DispositionBucket({
         )
       )}
     </Card>
+  )
+}
+
+/**
+ * 123ru7v2cc0 (D3): pieces that moved or arrived while the count was open — never written off. No new action: each row
+ * offers the existing scan loop ("Scan to count") and the piece in Lookup.
+ */
+function MovedOrReceivedSection({ rows, canScan, onScan }: {
+  rows: StockTakePieceRow[]
+  canScan: boolean
+  onScan: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div data-testid="moved-or-received"><Card className="space-y-3">
+      <span className="text-body font-semibold text-primary flex items-center gap-2">
+        {t('stocktake.review.moved.title')}
+        <Badge tone="neutral" label={String(rows.length)} />
+      </span>
+      <p className="text-small text-muted">{t('stocktake.review.moved.hint')}</p>
+      <div className="space-y-2">
+        {rows.map(row => (
+          <div key={row.pieceId} className="rounded-lg border border-line p-3" data-testid={`moved-row-${row.pieceId}`}>
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div>
+                {row.shortCode && <span className="font-mono text-small text-primary me-2" dir="ltr">{row.shortCode}</span>}
+                <span className="text-body font-medium text-primary">{row.productTitle} · {row.variantTitle}</span>
+                {row.sku && <span className="font-mono text-caption text-muted ms-2" dir="ltr">{row.sku}</span>}
+                <span className="ms-2">
+                  <Badge tone="neutral" label={t(row.why === 'received' ? 'stocktake.review.moved.whyReceived' : 'stocktake.review.moved.whyMoved')} />
+                </span>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                {canScan && (
+                  <Button size="sm" variant="secondary" iconStart={ScanLine} onClick={onScan}>
+                    {t('stocktake.review.moved.scanToCount')}
+                  </Button>
+                )}
+                <Link to={`/lookup?q=${encodeURIComponent(row.pieceId)}`} className="btn-outline btn text-small">
+                  {t('stocktake.review.moved.openInLookup')}
+                </Link>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </Card></div>
   )
 }
 

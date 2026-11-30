@@ -871,8 +871,13 @@ public class BostaWebhookJob implements com.traceability.inventory.ExchangeLegAd
                     continue;
                 }
 
+                // 123ru7v2cc0 commit 2: a piece the courier brings back records where it lands — its current
+                // location, else the main warehouse. Every other courier state records no location (unchanged).
+                UUID eventLocation = targetStatus == PieceStatus.RETURN_PENDING_INSPECTION
+                    ? tx.execute(s -> com.traceability.inventory.PieceEventLocation.currentOrMain(jdbc, tenantId, pr.id()))
+                    : null;
                 TransitionContext ctx = new TransitionContext(
-                    resolvedShipment.orderId(), resolvedShipment.id(), null,
+                    resolvedShipment.orderId(), resolvedShipment.id(), eventLocation,
                     resolvedShipment.orderId(), metaJson);
 
                 try {
