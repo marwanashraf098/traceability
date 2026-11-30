@@ -1508,9 +1508,10 @@ public class FulfillService {
         String cleanNote = note == null || note.isBlank() ? null : note.strip();
         if (reason == null) {
             // Default: "Order cancelled" for a cancelled order (ClickUp 123ru7v3m7g), else "Customer edited the order".
-            reason = Boolean.TRUE.equals(jdbc.queryForObject(
+            // queryForList: an unknown / other tenant's order has no row here — the 404 below still decides it.
+            reason = jdbc.queryForList(
                 "SELECT " + PackedOrderService.ORDER_CANCELLED_SQL + " FROM warehouse_orders o WHERE o.id = ? AND o.tenant_id = ?",
-                Boolean.class, orderId, tenantId)) ? "order_cancelled" : "customer_edited_order";
+                Boolean.class, orderId, tenantId).contains(Boolean.TRUE) ? "order_cancelled" : "customer_edited_order";
         }
         if (!UNPACK_REASONS.contains(reason) || ("other".equals(reason)
                 && (cleanNote == null || cleanNote.length() > UNPACK_NOTE_MAX))) {
