@@ -2814,7 +2814,8 @@ export interface PackedOrderRow {
   orderId: string
   orderNumber: string | null
   customerName: string | null
-  status: 'packed' | 'awaiting_pickup' | 'self_pickup_pending'
+  /** 'cancelled': cancelled before 2026-11-30's fix, its pieces still packed (ClickUp 123ru7v3m7g). */
+  status: 'packed' | 'awaiting_pickup' | 'self_pickup_pending' | 'cancelled'
   selfPickup: boolean
   trackingNumber: string | null
   /** 'bosta' | 'generic' | null (no forward leg — self-pickup). */
@@ -2833,13 +2834,16 @@ export interface PackedOrderRow {
   codMismatch: boolean
   bostaCod: number | null
   orderCod: number | null
+  /** Why it can't go to the courier — the server's rule (PackedOrderService): the order is cancelled, or its
+   *  waybill was deleted in Bosta. Absent / null otherwise. */
+  reason?: 'cancelled' | 'waybill_deleted' | null
 }
 
 export function getPackedOrders() {
   return request<PackedOrderRow[]>('/fulfill/packed')
 }
 
-export type UnpackReason = 'customer_edited_order' | 'packed_wrong_item' | 'other'
+export type UnpackReason = 'customer_edited_order' | 'packed_wrong_item' | 'other' | 'order_cancelled'
 
 export interface UnpackOrderResult {
   orderId: string

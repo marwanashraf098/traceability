@@ -1485,7 +1485,7 @@ public class FulfillService {
     // ── Unpack a whole order, then repack it (unpack-order S3, approved 2026-10-31) ──
 
     /** The reasons a manager can give; stored in each piece event's metadata and the audit row. */
-    public static final List<String> UNPACK_REASONS = List.of("customer_edited_order", "packed_wrong_item", "other");
+    public static final List<String> UNPACK_REASONS = List.of("customer_edited_order", "packed_wrong_item", "other", "order_cancelled");
     static final int UNPACK_NOTE_MAX = 200;
     private static final com.fasterxml.jackson.databind.ObjectMapper UNPACK_JSON = new com.fasterxml.jackson.databind.ObjectMapper();
 
@@ -1504,8 +1504,14 @@ public class FulfillService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public UnpackOrderResult unpackOrder(UUID orderId, UUID actorUserId, String reasonCode, String note) {
         UUID tenantId = TenantContext.require();
-        String reason = reasonCode == null || reasonCode.isBlank() ? "customer_edited_order" : reasonCode.trim();
+        String reason = reasonCode == null || reasonCode.isBlank() ? null : reasonCode.trim();
         String cleanNote = note == null || note.isBlank() ? null : note.strip();
+        if (reason == null) {
+            // Default: "Order cancelled" for a cancelled order (ClickUp 123ru7v3m7g), else "Customer edited the order".
+            reason = Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT " + PackedOrderService.ORDER_CANCELLED_SQL + " FROM warehouse_orders o WHERE o.id = ? AND o.tenant_id = ?",
+                Boolean.class, orderId, tenantId)) ? "order_cancelled" : "customer_edited_order";
+        }
         if (!UNPACK_REASONS.contains(reason) || ("other".equals(reason)
                 && (cleanNote == null || cleanNote.length() > UNPACK_NOTE_MAX))) {
             throw new UnpackOrderException(UnpackOrderException.Code.BAD_REASON,

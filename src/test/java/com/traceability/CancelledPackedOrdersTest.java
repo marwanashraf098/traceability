@@ -296,6 +296,8 @@ class CancelledPackedOrdersTest {
             .as("no Shopify claim of any kind — no +1 on top of Shopify's own restock").isZero();
         assertThat(jdbc.queryForObject("SELECT metadata->>'shopify' FROM audit_log WHERE action = 'order_unpacked' " +
             "AND target_id = ?", String.class, o.id().toString())).startsWith("no_write");
+        assertThat(jdbc.queryForObject("SELECT metadata->>'reason' FROM audit_log WHERE action = 'order_unpacked' " +
+            "AND target_id = ?", String.class, o.id().toString())).as("default reason on a cancelled order").isEqualTo("order_cancelled");
         verifyNoInteractions(shopifyGateway, bostaGateway);
 
         assertThat(getList(s.workerToken, "/api/v1/fulfill/packed")).extracting(x -> x.get("orderId"))

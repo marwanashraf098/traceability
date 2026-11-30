@@ -11,6 +11,8 @@ import { UnpackOrderDialog } from './UnpackOrderDialog'
 // .IN_WAREHOUSE_SQL), never derived here; so is the COD flag.
 // S4: owner / manager get "Unpack" on each row (workers see the list, no button — repacking is the normal flow);
 // ?order=<id> marks a row (and scrolls to it), ?unpack=1 with it opens that row's dialog (the edit-conflict alert).
+// ClickUp 123ru7v3m7g: a row the server marks with a reason (cancelled / waybill deleted) gets a red badge, its pickup
+// link is hidden and Unpack is the primary action — the parcel must not go to the courier.
 
 const when = (iso: string, lang: string) =>
   new Date(iso).toLocaleString(lang, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
@@ -19,6 +21,7 @@ const STATUS_TONE: Record<PackedOrderRow['status'], string> = {
   packed:              'bg-trace-blue/[0.12] text-trace-blue',
   awaiting_pickup:     'bg-success/[0.12] text-success-text',
   self_pickup_pending: 'bg-warning/[0.14] text-warning-text',
+  cancelled:           'bg-danger/[0.12] text-danger',
 }
 
 export function PackedOrdersList({ refreshKey, focusOrderId, onUnpacked }: {
@@ -111,10 +114,18 @@ export function PackedOrdersList({ refreshKey, focusOrderId, onUnpacked }: {
                   )}
                 </p>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className={cn('text-caption font-semibold rounded-full px-2.5 py-0.5', STATUS_TONE[r.status])}
-                    data-testid={`packed-status-${r.status}`}>
-                    {statusLabel(r)}
-                  </span>
+                  {r.reason && (
+                    <span className="text-caption font-semibold rounded-full px-2.5 py-0.5 bg-danger/[0.12] text-danger"
+                      data-testid={`packed-reason-${r.reason}`}>
+                      {r.reason === 'cancelled' ? t('fulfill.packed.reasonCancelled') : t('fulfill.packed.reasonWaybillDeleted')}
+                    </span>
+                  )}
+                  {r.status !== 'cancelled' && (
+                    <span className={cn('text-caption font-semibold rounded-full px-2.5 py-0.5', STATUS_TONE[r.status])}
+                      data-testid={`packed-status-${r.status}`}>
+                      {statusLabel(r)}
+                    </span>
+                  )}
                   {r.selfPickup && r.status !== 'self_pickup_pending' && (
                     <span className="text-caption font-semibold rounded-full px-2.5 py-0.5 bg-elevated text-muted">
                       {t('fulfill.packed.selfPickup')}
@@ -126,7 +137,7 @@ export function PackedOrdersList({ refreshKey, focusOrderId, onUnpacked }: {
                       {t('fulfill.packed.edited')}
                     </span>
                   )}
-                  {r.pickupSessionId && (
+                  {r.pickupSessionId && !r.reason && (
                     <Link to={`/pickups?session=${r.pickupSessionId}`} data-testid="packed-in-pickup"
                       className="text-caption font-semibold rounded-full px-2.5 py-0.5 bg-trace-blue/[0.10] text-trace-blue hover:underline">
                       {r.pickupTimeSlot
@@ -135,7 +146,13 @@ export function PackedOrdersList({ refreshKey, focusOrderId, onUnpacked }: {
                     </Link>
                   )}
                 </div>
-                {r.codMismatch && (
+                {r.reason && (
+                  <p className="text-small text-danger flex items-start gap-1.5" data-testid="packed-reason-hint">
+                    <AlertTriangle size={14} strokeWidth={2} className="mt-0.5 flex-shrink-0" />
+                    <span>{r.reason === 'cancelled' ? t('fulfill.packed.cancelledHint') : t('fulfill.packed.deletedHint')}</span>
+                  </p>
+                )}
+                {r.codMismatch && !r.reason && (
                   <p className="text-small text-warning-text flex items-start gap-1.5" data-testid="packed-cod">
                     <AlertTriangle size={14} strokeWidth={2} className="mt-0.5 flex-shrink-0" />
                     <span>{t('fulfill.packed.cod', { bosta: money(r.bostaCod), order: money(r.orderCod) })}</span>
@@ -144,7 +161,8 @@ export function PackedOrdersList({ refreshKey, focusOrderId, onUnpacked }: {
               </div>
               {canUnpack && (
                 <div className="flex-shrink-0">
-                  <Button size="sm" variant="secondary" iconStart={PackageOpen} onClick={() => setUnpacking(r)}>
+                  <Button size="sm" variant={r.reason ? 'primary' : 'secondary'} iconStart={PackageOpen}
+                    onClick={() => setUnpacking(r)}>
                     {t('fulfill.unpack.button')}
                   </Button>
                 </div>
@@ -159,7 +177,8 @@ export function PackedOrdersList({ refreshKey, focusOrderId, onUnpacked }: {
           onClose={() => setUnpacking(null)}
           onUnpacked={res => {
             setUnpacking(null)
-            setDone(t('fulfill.unpack.done', { number: res.orderNumber ?? unpacking.orderNumber ?? '' }))
+            const n = res.orderNumber ?? unpacking.orderNumber ?? ''
+            setDone(res.status === 'cancelled' ? t('fulfill.unpack.cancelledDone', { number: n }) : t('fulfill.unpack.done', { number: n }))
             setReload(k => k + 1)
             onUnpacked?.()
           }}
