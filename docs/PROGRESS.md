@@ -4,6 +4,43 @@
 
 ## Current state
 
+**"Use phone" missing on a station tablet + transferCommandRequest 401 (prod bug 2026-11-30; branch
+`claude/dreamy-knuth-t1vh77` off main 197f96b, rebased onto e347649; frontend only, NO backend / migration; main
+fast-forwarded to it 2026-11-30 (no merge commit); NOT deployed).**
+- **Symptom:** worker "ziad", station mode on two tablets: one pack session header had "Use phone", the other no phone
+  control at all.
+- **Root cause (Step 0):** `PhoneScanButton` renders nothing while `pairing` is null, and `PhoneScanProvider` loaded the
+  status once with `.catch(() => {})` — any failed load (5xx, a deploy restart, a network blip, an expired token) left
+  it null until the next PIN switch / reload. The load went through `transferCommandRequest`, which (unlike `request()`
+  / `authFetch()`) had no 401 → refresh → retry. NOT the "idle tablet remounts per route" theory: route-to-route
+  navigation batches PhoneControl's setActive(false)/(true) (no reload — verified), and in station mode the load
+  follows a PIN switch with a fresh token. The one path that reloads with the in-memory token: a `<Navigate>` redirect
+  route outside RequireAuth (`/`, `/catalog`, `/tag-stock`, `/connections`, `/users`, `/locations`,
+  `/shopify-inventory`, `*`, PutAway's missing-param redirect) — now harmless (fix 1 refreshes, fix 2 falls back).
+- **Fix 1 — `transferCommandRequest` goes through `authFetch`** (requestReadable's pattern: credentials 'include',
+  Content-Type + caller headers; TransferCommandError body parsing and 204 / content-length 0 unchanged). All 49
+  callers (pack session, station pairing / relay outcome, transfers, Lookup exchange, booking / Shopify sync, customer
+  fees, Shopify connect, Traced location) now refresh once and retry once on a 401 — safe for POSTs: on these
+  endpoints a 401 only comes from the JWT filter (no business 401 reachable — checked every UNAUTHORIZED in src/main).
+  **Behaviour change:** a dead session on these calls now goes to /login like `request()` (before: `401: ` shown in
+  the screen); a refresh that returns another user → B10 reload, no retry. Also fixes a pack scan failing with `401:`
+  after 30 idle minutes on the full-screen pack session.
+- **Fix 2 — PhoneScanProvider:** a failed status load → `NONE('status_unavailable')` (`STATUS_UNAVAILABLE`) so "Use
+  phone" always renders, then retries at 5 s, 15 s, 30 s, then every 60 s until one succeeds; stops on success,
+  `active` false, worker / device id change, or a worker action (startPairing / unpair → `stopStatusRetry`). A retry's
+  answer replaces ONLY the fallback (functional setState + the stop flag — each guard alone is enough; e is red only
+  with both removed). Timers cleared on cleanup. No focus refetch, no polling after a successful load.
+- **Tests:** `phoneStatusRecovery.test.tsx` (12): a, b, g1–g3 red without fix 1; c, d, d2, e, f, f2 red without fix
+  2; g4 (409 → TransferCommandError) is the contract control. f / f2 red without the cleanup stop. Test e uses
+  `vi.useFakeTimers({ shouldAdvanceTime: true })`: Testing Library's async wrapper around a user-event click waits on a
+  setTimeout(0) it only advances for jest fake timers, so with plain vitest fake timers the click never returns.
+- **Verify:** tsc + vite build clean; vitest (TZ=Africa/Cairo) 294 files / 2,470 passed (baseline 2,458 + 12; the
+  known bazarC1 "network failure" test passed in this full run though it failed alone before); browser suite on
+  Chromium only (this container has no WebKit; project Playwright pointed at /opt/pw-browsers/chromium via a temp
+  config, deleted): 28 files / 227 passed, the 3 known `tourState.ts:75` unhandled errors.
+- **Gotcha:** this container runs UTC — 7 pickPlaces / putAwayLists snapshot tests fail unless `TZ=Africa/Cairo`.
+- **Next up:** Marawan deploys; then confirm on the tablet that lost the button.
+
 **Bazar wording + small fixes (ClickUp 123ru7v3ayc, 2026-11-30; branch `fix/bazar-wording` off origin/main caf7835f, rebased onto f303a656,
 worktree ../trace-bazar-wording; NO migration; committed on the branch, merged to main 6b5f5986; deployed and live-checked 2026-11-30).** 17 items from the
 2026-11-27 help-guide reports; Step 0 + decisions approved 2026-11-30.

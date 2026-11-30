@@ -2486,16 +2486,16 @@ export class TransferCommandError extends Error {
   }
 }
 
+// Goes through authFetch (2026-11-30, "Use phone" missing): an expired access token is refreshed once and the call
+// retried once with the new token, /login when the refresh fails, the B10 SessionChangedError guard (never retried as
+// another user). Before, a 401 here was thrown as-is — a station tablet's pairing-status load or a pack scan after
+// 30 min failed instead of refreshing. A 401 on these endpoints comes only from the JWT filter (the server didn't run
+// the call), so the one retry is safe for POST / PUT / DELETE too.
 async function transferCommandRequest<T>(path: string, opts: RequestInit = {}): Promise<T> {
-  const token = getAccessToken()
-  const res = await fetch(`${BASE}${path}`, {
+  const res = await authFetch(path, {
     ...opts,
     credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(opts.headers as Record<string, string> ?? {}),
-    },
+    headers: { 'Content-Type': 'application/json', ...(opts.headers as Record<string, string> | undefined) },
   })
   if (!res.ok) {
     const body = await res.json().catch(() => null) as
