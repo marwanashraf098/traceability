@@ -333,9 +333,11 @@ public class StockTakeService {
      * - in snapshot, disagrees -> "condition_mismatch"
      * - not in snapshot, piece's CURRENT live status is 'lost' -> "unexpected_resurfaced"
      *   (system thought it was gone; it just got scanned, so it's physically present)
-     * - not in snapshot, not lost (e.g. a different variant under a variant-subset scope,
-     *   or created after the snapshot) -> "out_of_scope" — a real outcome the spec's three
-     *   named buckets don't enumerate but a blind scanner will still hit.
+     * - not in snapshot, received while the count was open (StockTakeDrift.receivedDuringCount)
+     *   -> "match" / "condition_mismatch" against its LIVE status (123ru7v2cc0)
+     * - not in snapshot, not lost (e.g. a different variant under a variant-subset scope)
+     *   -> "out_of_scope" — a real outcome the spec's three named buckets don't enumerate but a
+     *   blind scanner will still hit.
      */
     private String classify(UUID sessionId, String pieceId, String scannedCondition, String liveStatus) {
         UUID tenantId = TenantContext.require();
@@ -350,6 +352,13 @@ public class StockTakeService {
         }
         if ("lost".equals(liveStatus)) {
             return "unexpected_resurfaced";
+        }
+        // 123ru7v2cc0 (D1): a piece that arrived while the count was open is expected — judged against its LIVE status
+        // (it has no status at open). StockTakeDrift is the one rule.
+        if (Boolean.TRUE.equals(jdbc.queryForObject(StockTakeDrift.IS_RECEIVED_SQL, Boolean.class,
+                sessionId, tenantId, pieceId))) {
+            String expectedCondition = "damaged".equals(liveStatus) ? "damaged" : "good";
+            return expectedCondition.equals(scannedCondition) ? "match" : "condition_mismatch";
         }
         return "out_of_scope";
     }

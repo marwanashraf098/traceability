@@ -798,6 +798,7 @@
     "empty": "No receiving sessions yet",
     "back": "Back to Sessions",
     "untitled": "Untitled Session",
+    "activeStockTake": "A stock take is open at {{location}}. Pieces you receive now are added to it — scan them before you finalize.",
     "create": "Create Session",
     "location": "Location",
     "reference": "Reference (PO #)",
@@ -3985,6 +3986,14 @@
         "unexpected_finds": "Unexpected finds"
       },
       "bucketEmpty": "Nothing in this bucket",
+      "moved": {
+        "title": "Moved or received during the count",
+        "hint": "These pieces moved or arrived while you were counting, so they won't be marked lost. Scan any that are on the shelf to count them.",
+        "whyMoved": "Moved during the count",
+        "whyReceived": "Received during the count",
+        "scanToCount": "Scan to count",
+        "openInLookup": "Open in Lookup"
+      },
       "applyDamaged": "Apply — mark damaged",
       "terminalFlag": "Scanned good, recorded damaged",
       "terminalTooltip": "Reinstating a damaged piece requires manager review out of band",
@@ -4001,6 +4010,8 @@
         "damageCorrections": "{{count}} piece(s) scanned as damaged will be marked damaged.",
         "founds": "{{count}} lost piece(s) were found and go back into stock (Shopify +{{shopify}}).",
         "driftSkipped": "{{count}} piece(s) changed status during the count and are left as they are.",
+        "movedOrReceivedCount": "{{count}} piece(s):",
+        "movedOrReceived": "These pieces moved or arrived while you were counting, so they won't be marked lost.",
         "typedPrompt": "Coverage is {{coverage}}% (below {{minCoverage}}%) or more than {{maxShare}}% of the stock would be written off. Type {{count}} to confirm.",
         "typedLabel": "Number of pieces to write off",
         "zeroScans": "Nothing was scanned in this count — it can't be finalized. Scan the shelf first, or cancel the count.",

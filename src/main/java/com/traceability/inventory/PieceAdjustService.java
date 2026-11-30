@@ -91,6 +91,18 @@ public class PieceAdjustService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void adjustPiece(String pieceId, String toStatusStr, String reason,
                              String note, UUID actorUserId) {
+        adjustPiece(pieceId, toStatusStr, reason, note, actorUserId, null);
+    }
+
+    /**
+     * Same, from a stock take (its Apply damaged / finalize damage corrections): the event's metadata carries the
+     * session's id ({@code session_id}), so StockTakeDrift never reads the stock take's own change as "moved during
+     * the count" (123ru7v2cc0). {@code stockTakeSessionId} null = exactly {@link #adjustPiece(String, String, String,
+     * String, UUID)}.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void adjustPiece(String pieceId, String toStatusStr, String reason,
+                             String note, UUID actorUserId, UUID stockTakeSessionId) {
         UUID tenantId = TenantContext.require();
 
         if (!ADJUST_TARGET_STATUSES.contains(toStatusStr)) {
@@ -162,6 +174,7 @@ public class PieceAdjustService {
         // Claim-before-call in THIS transaction (keyed by the damage event id, written into the
         // piece event); sent after commit — a rolled-back adjustment never reaches Shopify.
         Map<String, Object> extra = new LinkedHashMap<>();
+        if (stockTakeSessionId != null) extra.put("session_id", stockTakeSessionId.toString());
         Long claimId = null;
         if (current == PieceStatus.AVAILABLE && toStatus == PieceStatus.DAMAGED) {
             String damageEventId = UUID.randomUUID().toString();

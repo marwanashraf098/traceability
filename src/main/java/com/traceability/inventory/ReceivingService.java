@@ -450,6 +450,24 @@ public class ReceivingService {
         if (MODE_FACTORY.equals(session.get("mode")) && factoryReceiving != null) {
             session.put("factory", factoryReceiving.progress(tenantId, sessionId, (UUID) session.get("label_run_id")));
         }
+        // 123ru7v2cc0: a stock take open at this session's location — the pieces received now join it (StockTakeDrift),
+        // so the screen warns before finalize (non-blocking). Present only while the session isn't finalized and a take
+        // is open there.
+        if (!"finalized".equals(session.get("status")) && session.get("location_id") != null) {
+            jdbc.query(
+                "SELECT s.id, s.opened_at, l.name AS location_name FROM stock_take_sessions s " +
+                "LEFT JOIN locations l ON l.id = s.location_id AND l.tenant_id = s.tenant_id " +
+                "WHERE s.tenant_id = ? AND s.location_id = ? AND s.status = 'open' " +
+                "ORDER BY s.opened_at DESC, s.id DESC LIMIT 1",
+                rs -> {
+                    Map<String, Object> take = new LinkedHashMap<>();
+                    take.put("sessionId", rs.getObject("id", UUID.class));
+                    take.put("openedAt", rs.getObject("opened_at", java.time.OffsetDateTime.class));
+                    take.put("locationName", rs.getString("location_name"));
+                    session.put("activeStockTake", take);
+                },
+                tenantId, session.get("location_id"));
+        }
         return session;
     }
 

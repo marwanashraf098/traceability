@@ -2270,6 +2270,10 @@ export interface StockTakePieceRow {
   /** This session's finalize wrote the piece off / brought it back (the finalized review's lists). */
   writtenOffHere?: boolean
   foundHere?: boolean
+  /** 123ru7v2cc0: scanned piece that arrived while the count was open (counted against its live status). */
+  receivedDuringCount?: boolean
+  /** Rows of movedOrReceivedDuringCount only: moved since open (D2) or received during the count (D1). */
+  why?: 'moved' | 'received'
 }
 
 export interface StockTakeVariantRollup {
@@ -2323,6 +2327,8 @@ export interface StockTakeFinalizePlan {
   founds: number
   foundIncrements: number
   driftSkipped: number
+  /** 123ru7v2cc0: unscanned pieces that moved or arrived during the count — never written off. */
+  movedOrReceivedDuringCount?: number
   alreadyWrittenOff: number
   shopifyDecrement: number
   byVariant: StockTakeFinalizeVariant[]
@@ -2344,6 +2350,8 @@ export interface StockTakeReconciliation {
   completeCount: boolean
   coveragePercent: number
   buckets: Record<string, StockTakePieceRow[]>
+  /** 123ru7v2cc0 (D3): "Moved or received during the count" — never written off, no Shopify call. */
+  movedOrReceivedDuringCount?: StockTakePieceRow[]
   /** variance = expectedOnShelf − counted: positive means pieces are short. */
   variantRollup: StockTakeVariantRollup[]
   /** Present while the session is open. */
