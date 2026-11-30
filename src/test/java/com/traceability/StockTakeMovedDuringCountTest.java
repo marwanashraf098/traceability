@@ -177,7 +177,7 @@ class StockTakeMovedDuringCountTest {
 
         post(t, "/api/v1/pieces/" + sold + "/not-sold", Map.of());
         assertThat(movedIds(reconciliation(t, session), "received")).as("r1c").containsExactly(sold);
-        assertThat(scan(t, session, sold, "good")).containsEntry("classification", "match");
+        assertThat(scan(t, session, sold, "good")).as("r1c: scanned → counted").containsEntry("classification", "match");
     }
 
     // ── r2 ───────────────────────────────────────────────────────────────────
@@ -378,10 +378,12 @@ class StockTakeMovedDuringCountTest {
         attest(t, session);
 
         Map<String, Object> rec = reconciliation(t, session);
+        Map<String, Object> plan = (Map<String, Object>) rec.get("finalizePlan");
+        // First: finalize would NOT write it off (before 123ru7v2cc0 it did — writeOffs 1).
+        assertThat(plan.get("writeOffs")).as(tag + ": not a write-off").isEqualTo(0);
+        assertThat(plan).as(tag).containsEntry("movedOrReceivedDuringCount", 1);
         assertThat(movedIds(rec, "moved")).as(tag + ": in the section").containsExactly(p);
         assertThat(bucketIds(rec, "on_shelf_uncounted")).as(tag + ": not 'uncounted'").doesNotContain(p);
-        Map<String, Object> plan = (Map<String, Object>) rec.get("finalizePlan");
-        assertThat(plan).as(tag).containsEntry("writeOffs", 0).containsEntry("movedOrReceivedDuringCount", 1);
 
         finalizeSession(t, session, null);
         assertThat(status(p)).as(tag + ": not written off").isEqualTo("available");
@@ -446,7 +448,7 @@ class StockTakeMovedDuringCountTest {
 
     @SuppressWarnings("unchecked")
     private List<Object> movedIds(Map<String, Object> rec, String why) {
-        List<Map<String, Object>> rows = (List<Map<String, Object>>) rec.get("movedOrReceivedDuringCount");
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) rec.getOrDefault("movedOrReceivedDuringCount", List.of());
         return rows.stream().filter(r -> why.equals(r.get("why"))).map(r -> r.get("pieceId")).toList();
     }
 
