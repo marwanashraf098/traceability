@@ -514,6 +514,7 @@ public class OverviewService {
             WHERE oi.tenant_id = ?
               AND o.placed_at >= ?
               AND o.status <> 'cancelled'::order_status
+              AND NOT """ + OrderStatusDeriver.cancelPendingSql("o") + """
             GROUP BY v.id, v.sku, v.title, pr.title, pr.image_url
             ORDER BY units DESC, v.sku ASC, v.id
             LIMIT ?

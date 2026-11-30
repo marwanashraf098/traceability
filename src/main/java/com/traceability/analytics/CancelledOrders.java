@@ -4,7 +4,8 @@ package com.traceability.analytics;
  * THE analytics cancelled-order rule (decision (c), approved 2026-11-27) — every analytics page, Booked and
  * Realized, reads these two fragments; never re-state the rule inline.
  *
- * An order is CANCELLED when Traced's status is 'cancelled' or Shopify cancelled it (orders.raw_cancelled).
+ * An order is CANCELLED when Traced's status is 'cancelled', Shopify cancelled it (orders.raw_cancelled), or a cancel
+ * is pending its unpack (OrderStatusDeriver.cancelPendingSql — still packed / awaiting_pickup, ClickUp 123ru7v3m7g).
  * A cancelled order is left out of analytics ONLY when it was cancelled BEFORE Bosta picked it up: no forward
  * Bosta leg of it (a Send — never a customer return pickup 25 or an exchange trip 30) was ever picked up
  * (collected_from_business_at, or a with_courier / returning / returned / delivered / lost history row), or
@@ -24,7 +25,8 @@ final class CancelledOrders {
 
     /** SQL true when the order {@code o} (an orders / merchant_orders alias) is cancelled. */
     static String cancelledSql(String o) {
-        return " (" + o + ".status = 'cancelled'::order_status OR " + o + ".raw_cancelled) ";
+        return " (" + o + ".status = 'cancelled'::order_status OR " + o + ".raw_cancelled OR "
+            + com.traceability.fulfillment.OrderStatusDeriver.cancelPendingSql(o) + ") ";
     }
 
     /**

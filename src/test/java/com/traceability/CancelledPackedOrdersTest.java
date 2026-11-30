@@ -63,6 +63,8 @@ import static org.mockito.Mockito.verifyNoInteractions;
  * Cancel pending everywhere else (follow-up, 2026-11-30) — a flagged order stays awaiting_pickup until unpacked:
  *   o1 — Orders list badge "Cancelled", Cancelled tab (not To ship), drawer "Cancelled"; an unflagged control keeps
  *        its "Label created" badge in To ship
+ *   o2 — analytics, finances and Overview top SKUs count it as cancelled from the moment it is flagged (no expected
+ *        COD, no units sold); the unflagged control is counted
  *
  * Fulfill search (S5) — server-side, each section's own predicate:
  *   s1 — packed list: "#3290", "3290", the raw label "N-07-<tn>", the bare tn, Arabic-Indic digits and stray spaces
@@ -240,6 +242,35 @@ class CancelledPackedOrdersTest {
             .isEqualTo("status.cancelled");
         assertThat(primaryKey(call(s.managerToken, HttpMethod.GET, "/api/v1/orders/" + control.id(), null).getBody()))
             .isEqualTo("status.label_created");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void o2_analyticsFinancesAndTopSkus_countAFlaggedOrderAsCancelled() {
+        Shop s = new Shop("O2");
+        String owner = jwt.issueAccessToken(s.f.user("Owner", "owner"), s.f.tenant, "owner");
+        Order flagged = s.awaitingPickup("#O2-1414");
+        s.awaitingPickup("#O2-1600");                     // control
+        call(s.managerToken, HttpMethod.POST, "/api/v1/fulfill/" + flagged.id() + "/cancel", Map.of());
+        assertThat(status(flagged.id())).isEqualTo("awaiting_pickup");
+        String period = "from=" + java.time.LocalDate.now(java.time.ZoneId.of("Africa/Cairo")).minusDays(29)
+            + "&to=" + java.time.LocalDate.now(java.time.ZoneId.of("Africa/Cairo"));
+
+        ResponseEntity<Map> fin = call(owner, HttpMethod.GET, "/api/v1/analytics/orders?" + period, null);
+        assertThat(fin.getStatusCode()).as(String.valueOf(fin.getBody())).isEqualTo(HttpStatus.OK);
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) fin.getBody().get("orders");
+        assertThat(rows).extracting(r -> r.get("name")).containsExactly("#O2-1600");
+        assertThat(rows.get(0).get("financialStatus")).as("control: COD still expected").isEqualTo("expected");
+
+        ResponseEntity<Map> sales = call(owner, HttpMethod.GET, "/api/v1/analytics/sales/variants?" + period, null);
+        assertThat(sales.getStatusCode()).as(String.valueOf(sales.getBody())).isEqualTo(HttpStatus.OK);
+        assertThat((List<Map<String, Object>>) sales.getBody().get("variants")).as("sold units: the control's only")
+            .hasSize(2).extracting(v -> v.get("soldUnits")).containsOnly(1);
+
+        ResponseEntity<List> top = rest.exchange("http://localhost:" + port + "/api/v1/overview/top-skus", HttpMethod.GET,
+            new HttpEntity<>(headers(owner)), List.class);
+        assertThat(top.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat((List<Map<String, Object>>) top.getBody()).extracting(r -> r.get("units")).containsOnly(1);
     }
 
     @SuppressWarnings("unchecked")
