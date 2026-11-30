@@ -5,7 +5,7 @@
 ## Current state
 
 **Bazar wording + small fixes (ClickUp 123ru7v3ayc, 2026-11-30; branch `fix/bazar-wording` off origin/main caf7835f, rebased onto f303a656,
-worktree ../trace-bazar-wording; NO migration; committed on the branch, NOT merged, NOT deployed).** 17 items from the
+worktree ../trace-bazar-wording; NO migration; committed on the branch, merged to main 6b5f5986; deployed and live-checked 2026-11-30).** 17 items from the
 2026-11-27 help-guide reports; Step 0 + decisions approved 2026-11-30.
 - **Text (EN + AR):** phone Close day / End event for a seller → `bazar.close.managersOnly` / new `bazar.end.managersOnly`
   (the sell error `notASeller` is unchanged); Remove-mode desc ("back online when you scan them back at the main
