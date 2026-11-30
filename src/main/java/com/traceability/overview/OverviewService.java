@@ -226,10 +226,10 @@ public class OverviewService {
 
         // guided_unpack
         all.addAll(jdbc.query(
-            "SELECT o.cancel_requested_at FROM warehouse_orders o " +
-            "WHERE o.tenant_id = ? AND o.cancel_requested_at IS NOT NULL " +
-            "  AND o.status IN ('packed'::order_status, 'self_pickup_pending'::order_status) " +
-            "  AND o.cancel_requested_at >= ?",
+            // Same rule and start time as ExceptionService.detectGuidedUnpack (ClickUp 123ru7v3m7g).
+            "SELECT " + com.traceability.inventory.ExceptionService.GUIDED_UNPACK_AT_SQL + " FROM warehouse_orders o " +
+            "WHERE o.tenant_id = ? AND " + com.traceability.inventory.PackedOrderService.NEEDS_UNPACK_SQL +
+            "  AND " + com.traceability.inventory.ExceptionService.GUIDED_UNPACK_AT_SQL + " >= ?",
             TS_MAPPER, tid, lower));
 
         // shopify_cancel_vs_inflight
@@ -514,6 +514,7 @@ public class OverviewService {
             WHERE oi.tenant_id = ?
               AND o.placed_at >= ?
               AND o.status <> 'cancelled'::order_status
+              AND NOT """ + OrderStatusDeriver.cancelPendingSql("o") + """
             GROUP BY v.id, v.sku, v.title, pr.title, pr.image_url
             ORDER BY units DESC, v.sku ASC, v.id
             LIMIT ?

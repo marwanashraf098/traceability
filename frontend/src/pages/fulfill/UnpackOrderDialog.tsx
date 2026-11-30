@@ -18,7 +18,9 @@ export function UnpackOrderDialog({ row, onClose, onUnpacked }: {
   onUnpacked: (r: UnpackOrderResult) => void
 }) {
   const { t, i18n } = useTranslation()
-  const [reason, setReason] = useState<UnpackReason>('customer_edited_order')
+  // A cancelled order (ClickUp 123ru7v3m7g): no reason to pick — it is "Order cancelled", and it stays cancelled.
+  const cancelled = row.reason === 'cancelled'
+  const [reason, setReason] = useState<UnpackReason>(cancelled ? 'order_cancelled' : 'customer_edited_order')
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<{ text: string; pickupSessionId: string | null } | null>(null)
@@ -48,12 +50,20 @@ export function UnpackOrderDialog({ row, onClose, onUnpacked }: {
   return (
     <Modal title={t('fulfill.unpack.title', { number })} onClose={onClose}>
       <div className="space-y-4" data-testid="unpack-dialog">
-        <p className="text-body text-primary">{t('fulfill.unpack.body', { count: row.pieces })}</p>
-        <p className="text-small text-muted">
-          {row.selfPickup ? t('fulfill.unpack.selfPickupNote') : t('fulfill.unpack.waybillNote')}
-        </p>
+        {cancelled ? (
+          <p className="text-body text-primary" data-testid="unpack-cancelled-body">
+            {t('fulfill.unpack.cancelledBody', { count: row.pieces, number })}
+          </p>
+        ) : (
+          <>
+            <p className="text-body text-primary">{t('fulfill.unpack.body', { count: row.pieces })}</p>
+            <p className="text-small text-muted">
+              {row.selfPickup ? t('fulfill.unpack.selfPickupNote') : t('fulfill.unpack.waybillNote')}
+            </p>
+          </>
+        )}
 
-        {row.codMismatch && (
+        {row.codMismatch && !cancelled && (
           <p className="text-small text-warning-text bg-warning/[0.10] border border-warning/[0.25] rounded-lg px-3 py-2 flex items-start gap-2"
             data-testid="unpack-cod">
             <AlertTriangle size={14} strokeWidth={2} className="mt-0.5 flex-shrink-0" />
@@ -61,7 +71,7 @@ export function UnpackOrderDialog({ row, onClose, onUnpacked }: {
           </p>
         )}
 
-        <fieldset className="space-y-2">
+        {!cancelled && <fieldset className="space-y-2">
           <legend className="text-small font-semibold text-primary mb-1">{t('fulfill.unpack.reasonLabel')}</legend>
           {REASONS.map(r => (
             <label key={r}
@@ -82,7 +92,7 @@ export function UnpackOrderDialog({ row, onClose, onUnpacked }: {
               <p className="text-caption text-muted text-end">{t('fulfill.unpack.noteCount', { count: note.length })}</p>
             </div>
           )}
-        </fieldset>
+        </fieldset>}
 
         {error && (
           <div data-testid="unpack-error">

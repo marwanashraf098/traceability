@@ -312,7 +312,11 @@ class UnpackOrderTest {
         Order cancel = s.order("#G-CANCEL", false);
         s.pack(cancel);
         jdbc.update("UPDATE orders SET cancel_requested_at = now() WHERE id = ?", cancel.id());
-        refused(s, cancel, "CANCEL_REQUESTED");
+        // ClickUp 123ru7v3m7g (approved 2026-11-30): a cancel-requested order is unpacked and ends 'cancelled'
+        // (was refused CANCEL_REQUESTED).
+        ResponseEntity<Map> cancelOk = s.unpack(s.managerToken, cancel, Map.of());
+        assertThat(cancelOk.getStatusCode()).as("#G-CANCEL → " + cancelOk.getBody()).isEqualTo(HttpStatus.OK);
+        assertThat(cancelOk.getBody().get("status")).isEqualTo("cancelled");
 
         Order lookupEx = s.order("#G-LOOKUP", false);
         s.pack(lookupEx);

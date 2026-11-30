@@ -212,7 +212,9 @@ public class EmbeddedController {
         record StatusRow(String orderStatus, OrderStatusDeriver.DerivedOrderStatus derived, boolean shippedElsewhere) {}
 
         List<StatusRow> rows = tx.execute(txs -> jdbc.query("""
-                SELECT o.status, o.not_traced_at, o.shipping_carrier_class,
+                SELECT o.status,
+                       """ + OrderStatusDeriver.cancelPendingSql("o") + """
+                        AS cancel_pending, o.not_traced_at, o.shipping_carrier_class,
                        s.internal_state            AS delivery_state,
                        COALESCE(s.failed_delivery_attempts, 0) AS failed_delivery_attempts,
                        COALESCE(s.number_of_attempts, 0)       AS number_of_attempts,
@@ -258,7 +260,7 @@ public class EmbeddedController {
                     String orderStatus = rs.getString("status");
                     Timestamp notTracedAt = rs.getTimestamp("not_traced_at");
                     var derived = OrderStatusDeriver.derive(
-                            orderStatus,
+                            OrderStatusDeriver.statusForDerive(orderStatus, rs.getBoolean("cancel_pending")),
                             rs.getString("delivery_state"),
                             rs.getObject("max_progress_rank", Integer.class),
                             rs.getInt("number_of_attempts"),
@@ -351,6 +353,8 @@ public class EmbeddedController {
     public List<EmbeddedOrderRow> ordersList() {
         return tx.execute(txs -> jdbc.query("""
                 SELECT o.id, o.number, o.customer_name, o.customer_phone, o.status,
+                       """ + OrderStatusDeriver.cancelPendingSql("o") + """
+                        AS cancel_pending,
                        o.cod_amount, o.placed_at, o.not_traced_at,
                        (e.id IS NOT NULL) AS is_exchange,
                        s.internal_state            AS delivery_state,
@@ -400,7 +404,7 @@ public class EmbeddedController {
                     String orderStatus = rs.getString("status");
                     Timestamp notTracedAt = rs.getTimestamp("not_traced_at");
                     var derived = OrderStatusDeriver.derive(
-                            orderStatus,
+                            OrderStatusDeriver.statusForDerive(orderStatus, rs.getBoolean("cancel_pending")),
                             rs.getString("delivery_state"),
                             rs.getObject("max_progress_rank", Integer.class),
                             rs.getInt("number_of_attempts"),

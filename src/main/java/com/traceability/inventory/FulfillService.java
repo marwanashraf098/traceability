@@ -1356,8 +1356,13 @@ public class FulfillService {
                 "Pieces will be released once the courier returns them.");
         }
 
-        // Post-pack: all pieces are physically in a box
-        if ("packed".equals(status) || "self_pickup_pending".equals(status)) {
+        // Post-pack: all pieces are physically in a box. awaiting_pickup is post-pack too (ClickUp 123ru7v3m7g,
+        // approved 2026-11-30): before, it fell through to the pre-pack branch below, which set the order 'cancelled'
+        // with its packed allocations and awaiting_pickup pieces left in place — stuck, off every list. An order with
+        // packed pieces is never set straight to 'cancelled': it is flagged (cancel_requested_at) and shows on
+        // "Packed, not picked up" as Cancelled until it is unpacked; the unpack sets it 'cancelled'. Both callers —
+        // the Shopify orders/cancelled webhook and Traced's Cancel button — come through here.
+        if ("packed".equals(status) || "self_pickup_pending".equals(status) || "awaiting_pickup".equals(status)) {
             Integer packedCount = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM allocations a " +
                 "JOIN order_items oi ON oi.id = a.order_item_id " +
@@ -1425,8 +1430,10 @@ public class FulfillService {
         Integer check = jdbc.queryForObject(
             "SELECT COUNT(*) FROM warehouse_orders " +
             "WHERE id = ? AND tenant_id = ? " +
-            "  AND cancel_requested_at IS NOT NULL " +
-            "  AND status IN ('packed'::order_status, 'self_pickup_pending'::order_status)",
+            "  AND ((cancel_requested_at IS NOT NULL " +
+            "        AND status IN ('packed'::order_status, 'self_pickup_pending'::order_status, 'awaiting_pickup'::order_status)) " +
+            // A cancelled order still holding packed pieces (the pre-fix awaiting_pickup cancel, ClickUp 123ru7v3m7g).
+            "       OR status = 'cancelled'::order_status)",
             Integer.class, orderId, tenantId);
         if (check == null || check == 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
@@ -1434,8 +1441,8 @@ public class FulfillService {
         }
 
         List<Map<String, Object>> allocs = jdbc.queryForList(
-            "SELECT a.id FROM allocations a " +
-            "JOIN order_items oi ON oi.id = a.order_item_id " +
+            "SELECT a.id, p.status::text AS piece_status FROM allocations a " +
+            "JOIN order_items oi ON oi.id = a.order_item_id JOIN pieces p ON p.id = a.piece_id " +
             "WHERE a.piece_id = ? AND oi.order_id = ? AND a.status = 'packed' AND a.tenant_id = ?",
             pieceId, orderId, tenantId);
         if (allocs.isEmpty()) {
@@ -1444,8 +1451,12 @@ public class FulfillService {
         }
 
         UUID allocId = (UUID) allocs.get(0).get("id");
+        // awaiting_pickup:available is an existing ledger edge; any other state is expected as PACKED so the ledger's
+        // race guard refuses it.
+        PieceStatus from = "awaiting_pickup".equals(allocs.get(0).get("piece_status"))
+            ? PieceStatus.AWAITING_PICKUP : PieceStatus.PACKED;
 
-        ledger.transition(pieceId, PieceStatus.PACKED, PieceStatus.AVAILABLE,
+        ledger.transition(pieceId, from, PieceStatus.AVAILABLE,
             "unpacked", actorUserId,
             new TransitionContext(orderId, null, null, null, null));
 
@@ -1474,7 +1485,7 @@ public class FulfillService {
     // ── Unpack a whole order, then repack it (unpack-order S3, approved 2026-10-31) ──
 
     /** The reasons a manager can give; stored in each piece event's metadata and the audit row. */
-    public static final List<String> UNPACK_REASONS = List.of("customer_edited_order", "packed_wrong_item", "other");
+    public static final List<String> UNPACK_REASONS = List.of("customer_edited_order", "packed_wrong_item", "other", "order_cancelled");
     static final int UNPACK_NOTE_MAX = 200;
     private static final com.fasterxml.jackson.databind.ObjectMapper UNPACK_JSON = new com.fasterxml.jackson.databind.ObjectMapper();
 
@@ -1493,8 +1504,15 @@ public class FulfillService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public UnpackOrderResult unpackOrder(UUID orderId, UUID actorUserId, String reasonCode, String note) {
         UUID tenantId = TenantContext.require();
-        String reason = reasonCode == null || reasonCode.isBlank() ? "customer_edited_order" : reasonCode.trim();
+        String reason = reasonCode == null || reasonCode.isBlank() ? null : reasonCode.trim();
         String cleanNote = note == null || note.isBlank() ? null : note.strip();
+        if (reason == null) {
+            // Default: "Order cancelled" for a cancelled order (ClickUp 123ru7v3m7g), else "Customer edited the order".
+            // queryForList: an unknown / other tenant's order has no row here — the 404 below still decides it.
+            reason = jdbc.queryForList(
+                "SELECT " + PackedOrderService.ORDER_CANCELLED_SQL + " FROM warehouse_orders o WHERE o.id = ? AND o.tenant_id = ?",
+                Boolean.class, orderId, tenantId).contains(Boolean.TRUE) ? "order_cancelled" : "customer_edited_order";
+        }
         if (!UNPACK_REASONS.contains(reason) || ("other".equals(reason)
                 && (cleanNote == null || cleanNote.length() > UNPACK_NOTE_MAX))) {
             throw new UnpackOrderException(UnpackOrderException.Code.BAD_REASON,
@@ -1525,18 +1543,22 @@ public class FulfillService {
         if (!UNPACKABLE_STATUSES.contains(status)) {
             throw notPacked(n);
         }
-        if (order.get("cancel_requested_at") != null) {
-            throw new UnpackOrderException(UnpackOrderException.Code.CANCEL_REQUESTED,
-                "Order " + n + " is being cancelled. Unpack its pieces from the cancellation on Pick & Pack instead.",
-                "الطلب " + n + " قيد الإلغاء. فُكّ قطعه من شاشة الإلغاء في التجهيز والتغليف بدلاً من ذلك.");
-        }
+        // ClickUp 123ru7v3m7g (approved 2026-11-30): a cancelled / cancel-requested order is unpacked here too and ENDS
+        // 'cancelled' — never back in the pick queue. Before, a cancel request refused (CANCEL_REQUESTED) and a
+        // 'cancelled' status refused (NOT_PACKED), so its pieces had no way back. Same definition as the packed list.
+        boolean cancelled = Boolean.TRUE.equals(jdbc.queryForObject(
+            "SELECT " + PackedOrderService.ORDER_CANCELLED_SQL + " FROM warehouse_orders o WHERE o.id = ? AND o.tenant_id = ?",
+            Boolean.class, orderId, tenantId));
+        if ("cancelled".equals(status) && !cancelled) throw notPacked(n);
         // Clauses 1 + 2 of OrderLineFreeze, single-order form (incident 2026-11-25: never a tenant-wide plan).
         if (OrderLineFreeze.hasLeftCustody(jdbc, orderId, tenantId)) {
             throw new UnpackOrderException(UnpackOrderException.Code.LEFT_CUSTODY,
                 "Order " + n + " has already left with the courier. It can't be unpacked.",
                 "الطلب " + n + " خرج بالفعل مع شركة الشحن. لا يمكن فكّه.");
         }
-        if (!selfPickup) {
+        // A cancelled order never ships, so its waybill's state doesn't decide anything (LEFT_CUSTODY above still
+        // refuses when a piece left); the waybill check below is for an order going back to the queue.
+        if (!selfPickup && !cancelled) {
             // The newest forward leg (UUIDv4 is not time-ordered — created_at, id only as the tie-break). Ended or
             // deleted at the courier → unpacking would put the order outside the pickable gate, hidden everywhere.
             List<Map<String, Object>> leg = jdbc.queryForList(
@@ -1625,6 +1647,30 @@ public class FulfillService {
             throw new IllegalStateException("Released " + released + " of " + packed.size() + " packed allocations");
         }
 
+        if (cancelled) {
+            // Cancelled (ClickUp 123ru7v3m7g): the order ends 'cancelled' — a terminal status, outside every pickable
+            // and pickup gate — its cancel flag cleared like the guided unpack's last piece.
+            int done = jdbc.update(
+                "UPDATE warehouse_orders SET status = 'cancelled'::order_status, cancel_requested_at = NULL, " +
+                "       locked_by = NULL, locked_at = NULL, shopify_edit_conflict_at = NULL, shopify_edit_conflict_diff = NULL " +
+                "WHERE id = ? AND tenant_id = ? AND status::text IN ('packed', 'awaiting_pickup', 'self_pickup_pending', 'cancelled')",
+                orderId, tenantId);
+            if (done != 1) throw new IllegalStateException("Order " + orderId + " changed status during unpack");
+            removeFromPickupManifest(orderId, tenantId);
+            Map<String, Object> audit = new LinkedHashMap<>();
+            audit.put("reason", reason);
+            if (cleanNote != null) audit.put("note", cleanNote);
+            audit.put("previousStatus", status);
+            audit.put("cancelled", true);
+            audit.put("pieceIds", pieceIds);
+            // Never silent: no Shopify write — packing never changed Shopify, and a Shopify cancel already released or
+            // restocked the units itself (an unpack is not a return restock, so no +1 is ever queued).
+            audit.put("shopify", SHOPIFY_UNPACK_NO_WRITE);
+            if (order.get("edit_diff") != null) audit.put("shopifyEditDiff", order.get("edit_diff"));
+            auditService.record(actorUserId, "order_unpacked", "order", orderId.toString(), audit);
+            return new UnpackOrderResult(orderId, number, pieceIds.size(), status, "cancelled", selfPickup);
+        }
+
         // APPROVED BACKWARD ORDER-STATUS WRITE (Marawan, 2026-10-31, unpack-order decision 1): packed /
         // awaiting_pickup / self_pickup_pending → 'new'. This is the ONLY code path allowed to move an order back to
         // a pickable status (OrderStatusBackwardWriteGuardTest); 'new' + the kept is_self_pickup puts it back in the
@@ -1652,7 +1698,10 @@ public class FulfillService {
         return new UnpackOrderResult(orderId, number, pieceIds.size(), status, "new", selfPickup);
     }
 
-    private static final Set<String> UNPACKABLE_STATUSES = Set.of("packed", "awaiting_pickup", "self_pickup_pending");
+    private static final Set<String> UNPACKABLE_STATUSES = Set.of("packed", "awaiting_pickup", "self_pickup_pending", "cancelled");
+
+    /** Audit value on an unpack of a cancelled order: no Shopify write, and why. */
+    public static final String SHOPIFY_UNPACK_NO_WRITE = "no_write: packing never changed Shopify";
 
     private static UnpackOrderException notPacked(String n) {
         return new UnpackOrderException(UnpackOrderException.Code.NOT_PACKED,
@@ -1964,7 +2013,7 @@ public class FulfillService {
             String message,
             int    remainingPacked) {}
 
-    /** Unpack-order S3: what unpackOrder did. status is always 'new' (is_self_pickup unchanged). */
+    /** Unpack-order S3: what unpackOrder did. status is 'new' (is_self_pickup unchanged), or 'cancelled' for a cancelled order. */
     public record UnpackOrderResult(UUID orderId, String orderNumber, int pieces, String previousStatus,
                                     String status, boolean selfPickup) {}
 
