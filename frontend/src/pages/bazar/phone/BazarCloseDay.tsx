@@ -67,7 +67,7 @@ function CloseScreen({ live }: { live: BazarLive }) {
   if (!managesBazar()) {
     return (
       <PhoneFrame testId="bazar-close-day" header={header}>
-        <p className="text-body text-muted">{t('bazar.sellError.notASeller')}</p>
+        <p className="text-body text-muted">{t('bazar.close.managersOnly')}</p>
       </PhoneFrame>
     )
   }

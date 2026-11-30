@@ -4,6 +4,48 @@
 
 ## Current state
 
+**Bazar wording + small fixes (ClickUp 123ru7v3ayc, 2026-11-30; branch `fix/bazar-wording` off origin/main caf7835f, rebased onto f303a656,
+worktree ../trace-bazar-wording; NO migration; committed on the branch, NOT merged, NOT deployed).** 17 items from the
+2026-11-27 help-guide reports; Step 0 + decisions approved 2026-11-30.
+- **Text (EN + AR):** phone Close day / End event for a seller → `bazar.close.managersOnly` / new `bazar.end.managersOnly`
+  (the sell error `notASeller` is unchanged); Remove-mode desc ("back online when you scan them back at the main
+  warehouse"); whoScans ("Owners and managers scan leftovers back…" — the Leftovers panel is reachable only from
+  owner / manager screens); damagedBody (they come home when the transfer closes, scanning optional — U1a); cart empty
+  says **Charge** (the real button) and "pick from the products"; sellers.none (the ticked roles sell too); wizard
+  start card CTA "Get your products ready" / «جهّز منتجاتك»; send-by-count footnote = stock WITHOUT a label (U1c).
+  `bazar.cart.complete` is unused but kept (approved).
+- **Arabic canon (bazar keys + bazar help only):** البازار (not الفعالية), النقل / عملية النقل (not التحويل — matches the
+  nav «عمليات النقل»), المستودع (not المخزن), Latin "Shopify", Mark as sent = «تأكيد الإرسال» / «تأكيد إرسال N قطعة»,
+  «الإعدادات › الاتصالات» (also ar 2241 + 3175 outside bazar, approved), MSA (newStock hint / block, wizard
+  nothingChanges were colloquial). «الفرق» kept for the price column. `bazar-setup-new-stock.md` line 14 still quotes
+  the onboarding screen's own labels (colloquial, «عنوان المخزن») — those aren't bazar strings.
+- **Display / logic:** Keep mode — wizard Ready hint uses `sendHintKeep`, New bazar step 2 reads `s2dKeep` ("Online stock
+  doesn't change"). Over-only closed day: `format.dayDisplayStatus(status, over_total)` → 'closed_over' (display only,
+  backend status values unchanged), amber — Close day badge "Closed · X over", report / Live "yesterday" chip "Over",
+  bazar overview "Closed · over"; day-level "Short" → "Not received"; AR balanced = «مطابق». The report reads
+  `GET /days` for the over amounts only when a day is closed_balanced (sales_by_day has no close; a failed read leaves
+  the chip as is). Wizard Barcodes: the store's `labelSize` from `GET /tenant/settings` ("Label size: 40 × 25 mm",
+  60x12 = `settings.labelSizeRatTail`); hidden while loading / on error, never a default. Sell back link:
+  `r1/parts.useIsWide()` (≥ 1024 px; no matchMedia = not wide) AND managesBazar → `/bazar/:id` "Back to the bazar";
+  workers and narrow screens keep Home. Undo unchanged (8 s card, 2 min in Earlier today — approved).
+- **Backend (only these two):** `BazarReportService` `days_not_closed` = the days list's `needs_close` (End event's one
+  rule — a day with no money isn't counted); `sales_by_day` unchanged. `BazarSaleService.lookupPiece` adds `variant_id`
+  (only that key) → Exchange's scanned new piece shows its photo (`BazarExchange` passed `variantId={null}`; every other
+  card already had a variant).
+- **Help (EN + AR):** seller guide — exchange step 2 adds the "scan the piece in the customer's hand" line; Cart adds
+  "or pick it from the products" and the red-line rules (scan-in-hand → scan, remove the red line, Charge again; Sold
+  out → remove the line). sell-laptop: "Back to the bazar" (narrow window → Home). AR bazar guides follow the canon
+  and the renamed buttons (بدء البازار, إنهاء البازار, تأكيد إرسال N قطعة, افتح الاتصالات).
+- **Tests:** new `bazarWordingFixes.test.tsx` (12: x17, s14 ×3, d4 ×3, w2 ×2, l13 ×3) and `BazarWordingFixesTest` (r11,
+  l17). Revert-checked, each RED with its fix undone: x17, s14 (2), d4 badge (2), d4 report, w2 Ready, w2 steps,
+  l13 (3), r11, l17. No existing test edited (none asserted a changed string). Suites: tsc + vite build clean; backend 5,173 run — red only
+  ExchangeBackfillTest (expected); jsdom 2,460 / 2,461 — the 1 is bazarC1 "network failure" (load flake, below); browser
+  453 + 1 skipped (+ the 6 known tourState unhandled errors). Headless Chromium EN / AR (phone 390, laptop 1280): Exchange
+  photo, Sell laptop back link, worker Close day / End event, day badges + report chips, New bazar Keep step, wizard
+  label size — nothing scrolls sideways.
+- **Gotcha:** `bazarC1` "network failure: Checking…" fails 3 of 3 alone while a backend suite runs — also 2 of 3 on
+  another checkout at the same time; green alone when the machine is quiet.
+
 **Stock take — moved / received during the count (ClickUp 123ru7v2cc0, 2026-11-30; branch
 `fix/stocktake-moved-during-count`, worktree ../traceability-stocktake, from origin/main caf7835f; NO migration; merged to main
 332dafea (no squash); DEPLOYED 2026-11-30, live-verified on Demo (receiving banner shows; pieces received during the
@@ -51,6 +93,7 @@ count are counted when scanned); ClickUp task closed).** Step 0 (diagnosis) → 
 - **Follow-ups:** (1) Demo hourly reseed failing since 11-17 (FK error deleting transfers), ClickUp 123ru7v3mx6 — safe
   to fix now. (2) `TransferService.closeShortfallPiece` writes no location_id on condemned scan-backs (54 NULL rows,
   all Nuvira) — reported, not fixed. (3) Allura: scan the remaining 19 + 2 before finalizing.
+
 
 **Stuck packed pieces of cancelled / deleted-waybill orders + Fulfill search (ClickUp 123ru7v3m7g, 2026-11-30;
 branch `fix/pickup-scan-cancelled-order` off origin/main caf7835f, S0 → S5 + 4 cancel-pending follow-ups; NO migration;

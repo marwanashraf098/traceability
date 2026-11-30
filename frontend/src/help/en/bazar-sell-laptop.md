@@ -26,7 +26,7 @@ On a wide screen the products show as tiles: search by name, colour or the **#**
 **Return / exchange** opens the return screen. Undo, returns and exchanges work as on a phone — see [The seller's guide](/help/bazar-seller-guide).
 
 ## Leaving the sell screen
-**Home** takes you to the bazar's phone home page, not back to the event page. From there, **Go to the rest of Traced** takes you back.
+**Back to the bazar** takes you back to the bazar's page. In a narrow window it shows **Home** instead, which opens the bazar's phone home page; from there, **Go to the rest of Traced** takes you back.
 
 ## Phones
 The bazar page's **Sell from any phone** card has a QR code. Open Traced on the phone and sign in: the live bazar opens first.

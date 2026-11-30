@@ -61,7 +61,7 @@ export default function BazarEndEvent() {
   )
 
   if (!managesBazar()) {
-    return <PhoneFrame testId="bazar-end-event" header={header}><p className="text-body text-muted">{t('bazar.sellError.notASeller')}</p></PhoneFrame>
+    return <PhoneFrame testId="bazar-end-event" header={header}><p className="text-body text-muted">{t('bazar.end.managersOnly')}</p></PhoneFrame>
   }
   if (!ev || !left) {
     return (

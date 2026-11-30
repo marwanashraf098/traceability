@@ -65,6 +65,14 @@ export function toNumber(v: string | number | null | undefined): number {
 }
 
 /**
+ * A day's status as shown: a closed day with money over and nothing missing ('closed_balanced' + over_total > 0) shows
+ * as 'closed_over' (amber). Display only — the backend status values are unchanged.
+ */
+export function dayDisplayStatus(status: string, overTotal: string | number | null | undefined): string {
+  return status === 'closed_balanced' && toNumber(overTotal) > 0 ? 'closed_over' : status
+}
+
+/**
  * The phone's sell errors — short, clear copy per B2 code (EN + AR in the locales); anything else shows the server's
  * own message. Already sold names the sale, its time and the seller.
  */

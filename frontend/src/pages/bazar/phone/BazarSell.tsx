@@ -5,7 +5,7 @@ import { FileText, Loader2, ScanLine, Search, Undo2, WifiOff } from 'lucide-reac
 import { useScanner, MAX_QUEUED_SCANS } from '../../../hooks/useScanner'
 import CameraReader, { type CameraError } from '../../scanpair/CameraReader'
 import {
-  BazarError, defaultMethod, isReceipt, orderedMethods, undoBazarSale,
+  BazarError, defaultMethod, isReceipt, managesBazar, orderedMethods, undoBazarSale,
   type BazarReceipt, type BazarSale, type BazarSaleRow,
 } from '../../../bazar/api'
 import { sellTiming, useQuickSell, type SellCard } from '../../../bazar/useQuickSell'
@@ -26,7 +26,7 @@ import {
 import { PickSheet } from './PickSheet'
 import { rememberSelling } from '../BackToSelling'
 import { ProductGrid } from './ProductGrid'
-import { amount } from '../r1/parts'
+import { amount, useIsWide } from '../r1/parts'
 import {
   CameraChips, CameraGateOverlay, CameraHiddenBar, Columns, Label, ModeTabs, R4Header, R4Screen, ReadyPill, SCAN_FIELD, StickyAction, Thumb, TodayLine,
   TodayPill, useSellerName,
@@ -56,6 +56,7 @@ export default function BazarSell() {
 
 function Sell({ live }: { live: BazarLive }) {
   const { t, i18n } = useTranslation()
+  const wide = useIsWide()
   const eventId = live.eventId
   // U1b: other screens offer "Back to selling" to this event (session only).
   useEffect(() => { rememberSelling(eventId) }, [eventId])
@@ -326,13 +327,18 @@ function Sell({ live }: { live: BazarLive }) {
       </section>
   )
   const homePath = `/bazar/${encodeURIComponent(eventId)}/home`
+  // On a laptop an owner / manager came from the bazar page (Start selling) — back goes there. Workers (no access to
+  // /bazar/:id) and every screen under 1024 px keep the phone Home.
+  const back = wide && managesBazar()
+    ? { to: `/bazar/${encodeURIComponent(eventId)}`, label: t('bazar.sell.backToBazar') }
+    : { to: homePath, label: t('bazar.sell.home') }
   const salesCount = today ? t('bazar.sell.salesCount', { count: today.sale_count }) : ''
   const modeTabs = <ModeTabs mode={mode} onChange={setMode} />
 
   return (
     <R4Screen testId="bazar-sell" header={
       <R4Header testId="bazar-sell-header" live={live}
-        back={{ to: homePath, label: t('bazar.sell.home') }}
+        back={back}
         title={live.name}
         wideTitle={t('bazar.r4.sellTitle', { name: live.name })}
         sub={today ? <TodayLine total={today.total} count={salesCount} /> : null}

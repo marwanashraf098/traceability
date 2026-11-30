@@ -215,7 +215,7 @@ function ExchangeScreen({ live }: { live: BazarLive }) {
                              line={t('bazar.pick.tappedLine')} price={newTapped.size.price ?? 0}
                              onClear={cmd.busy ? undefined : () => setNewTapped(null)} />
                 ) : newPiece ? (
-                  <PieceCard testId="exchange-new" tone="new" catalog={catalog} variantId={null} title={pieceTitle(newPiece)}
+                  <PieceCard testId="exchange-new" tone="new" catalog={catalog} variantId={newPiece.variant_id} title={pieceTitle(newPiece)}
                              code={newPiece.piece_code} line={t('bazar.r4.atBazar')}
                              price={newPiece.price} onClear={cmd.busy ? undefined : newLook.clear} />
                 ) : newLook.looked?.loading ? <Looking /> : newRefusal ? <ErrorCard error={newRefusal} /> : scanAsk ? (

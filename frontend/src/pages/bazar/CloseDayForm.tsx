@@ -5,7 +5,7 @@ import {
   BazarError, closeBazarDayOnce, managesBazar, previewBazarClose,
   type BazarCloseEntry, type BazarClosePreview, type BazarCloseResult, type BazarDay, type PaymentMethod,
 } from '../../bazar/api'
-import { formatMoney, shortDate, toNumber } from '../../bazar/format'
+import { dayDisplayStatus, formatMoney, shortDate, toNumber } from '../../bazar/format'
 import { useRetryingCommand } from '../../bazar/useRetryingCommand'
 import { CommandStatus } from './phone/ReturnParts'
 import { cn } from '../../components/ui'
@@ -396,15 +396,16 @@ export function CloseResultView({ result, loading, day, hideTakeHome, pending }:
 /** "Closed · balanced" / "Changed after close — close again" … — the day's status tag (square, 6px). */
 export function DayStatusBadge({ day }: { day: BazarDay }) {
   const { t } = useTranslation()
-  const tone = day.status === 'open' ? 'bg-charcoal text-neutral-text'
-    : day.status === 'closed_balanced' ? 'bg-success/15 text-success-text'
-    : day.status === 'closed_short' ? 'bg-critical/10 text-critical-text'
+  const status = dayDisplayStatus(day.status, day.close?.result.over_total)
+  const tone = status === 'open' ? 'bg-charcoal text-neutral-text'
+    : status === 'closed_balanced' ? 'bg-success/15 text-success-text'
+    : status === 'closed_short' ? 'bg-critical/10 text-critical-text'
     : 'bg-warning/15 text-warning-text'
   return (
     <span className={cn('inline-flex items-center px-2 py-0.5 rounded text-small font-semibold', tone)}
           data-testid={`day-status-${day.business_day}`}>
-      {t(`bazar.close.status.${day.status}`, {
-        amount: money(toNumber(day.close?.result.not_received_total ?? 0)) })}
+      {t(`bazar.close.status.${status}`, {
+        amount: money(toNumber((status === 'closed_over' ? day.close?.result.over_total : day.close?.result.not_received_total) ?? 0)) })}
     </span>
   )
 }

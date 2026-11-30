@@ -107,6 +107,25 @@ export function Eyebrow({ children, dark }: { children: ReactNode; dark?: boolea
   )
 }
 
+/**
+ * Laptop width (≥ 1024 px — the R4 screens' `lg:` layout). Without matchMedia (tests, old browsers) it is NOT wide, so
+ * anything keyed on it keeps its phone behaviour there.
+ */
+export function useIsWide(): boolean {
+  const query = '(min-width: 1024px)'
+  const get = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(query).matches
+  const [wide, setWide] = useState(get)
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return
+    const mq = window.matchMedia(query)
+    const on = () => setWide(mq.matches)
+    on()
+    mq.addEventListener?.('change', on)
+    return () => mq.removeEventListener?.('change', on)
+  }, [])
+  return wide
+}
+
 /** Phone layout switch (< 640 px). Without matchMedia (tests, old browsers) it is the computer layout. */
 export function useIsPhone(): boolean {
   const query = '(max-width: 639px)'

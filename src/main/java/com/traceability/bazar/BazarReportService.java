@@ -88,7 +88,8 @@ public class BazarReportService {
 
         // Sales by day: the B4 per-day money summary (same numbers as the days list and the day closes).
         List<Map<String, Object>> byDay = new ArrayList<>();
-        for (Map<String, Object> d : (List<Map<String, Object>>) days.days(eventId, actor).get("days")) {
+        List<Map<String, Object>> dayReports = (List<Map<String, Object>>) days.days(eventId, actor).get("days");
+        for (Map<String, Object> d : dayReports) {
             Map<String, Object> money = (Map<String, Object>) d.get("money");
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("business_day", d.get("business_day"));
@@ -151,7 +152,7 @@ public class BazarReportService {
         }
         out.put("payment_split", split);
 
-        out.put("money_not_received", notReceived(tenantId, eventId, byDay));
+        out.put("money_not_received", notReceived(tenantId, eventId, dayReports));
 
         List<Map<String, Object>> sellers = new ArrayList<>();
         for (Map<String, Object> r : jdbc.queryForList(
@@ -252,8 +253,12 @@ public class BazarReportService {
         return false;
     }
 
-    /** From each day's CURRENT close: cash short / over, card short / over, InstaPay not received, and the total. */
-    private Map<String, Object> notReceived(UUID tenantId, UUID eventId, List<Map<String, Object>> byDay) {
+    /**
+     * From each day's CURRENT close: cash short / over, card short / over, InstaPay not received, and the total.
+     * {@code days_not_closed} counts the days that still need closing by BazarDayService's one rule ({@code needs_close}:
+     * open or changed after its close, WITH money) — the same days End event waits for; a day with no money isn't one.
+     */
+    private Map<String, Object> notReceived(UUID tenantId, UUID eventId, List<Map<String, Object>> dayReports) {
         Map<String, Object> r = jdbc.queryForMap(
             "SELECT COUNT(*) AS closes, " +
             "  COALESCE(SUM(GREATEST(-c.cash_difference, 0)), 0) AS cash_short, " +
@@ -269,8 +274,8 @@ public class BazarReportService {
             out.put(k, ((BigDecimal) r.get(k)).setScale(2));
         }
         out.put("days_closed", ((Number) r.get("closes")).intValue());
-        out.put("days_not_closed", (int) byDay.stream()
-            .filter(d -> "open".equals(d.get("status")) || "changed_after_close".equals(d.get("status"))).count());
+        out.put("days_not_closed", (int) dayReports.stream()
+            .filter(d -> Boolean.TRUE.equals(d.get("needs_close"))).count());
         return out;
     }
 

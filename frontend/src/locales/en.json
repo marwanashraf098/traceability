@@ -6881,7 +6881,8 @@
           "p2": "Send them to the bazar by count",
           "m1": "A few seconds slower per sale"
         },
-        "labelSize": "Label size: 50 × 25 mm",
+        "labelSize": "Label size: {{size}}",
+        "sizeMm": "{{w}} × {{h}} mm",
         "mixTitle": "Which products get labels?",
         "mixLabels": "Labels",
         "mixNone": "No barcodes",
@@ -6923,7 +6924,7 @@
       "startCard": {
         "title": "Bring your products to the bazar",
         "body": "Pick what you'll take, choose labels or none, and Traced gets it ready.",
-        "cta": "Set up your bazar"
+        "cta": "Get your products ready"
       },
       "later": "Continue to your bazar",
       "prices": {
@@ -7013,7 +7014,7 @@
       "default": "Default",
       "remove": {
         "title": "Remove from online stock",
-        "desc": "While pieces are at the bazar they can't sell online. Leftovers go back when the bazar ends.",
+        "desc": "While pieces are at the bazar they can't sell online. They're back online when you scan them back at the main warehouse.",
         "phone": "Remove online · Default",
         "preview": "Off online stock",
         "tag": "Off online"
@@ -7211,7 +7212,8 @@
         "chip": {
           "open": "Open",
           "closed_balanced": "Balanced",
-          "closed_short": "Short",
+          "closed_short": "Not received",
+          "closed_over": "Over",
           "changed_after_close": "Changed",
           "today": "today"
         }
@@ -7225,7 +7227,7 @@
         "comingBack": "Coming back",
         "lastScanned": "Last scanned",
         "backChip": "Back",
-        "whoScans": "This bazar's sellers can scan pieces back. Closing the transfer is for owners and managers.",
+        "whoScans": "Owners and managers scan leftovers back and close the transfer.",
         "notBackYet": "Not back yet · {{count}}",
         "markLostRow": "Mark lost",
         "rowLostConfirm": "Mark {{code}} as lost? It will be removed from stock.",
@@ -7281,7 +7283,8 @@
         "days": "Days",
         "day": {
           "closed_balanced": "Closed · balanced",
-          "closed_short": "Closed · short",
+          "closed_short": "Closed · not received",
+          "closed_over": "Closed · over",
           "changed_after_close": "Changed after close",
           "todayOpen": "Today · open",
           "notYet": "Not yet",
@@ -7368,6 +7371,7 @@
         "s1d": "Name, place, days",
         "s2": "Scan pieces out",
         "s2d": "They leave online stock",
+        "s2dKeep": "Online stock doesn't change",
         "s3": "Prices",
         "s3d": "e.g. −20% on everything",
         "s4": "Go live",
@@ -7580,6 +7584,7 @@
     },
     "sell": {
       "home": "Home",
+      "backToBazar": "Back to the bazar",
       "titleDay": "{{name}} · Day {{day}}",
       "scanHint": "Scan a piece. It's sold.",
       "cameraOff": "Turn the camera off",
@@ -7693,6 +7698,7 @@
         "open": "Open",
         "closed_balanced": "Closed · balanced",
         "closed_short": "Closed · {{amount}} not received",
+        "closed_over": "Closed · {{amount}} over",
         "changed_after_close": "Changed after close — close again"
       },
       "closedBy": "Closed by {{name}} at {{time}}",
@@ -7732,7 +7738,8 @@
       "backDamaged": "Back home — damaged, set it aside",
       "replayed": "Already recorded",
       "damagedTitle": "Damaged — bring home",
-      "damagedBody": "Taken back damaged at the bazar. Scan them when they're home.",
+      "damagedBody": "Taken back damaged at the bazar. They come home when you close the transfer — scanning them is optional.",
+      "managersOnly": "Only owners and managers can end the bazar.",
       "outTitle": "Not scanned back",
       "outBody": "Pieces still out. If they can't be found, mark them lost.",
       "selectAll": "Select all",
@@ -7807,7 +7814,7 @@
     "sellers": {
       "title": "Sellers",
       "subtitle": "Invite people to sell at this bazar from their own phone. Each gets a one-time link — they open it, pick a PIN and start selling.",
-      "none": "No invited sellers yet. You and your managers can always sell.",
+      "none": "No invited sellers yet. The roles ticked under Who can sell can sell too.",
       "add": "Add seller",
       "existing": "Pick someone who already works with you",
       "newPerson": "Someone new",
@@ -7915,7 +7922,7 @@
       "intro": "For stock without barcodes, or many of one size: choose the size and how many. Traced takes them from the main warehouse, oldest first.",
       "chooseProduct": "Choose product and size",
       "pickTitle": "Send from the main warehouse",
-      "footnote": "Stock at the main warehouse, with or without barcodes.",
+      "footnote": "Stock at the main warehouse without a label. Pieces with labels — scan them.",
       "change": "Change",
       "quantity": "How many",
       "less": "One less",
@@ -7995,7 +8002,7 @@
       "quick": "Quick",
       "cart": "Cart",
       "scanHint": "Scan pieces into the cart.",
-      "empty": "Scan or type pieces to add them. Nothing is sold until you tap Complete.",
+      "empty": "Scan pieces or pick them from the products to add them. Nothing is sold until you tap Charge.",
       "remove": "Remove {{title}} from the cart",
       "pieces_one": "{{count}} piece",
       "pieces_other": "{{count}} pieces",
