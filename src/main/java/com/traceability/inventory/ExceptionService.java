@@ -1768,16 +1768,25 @@ public class ExceptionService {
             tid, tid);
     }
 
+    /** When a guided_unpack alert started (alias o): the cancel, else the waybill's deletion, else the order. */
+    public static final String GUIDED_UNPACK_AT_SQL =
+        "COALESCE(o.cancel_requested_at, o.shopify_cancel_requested_at, " +
+        "  (SELECT max(s_ga.provider_deleted_at) FROM shipments s_ga WHERE s_ga.order_id = o.id AND s_ga.tenant_id = o.tenant_id " +
+        "     AND s_ga.shipment_leg = 'forward'), o.created_at)";
+
     private List<Map<String, Object>> detectGuidedUnpack(UUID tid) {
         return jdbc.queryForList(
+            // ClickUp 123ru7v3m7g (approved 2026-11-30): every packed order still here that can't go to the courier —
+            // cancelled (any cancel, incl. the pre-fix stuck 'cancelled' ones) or its waybill deleted in Bosta —
+            // PackedOrderService.NEEDS_UNPACK_SQL, the same rows the packed list badges. Clears once unpacked.
             "SELECT 'guided_unpack' AS type, 'HIGH' AS severity, 'order' AS subject_type, " +
             "       o.id AS order_id, o.number AS order_number, " +
-            "       o.cancel_requested_at AS occurred_at, " +
+            "       (" + PackedOrderService.ORDER_CANCELLED_SQL + ") AS order_cancelled, " +
+            "       " + GUIDED_UNPACK_AT_SQL + " AS occurred_at, " +
             "       'guided_unpack:order:' || o.id AS subject_key " +
             "FROM warehouse_orders o " +
             "WHERE o.tenant_id = ? " +
-            "  AND o.cancel_requested_at IS NOT NULL " +
-            "  AND o.status IN ('packed'::order_status, 'self_pickup_pending'::order_status)",
+            "  AND " + PackedOrderService.NEEDS_UNPACK_SQL,
             tid);
     }
 
@@ -1849,7 +1858,11 @@ public class ExceptionService {
             "       s.internal_state::text AS shipment_state, " +
             "       COALESCE(o.cancel_requested_at, o.shopify_cancel_requested_at, " +
             "                s.last_synced_at, o.created_at) AS occurred_at, " +
-            "       'cancelled_live_shipment:order:' || o.id AS subject_key " +
+            "       'cancelled_live_shipment:order:' || o.id AS subject_key, " +
+            // ClickUp 123ru7v3m7g: unpacked already (nothing packed here, an 'unpacked' event on the order) → the
+            // only thing left is the waybill in Bosta.
+            "       (NOT (" + PackedOrderService.IN_WAREHOUSE_SQL + ") AND EXISTS (SELECT 1 FROM piece_events e_up " +
+            "         WHERE e_up.order_id = o.id AND e_up.tenant_id = o.tenant_id AND e_up.event_type = 'unpacked')) AS unpacked " +
             "FROM warehouse_orders o " +
             "JOIN LATERAL ( " +
             "    SELECT id, tracking_number, internal_state, last_synced_at, provider_deleted_at, provider " +
@@ -2756,11 +2769,22 @@ public class ExceptionService {
             }
             case "guided_unpack" -> {
                 String n = str(item, "order_number");
-                item.put("descriptionEn", "Order " + n + " cancelled — pieces are packed and must be physically unpacked");
-                item.put("descriptionAr", "الطلب " + n + " ملغى — القطع معبَّأة وتحتاج إلى فك التعبئة يدوياً");
-                item.put("suggestedAction", "unpack_pieces");
                 Object oid = item.get("order_id");
-                item.put("actionUrl", oid != null ? "/fulfill/" + oid : "/fulfill");
+                if (Boolean.FALSE.equals(item.remove("order_cancelled"))) {
+                    // Not cancelled: its waybill was deleted in Bosta while the parcel is still packed here.
+                    item.put("descriptionEn", "Waybill of order " + n + " was deleted in Bosta — the parcel is packed here. " +
+                        "Unpack it so it can be packed again on its next waybill.");
+                    item.put("descriptionAr", "بوليصة الطلب " + n + " حُذفت في بوسطة — الطرد مغلّف هنا. " +
+                        "فُكّه ليُغلَّف مرة أخرى على بوليصته الجديدة.");
+                    item.put("actionUrl", ordersUrl(item));
+                } else {
+                    item.put("descriptionEn", "Order " + n + " cancelled — pieces are packed and must be physically unpacked");
+                    item.put("descriptionAr", "الطلب " + n + " ملغى — القطع معبَّأة وتحتاج إلى فك التعبئة يدوياً");
+                    item.put("actionUrl", oid != null ? "/fulfill/" + oid : "/fulfill");
+                }
+                item.put("suggestedAction", "unpack_pieces");
+                // The whole-order Unpack on "Packed, not picked up" (owner / manager) — the row with its badge.
+                if (oid != null) item.put("unpackUrl", "/fulfill?tab=packed&order=" + oid + "&unpack=1");
             }
             case "missing_awb" -> {
                 String t = str(item, "tracking_number");
@@ -2807,6 +2831,13 @@ public class ExceptionService {
             }
             case "cancelled_live_shipment" -> {
                 String t = str(item, "tracking_number");
+                if (Boolean.TRUE.equals(item.remove("unpacked"))) {
+                    item.put("descriptionEn", "Cancel waybill " + t + " in Bosta");
+                    item.put("descriptionAr", "ألغِ البوليصة " + t + " في بوسطة");
+                    item.put("suggestedAction", "cancel_awb_at_bosta");
+                    item.put("actionUrl", ordersUrl(item));
+                    break;
+                }
                 item.put("descriptionEn",
                     "This order is cancelled but its Bosta shipment (" + t + ") is still " +
                     "active. Cancel the AWB in Bosta so the courier doesn't collect it.");

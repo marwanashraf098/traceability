@@ -57,6 +57,21 @@ public class PackedOrderService {
         "            WHERE oi_lc.order_id = o.id AND oi_lc.tenant_id = o.tenant_id AND a_lc.status = 'packed' " +
         "              AND p_lc.status::text IN (" + OrderLineFreeze.leftCustodySqlList() + ")) ";
 
+    /** The order's NEWEST forward leg was deleted in Bosta (confirmed) — alias {@code o}. Same leg as the list's reason. */
+    public static final String NEWEST_LEG_DELETED_SQL =
+        "EXISTS (SELECT 1 FROM shipments s_nd WHERE s_nd.order_id = o.id AND s_nd.tenant_id = o.tenant_id " +
+        "        AND " + OrderLineFreeze.newestForwardLegSql("s_nd") + " AND s_nd.provider_deleted_at IS NOT NULL)";
+
+    /**
+     * Packed, still here, and it can't go to the courier: cancelled, or its waybill was deleted in Bosta (ClickUp
+     * 123ru7v3m7g). THE rule for the guided_unpack alert (Needs attention, Overview) — the rows the packed list marks
+     * with a reason, plus the pre-2026-11-30 rule (a cancel requested on a packed order). Alias {@code o}.
+     */
+    public static final String NEEDS_UNPACK_SQL =
+        "((" + IN_WAREHOUSE_SQL + " AND (" + ORDER_CANCELLED_SQL + " OR " + NEWEST_LEG_DELETED_SQL + ")) " +
+        // The guided_unpack rule before 2026-11-30, kept whole so no alert that fired before stops firing.
+        " OR (o.cancel_requested_at IS NOT NULL AND o.status IN ('packed'::order_status, 'self_pickup_pending'::order_status)))";
+
     /**
      * The order's open pickup session holding one of its shipments, if any — LATERAL on {@code o}, alias
      * {@code ops}, columns pickup_id, scheduled_date, scheduled_time_slot. A Bosta-scheduled pickup row

@@ -53,6 +53,12 @@ import static org.mockito.Mockito.verifyNoInteractions;
  *   u2 — flagged #1414 (live waybill): ends 'cancelled', flag cleared, still out of the queue, pickup refused
  *   u3 — deleted-waybill-only #3172 keeps D3: back to 'new' (control)
  *   u4 — a worker can't unpack (403), nothing changes
+ *
+ * Needs attention (S4):
+ *   a1 — guided_unpack lists every packed order that can't go out (stuck cancelled, flagged, deleted waybill) with an
+ *        Unpack link to the packed row; a normal packed order isn't listed; the alert clears once unpacked
+ *   a2 — cancelled_live_shipment (#1414, live waybill) reads "Cancel waybill <tn> in Bosta" after the unpack and
+ *        stays until the waybill ends; it clears when Bosta cancels the waybill
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Testcontainers
@@ -346,7 +352,60 @@ class CancelledPackedOrdersTest {
         assertThat(pieceStatus(s, o.pieceA())).isEqualTo("awaiting_pickup");
     }
 
+    // ── Needs attention (S4) ─────────────────────────────────────────────────
+
+    @Test
+    void a1_guidedUnpack_listsEveryPackedOrderThatCantGoOut_withUnpackLink_clearsOnUnpack() {
+        Shop s = new Shop("A1");
+        Order storm = s.stuckCancelled("#3290");
+        deleteWaybill(storm);
+        Order flagged = s.awaitingPickup("#1500");
+        call(s.managerToken, HttpMethod.POST, "/api/v1/fulfill/" + flagged.id() + "/cancel", Map.of());
+        Order sparkle = s.awaitingPickup("#3172");
+        deleteWaybill(sparkle);
+        s.awaitingPickup("#1600");
+
+        Map<String, Map<String, Object>> alerts = alerts(s, "guided_unpack");
+        assertThat(alerts).containsOnlyKeys("#3290", "#1500", "#3172");
+        assertThat(alerts.get("#3290").get("unpackUrl")).isEqualTo("/fulfill?tab=packed&order=" + storm.id() + "&unpack=1");
+        assertThat((String) alerts.get("#3290").get("descriptionEn")).contains("cancelled");
+        assertThat((String) alerts.get("#3172").get("descriptionEn")).startsWith("Waybill of order #3172 was deleted in Bosta");
+        assertThat(alerts.get("#3172").get("unpackUrl")).isEqualTo("/fulfill?tab=packed&order=" + sparkle.id() + "&unpack=1");
+        assertThat(alerts.get("#3172")).doesNotContainKey("order_cancelled");
+
+        assertThat(unpack(s.managerToken, storm).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(alerts(s, "guided_unpack")).containsOnlyKeys("#1500", "#3172");
+    }
+
+    @Test
+    void a2_cancelledLiveShipment_afterUnpack_saysCancelTheWaybill_untilItEnds() {
+        Shop s = new Shop("A2");
+        Order o = s.stuckCancelled("#1414");
+        assertThat((String) alerts(s, "cancelled_live_shipment").get("#1414").get("descriptionEn"))
+            .startsWith("This order is cancelled but its Bosta shipment");
+
+        assertThat(unpack(s.managerToken, o).getStatusCode()).isEqualTo(HttpStatus.OK);
+        Map<String, Object> after = alerts(s, "cancelled_live_shipment").get("#1414");
+        assertThat(after).as("stays open while the waybill is live").isNotNull();
+        assertThat(after.get("descriptionEn")).isEqualTo("Cancel waybill " + o.tracking() + " in Bosta");
+        assertThat(after.get("descriptionAr")).isEqualTo("ألغِ البوليصة " + o.tracking() + " في بوسطة");
+        assertThat(after).doesNotContainKey("unpacked");
+
+        jdbc.update("UPDATE shipments SET internal_state = 'cancelled' WHERE tracking_number = ?", o.tracking());
+        assertThat(alerts(s, "cancelled_live_shipment")).doesNotContainKey("#1414");
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
+
+    @SuppressWarnings("unchecked")
+    Map<String, Map<String, Object>> alerts(Shop s, String type) {
+        Map<String, Object> page = call(s.managerToken, HttpMethod.GET, "/api/v1/exceptions?type=" + type + "&size=50", null).getBody();
+        Map<String, Map<String, Object>> byNumber = new java.util.HashMap<>();
+        for (Map<String, Object> item : (List<Map<String, Object>>) page.get("items")) {
+            byNumber.put((String) item.get("order_number"), item);
+        }
+        return byNumber;
+    }
 
     ResponseEntity<Map> unpack(String token, Order o) {
         return call(token, HttpMethod.POST, "/api/v1/fulfill/" + o.id() + "/unpack-order", Map.of());
