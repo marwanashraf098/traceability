@@ -125,6 +125,11 @@ traced:
   # is on by default since V244 (not set at signup any more).
   bazar:
     signup-enabled: ${BAZAR_SIGNUP_ENABLED:false}
+  # Kashier billing (BillingRollout): TRACED_BILLING_ENABLED=true turns billing on for every tenant; TRACED_BILLING_TENANTS
+  # (comma-separated tenant ids) turns it on for those only. Both empty / false = off everywhere (S1: nothing reads it).
+  billing:
+    enabled: ${TRACED_BILLING_ENABLED:false}
+    tenants: ${TRACED_BILLING_TENANTS:}
   # Returns portal fees per-store rollout (PortalFeesRollout): comma-separated tenant ids that get fees while
   # traced.portal-fees.settings-enabled stays false. Empty = no store (today's behaviour).
   portal-fees:

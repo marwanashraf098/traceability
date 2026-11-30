@@ -488,6 +488,37 @@ Implementation (2026-07-30, local/Testcontainers build — not yet run against p
 
 **Recurring job zones (2026-11-05, DST stall): every interval / hourly `@Recurring` runs `zoneId = "UTC"`; only fixed daily wall-clock jobs (minute + hour fixed) use `"Africa/Cairo"`.** The JVM default zone is Cairo, and JobRunr 7.3.0's cron maps an ambiguous local time to the earlier offset, so in Cairo's repeated fall-back hour a minute-based job's next run is in the past and fires every poll. `RecurringJobZonesTest` fails for a new job on the wrong zone. The JobRunr server is watched by `JobServerWatchdog` (own thread + own one-connection owner pool, never on JobRunr) — keep it off JobRunr.
 
+## Billing (Kashier)
+
+S1 (V251, 2026-11-30) is the schema only — `billing_plans` (global catalog, app_user SELECT only, a price change is a
+new version row: a trigger refuses any UPDATE but `active` and every DELETE, even for the owner), `billing_customers`,
+`billing_payment_methods`, `billing_subscriptions`, `billing_periods`, `billing_charge_attempts`, `billing_events`,
+`billing_trial_claims` (all tenant tables: RLS NULLIF, explicit REVOKEs — see V251). Rollout: `billing.BillingRollout.on`
+(`traced.billing.enabled` / `TRACED_BILLING_TENANTS`, default off) is THE answer; never read the flag directly.
+`tenants.plan` / `tenants.status` are deprecated for billing (comment on `tenants.plan`). Rules for every slice:
+- **Card entry only on Kashier's hosted page** (full-page redirect). Traced never sees a card number.
+- **Strip `apiKey` / `merchantDetails.apiKey` from every Kashier response** before logging, storing, returning it or
+  putting it in an error message.
+- **Never store a raw Kashier webhook body** — it carries `cardDataToken` and `ccvToken`.
+- **Card token + agreement id come ONLY from Kashier's server-side session lookup** (never from the webhook); stored only
+  encrypted through `billing.BillingCardCipher` (EncryptionService AAD overload, AAD = `tenant_id|payment_method_id|mode`,
+  the v2 key — no new key); never logged, never a job argument, never sent to the browser.
+- **Webhook:** verify the signature first; an unverifiable event is ignored and logged as rejected; dedupe on
+  transactionId + status; branch on `data.status`.
+- **One new `merchant_order_id` per charge ATTEMPT** (globally UNIQUE in `billing_charge_attempts`): Kashier replays a
+  failed reference's failure and rejects a paid one. Never resend after a timeout / ambiguous result — check the order by
+  its exact reference. At most one in-flight (pending / failed_ambiguous / needs_review) and one succeeded attempt per
+  period (partial UNIQUEs).
+- **Refunds always send an explicit amount.**
+- **Amounts are bigint minor units (piastres: 999 EGP = 99900)**, converted to Kashier's major units in ONE function only.
+- **The billing ledger `billing_events` is append-only** — app_user has INSERT / SELECT only, a BEFORE UPDATE / DELETE /
+  TRUNCATE trigger refuses even the owner; a correction is a new row; `details` never carries a token, key or card data.
+- **`billing_subscriptions` has ONE writer, `billing.BillingSubscriptionWriter`** (`BillingSchemaTest.w1` source scan).
+- **Billing endpoints are owner-only, bearer-only; off (BillingRollout) = 404 before the body is read.**
+- **One trial (2 weeks of max, no card) per Shopify shop domain:** `billing_trial_claims.shop_domain` is a global key
+  (normalised lowercase `*.myshopify.com`, via `ShopDomainNormalizer`); RLS hides other tenants' claims but the key still
+  refuses a second tenant.
+
 ## Pre-merge checklist
 
 - **Any change to a shared component in `frontend/src/components/ui.tsx`:** run `npm run test:browser` (from
