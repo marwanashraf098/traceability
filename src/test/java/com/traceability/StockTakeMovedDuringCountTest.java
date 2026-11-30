@@ -46,6 +46,7 @@ import static org.mockito.Mockito.*;
  * pushStockTakeWriteOff; the finalize push job is captured at enqueue and run by the test.
  *
  *   r1   received during the count (real Receiving) → scan → match, counted (receivedDuringCount)
+ *   r1b  a return scanned in Scan returns with NO location during the count → received during the count
  *   r1c  a Lookup Not sold during the count → received during the count
  *   r2   an earlier out_of_scope scan of a received piece reclassifies as counted on read, no rescan
  *   r3   received, never scanned → finalize: not written off, no Shopify call, listed in the moved / received section
@@ -140,6 +141,27 @@ class StockTakeMovedDuringCountTest {
         Map<String, Object> row = bucketRow(reconciliation(t, session), "on_shelf_counted", received);
         assertThat(row).as("r1: counted where it is now").isNotNull().containsEntry("receivedDuringCount", true);
         assertThat(bucketIds(reconciliation(t, session), "unexpected_finds")).doesNotContain(received);
+    }
+
+    // ── r1b ──────────────────────────────────────────────────────────────────
+
+    @Test
+    void r1b_returnScannedWithNoLocation_duringCount_isReceivedDuringCount() {
+        Tenant t = tenant("r1b");
+        String seed = piece(t, "available");
+        String returning = returningPiece(t);   // return_in_transit, no current location
+        UUID session = open(t, false);
+        scan(t, session, seed, "good");
+
+        String rs = (String) call(t, HttpMethod.POST, "/api/v1/returns/sessions", Map.of()).get("sessionId");
+        Map<String, Object> body = new HashMap<>();
+        body.put("scan", "PC-" + returning);
+        body.put("locationId", null);
+        call(t, HttpMethod.POST, "/api/v1/returns/sessions/" + rs + "/scan", body);
+        assertThat(status(returning)).isEqualTo("return_pending_inspection");
+
+        assertThat(movedIds(reconciliation(t, session), "received"))
+            .as("r1b: the returned piece landed at the main warehouse during the count").containsExactly(returning);
     }
 
     // ── r1c ──────────────────────────────────────────────────────────────────

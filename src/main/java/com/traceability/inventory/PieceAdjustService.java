@@ -202,8 +202,12 @@ public class PieceAdjustService {
 
         String metadata = buildMeta(reason, note, extra);
 
+        // 123ru7v2cc0 commit 2: Found it (lost → available) records where the piece is — its current location, else the
+        // main warehouse. Every other adjustment records no location (unchanged).
+        UUID eventLocation = current == PieceStatus.LOST && toStatus == PieceStatus.AVAILABLE
+            ? PieceEventLocation.orMain(jdbc, tenantId, currentLocationId) : null;
         ledger.transition(pieceId, current, toStatus, "adjusted", actorUserId,
-            new TransitionContext(null, null, null, null, metadata));
+            new TransitionContext(null, null, eventLocation, null, metadata));
         pushAfterCommit(tenantId, claimId);
 
         if (toStatus == PieceStatus.DAMAGED) {
@@ -633,8 +637,9 @@ public class PieceAdjustService {
         Long claimId = shopifyInventory.claimPieceReturn(tenantId, "piece_sold_return", pieceId,
             pieceId + ":" + restoreEventId);
 
+        // 123ru7v2cc0 commit 2: the piece is back in stock where it is — its current location, else the main warehouse.
         ledger.transition(pieceId, PieceStatus.SOLD, PieceStatus.AVAILABLE, "not_sold", actorUserId,
-            new TransitionContext(null, null, null, null,
+            new TransitionContext(null, null, PieceEventLocation.currentOrMain(jdbc, tenantId, pieceId), null,
                 buildMeta(SOLD_REASON, null, Map.of("restore_event_id", restoreEventId))));
         pushAfterCommit(tenantId, claimId);
 
