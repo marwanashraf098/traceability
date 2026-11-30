@@ -1047,7 +1047,9 @@
       "LABEL_JUST_USED": "This label was just used by another scan — scan it again",
       "CODE_VOIDED": "This label was voided — throw it away and print a new one",
       "NO_UNTAGGED_STOCK": "No untagged piece of this product is left — keep this label for the next one",
-      "HELD_FOR_RELEASE": "This exchange is waiting for release in Shopify — keep the piece aside and pack it once Shopify releases it."
+      "HELD_FOR_RELEASE": "This exchange is waiting for release in Shopify — keep the piece aside and pack it once Shopify releases it.",
+      "WAYBILL_SUSPECTED_IN_BOSTA": "Bosta may have deleted this waybill — put it to one side and give it to a manager.",
+      "WAYBILL_DELETED_IN_BOSTA": "This waybill was deleted in Bosta. Don't use it — put it to one side and give it to a manager."
     },
     "linkAwb": {
       "title": "Scan AWB Barcode",
@@ -1057,6 +1059,7 @@
       "conflict": "This waybill is already linked to another order",
       "awbMismatch": "Scanned AWB {{scanned}} does not match this order's AWB {{existing}}",
       "exchangeNotMapped": "This exchange waybill isn't mapped to a replacement order yet. Give it to a manager.",
+      "suspectedInBosta": "Bosta may have deleted this waybill — put it to one side and give it to a manager.",
       "error": "Could not link — check the barcode and try again",
       "scanPrompt": "Scan Waybill to Link",
       "done": "Done — back to queue",
@@ -1245,6 +1248,7 @@
       },
       "pieceReject": {
         "WAYBILL_DELETED_IN_BOSTA": "This waybill was deleted in Bosta — the order was set aside.",
+        "WAYBILL_SUSPECTED_IN_BOSTA": "Bosta may have deleted this waybill — put it to one side and give it to a manager.",
         "WAYBILL_WHILE_PACKING": "That's a waybill. Finish or set aside this order first.",
         "ALREADY_SHIPPED": "This order's shipment has already moved — it can't be packed",
         "CLAIMED_BY_OTHER": "Another packer is packing this order right now"
@@ -1265,6 +1269,8 @@
         "NOT_PACKABLE": "Can't pack this waybill",
         "WAYBILL_DELETED_IN_BOSTA": "Waybill deleted in Bosta",
         "deletedInBostaBody": "Order {{number}} was set aside: its waybill was deleted in Bosta. Put the waybill to one side and give it to a manager — the order needs a new waybill.",
+        "WAYBILL_SUSPECTED_IN_BOSTA": "Waybill may be deleted in Bosta",
+        "suspectedInBostaBody": "Order {{number}} was set aside. Bosta may have deleted this waybill — put it to one side and give it to a manager.",
         "cancelledAt": "Cancelled at {{time}}",
         "packedAt": "Packed at {{time}}",
         "ok": "OK, scan the next waybill",
@@ -1295,6 +1301,8 @@
         "AWB_MISMATCH": "This waybill doesn't match the order's shipment. Give it to a manager.",
         "NOT_LINKED": "The order was packed but couldn't be linked to its waybill. Try again.",
         "COMPLETE_ERROR": "Something went wrong closing the order. Try again.",
+        "WAYBILL_SUSPECTED_IN_BOSTA": "Bosta may have deleted this waybill — put it to one side and give it to a manager.",
+        "WAYBILL_DELETED_IN_BOSTA": "This waybill was deleted in Bosta. Don't use it — put it to one side and give it to a manager.",
         "retry": "Try again"
       },
       "lists": {

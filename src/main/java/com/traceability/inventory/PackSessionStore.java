@@ -205,8 +205,15 @@ public class PackSessionStore {
         }
         // Slice 4: the open waybill may have been found deleted in Bosta since it was opened — re-checked on
         // every piece scan; then the order is set aside with that reason and the packer waits for a new waybill.
-        if (openWaybillDeletedInBosta(s, tenantId)) {
+        // S1 (123ru7v34j5): suspected too (one "Delivery not found"), with its own code and copy; the set-aside reason
+        // stays 'deleted_in_bosta' for both (no new reason value).
+        String inBosta = openWaybillDeletedInBosta(s, tenantId);
+        if (inBosta != null) {
             setAsideOpenOrder(s, tenantId, orderId, SET_ASIDE_DELETED_IN_BOSTA, userId);
+            if (WAYBILL_SUSPECTED_IN_BOSTA.equals(inBosta)) {
+                return FulfillService.ScanResult.rejectedLocalized(WAYBILL_SUSPECTED_IN_BOSTA,
+                    WaybillResolver.SUSPECTED_IN_BOSTA_EN, WaybillResolver.SUSPECTED_IN_BOSTA_AR);
+            }
             return FulfillService.ScanResult.rejected("WAYBILL_DELETED_IN_BOSTA",
                 "This waybill was deleted in Bosta. The order was set aside — put the waybill to one side and give it to a manager.");
         }
@@ -238,14 +245,25 @@ public class PackSessionStore {
         return setAsideOpenOrder(s, tenantId, orderId, reason, userId);
     }
 
-    /** The open waybill's shipment was confirmed deleted in Bosta (the session's own scan). */
-    private boolean openWaybillDeletedInBosta(Session s, UUID tenantId) {
+    /** S1: the piece-scan / complete refusal code for a suspected (not yet confirmed) open waybill. */
+    public static final String WAYBILL_SUSPECTED_IN_BOSTA = "WAYBILL_SUSPECTED_IN_BOSTA";
+    public static final String WAYBILL_DELETED_IN_BOSTA   = "WAYBILL_DELETED_IN_BOSTA";
+
+    /**
+     * The open waybill's Bosta shipment (the session's own scan): {@link #WAYBILL_DELETED_IN_BOSTA} when confirmed
+     * deleted, {@link #WAYBILL_SUSPECTED_IN_BOSTA} when only suspected (S1), else null.
+     */
+    String openWaybillDeletedInBosta(Session s, UUID tenantId) {
         String tn = s.currentWaybillScan() == null ? null : TrackingNumberNormalizer.normalize(s.currentWaybillScan());
-        if (tn == null) return false;
-        return Boolean.TRUE.equals(jdbc.queryForObject(
-            "SELECT EXISTS (SELECT 1 FROM shipments s WHERE s.tenant_id = ? AND s.tracking_number = ? " +
-            "  AND s.provider = 'bosta' AND " + com.traceability.integrations.bosta.BostaDeletionService.deletedSql("s") + ")",
-            Boolean.class, tenantId, tn));
+        if (tn == null) return null;
+        Map<String, Object> r = jdbc.queryForMap(
+            "SELECT COALESCE(bool_or(" + com.traceability.integrations.bosta.BostaDeletionService.deletedSql("s") + "), false) AS deleted, " +
+            "       COALESCE(bool_or(" + com.traceability.integrations.bosta.BostaDeletionService.suspectedOrDeletedSql("s") + "), false) AS suspected " +
+            "FROM shipments s WHERE s.tenant_id = ? AND s.tracking_number = ? AND s.provider = 'bosta'",
+            tenantId, tn);
+        if (Boolean.TRUE.equals(r.get("deleted"))) return WAYBILL_DELETED_IN_BOSTA;
+        if (Boolean.TRUE.equals(r.get("suspected"))) return WAYBILL_SUSPECTED_IN_BOSTA;
+        return null;
     }
 
     /** setAside's body: unscan active allocations, release the claim, record the outcome, clear the order. */

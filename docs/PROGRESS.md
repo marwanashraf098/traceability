@@ -13,6 +13,62 @@
 - `PortalOnDemandLookupTest.e1` red on main (whole class; known flake).
 - Frontend `bazarC1` flake (intermittent).
 
+**Bosta-deleted waybills S1 — suspected = not packable + Shopify-cancel check (ClickUp 123ru7v34j5, 2026-12-01;
+branch `fix/bosta-suspected-not-packable` from origin/main e42374f, worktree ../traceability-bosta-suspected; NO
+migration; merged to main 2026-12-01, NOT deployed).** Step 0 (2026-12-01, read-only): every pack path checked CONFIRMED deletions
+only; a Shopify fulfillment cancel triggered no Bosta lookup; Dolt #19346 (AWB 6055238533) was exposed ~2 h and was
+caught only by the active-leg first-check when the merchant re-booked. Approved plan: S1 now; S2 (live lookup at scan) /
+S3 (faster confirm) / S4 (shorter safety net) deferred.
+- **A — suspected = not packable (no Bosta call).** `BostaDeletionService.suspectedOrDeletedSql` now also at:
+  `WaybillResolver` (new `NotPackable.SUSPECTED_IN_BOSTA`, checked after ended / moved, before the gate; confirmed keeps
+  DELETED_IN_BOSTA + its copy), `PackSessionStore.openWaybillDeletedInBosta` (returns WAYBILL_DELETED_IN_BOSTA |
+  WAYBILL_SUSPECTED_IN_BOSTA | null; the piece-scan re-check sets aside with reason **'deleted_in_bosta' for both** — no
+  new reason value), `PackCompleter.completeAndLink` (new guard → CompleteFailed WAYBILL_SUSPECTED_IN_BOSTA before
+  complete / link), `ShipmentLinkService.linkTrackingNumberToOrder` (one query, predicate picked by the existing
+  `packerScan` flag: packer links refuse suspected → 409 WaybillInBostaException; `linkAtMapTime` keeps confirmed-only),
+  `FulfillService.scan` / `complete` (queue mode: the order's NEWEST forward leg, Bosta, not self-pickup → rejected /
+  409, EN + AR). `PICKABLE_ORDERS_FILTER` / `PICKABLE_SHIPMENT_GATE` untouched (a suspected leg is still 'created', so the
+  order stays listed; every pack action refuses it). New `inventory.WaybillInBostaException` (ApiException, 409, codes
+  WAYBILL_SUSPECTED_IN_BOSTA / WAYBILL_DELETED_IN_BOSTA). Copy: "Bosta may have deleted this waybill — put it to one side
+  and give it to a manager." / "قد تكون Bosta حذفت هذه البوليصة — ضعها جانباً وسلّمها للمدير." (`WaybillResolver.SUSPECTED_IN_BOSTA_EN/AR`).
+- **B — Shopify-cancel trigger.** New `integrations.bosta.CancelledFulfillmentLegCheckJob` (sibling of
+  ActiveForwardLegCheckJob, keyed by shipment): `FulfillmentTrackingCapture.capture` enqueues it after commit only for a
+  Bosta row that TURNED 'cancelled' with this payload and matches `CANDIDATE_LEG_SQL` (bosta forward 'created', not
+  suspected / deleted, superseded_at NULL); deterministic job id (tenant + shipment + Shopify fulfillment id). One
+  read-only lookup, hasHeadroom / reschedule ≤ 10 × 60 s (`bosta.cancelled-fulfillment-check.*`, defaults in code, no yml
+  change), BACKGROUND, no transaction during the call; skips simulated, no account, known-bad key. 400 →
+  observeNotFound + last_polled_at touched (two-step confirm ~30 min later); found → recordKeyOk only; 401 / 403 → recordKeyAuthFailure (lookup_auth_failed_at — confirmation
+  paused for the tenant, as ActiveForwardLegCheckJob; never an observation); everything else → nothing. `BostaFulfillmentLinkService.oldDeliveryNotEnded` (D2) now records its 400 via observeNotFound (not on a dry
+  run; lazy ObjectProvider setter, no cycle).
+- **C — recovery (verified, unchanged):** recheckSuspects clears on a found delivery (`BostaDeletionService:423` →
+  clearSuspicion :174 — provider_not_found_at, last_not_found_at, not_found_count 0), also the print re-check (:467) and
+  the status walk (`BostaStatusPollJob:456`). NOT cleared by other fetches that find the delivery (reported, not
+  changed): the Bosta webhook verify-fetch (`BostaWebhookJob:334`), ActiveForwardLegCheckJob found-live (:166),
+  BostaFulfillmentLinkService (:297, :593 found), ProviderDeliveryIdJob, ShipmentRawRefresher, ReturnPickupBooking,
+  catch-ups — worst case the suspect waits for its next 30-min recheck.
+- **Frontend:** PackSessionScreen handles WAYBILL_SUSPECTED_IN_BOSTA like the deleted code (order dropped, card
+  `rejected-suspected-in-bosta`); Fulfill.tsx queue Complete shows a 409 WAYBILL_*_IN_BOSTA refusal in the scan result
+  (never opens the waybill step); AwbLinkDialog shows `linkAwb.suspectedInBosta`. New EN + AR keys: fulfill.rejection.*,
+  linkAwb.suspectedInBosta, waybill.pieceReject / rejected / suspectedInBostaBody, completeFailed.*.
+- **Prod (read-only, 60 days):** 579 confirmed-deleted Bosta forward legs — 75 had a Shopify cancel before the first 400,
+  1 after, **503 (87 %) none** (MagRina 171, BROEK 103, Femine 70, blnco 53). Packed before confirmation: 22 (19 in the
+  no-cancel group; BROEK 12), **0 packed while suspected**; 9 of the 22 were packed < 4 h before the first 400 (inside the
+  safety-net gap), 13 ≥ 4.4 h before (likely packed before the deletion). None handed over. → S2 would target ~9 / 60 days.
+- **Tests:** backend `BostaSuspectedNotPackableTest` (sp1–sp9; sp9 = an internal:exchange: replacement whose Bosta type-30 leg is
+  suspected — refused on session open, piece scan, complete, queue scan / complete; a live type-30 exchange packs) +
+  `CancelledFulfillmentLegCheckTest` (c1–c8; c8 = 401 / 403 → auth failure recorded, no observation — red with the
+  recording line removed): 17 green; on e42374f 12 red (behavioural), 4 green both ways by design (sp7 mapping guard, c4 / c5 / c6 "nothing happens"
+  guards). Frontend `packSessionSuspectedInBosta.test.tsx` (red without the UI change). 15 neighbouring classes
+  (BostaDeletion, BostaTrackingEdit, BostaActiveForwardLegRelink, BostaFulfillmentLink, FulfillmentTrackingCapture,
+  FulfillmentLinkRls, TrackingEditGeneric, PackSession, WaybillResolver, DeletedWaybillReopen (+AppUser),
+  CancelledPackedOrders, PickupLegEnded, PrintJob, PrintSkipDeletedWaybill): 190 / 190 green. Frontend vitest full run:
+  2501 / 2503 — the 2 were bazarC1.test.tsx timing flakes under load (19 / 19 green alone).
+- **Full backend suite (rebased on origin/main af6e2619):** 5375 run, 1 failure (ExchangeBackfillTest, documented red),
+  4 skipped — baseline. `WarehouseOrdersAccessGuardTest` had caught `FulfillService.waybillInBosta` joining
+  warehouse_orders; it now reads shipments only (prod 2026-12-01: 0 self-pickup orders with a Bosta forward leg).
+- **Note:** the Step 0 paragraph written 2026-12-01 into the main checkout's uncommitted PROGRESS.md is superseded by
+  this entry.
+
 **CLOSED — Damaged pieces on transfers (B1–B3) + Main reconcile damaged-bucket fix: deployed 2026-12-01, live-tested at The Snouts.** Merges fcd9d14e, 19dc81f6, a313444b. Repair script applied (61 rows). Storm's 5 pieces in DAMAGED left as is. Accepted gaps: Shopify damaged bucket on damaged→lost and while damaged away from Main. Branches fix/reconcile-damaged-bucket, feat/transfer-damaged, feat/transfer-damaged-oneway and their worktrees removed.
 
 **PROD INCIDENT fix — every portal exchange refused with the generic 400 (2026-12-01; branch `fix/portal-submit-400` from

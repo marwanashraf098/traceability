@@ -79,6 +79,12 @@ public class PackCompleter {
             throw new CompleteFailed("WAYBILL_NOT_ON_ORDER",
                 "The waybill that opened this order is no longer this order's waybill.");
         }
+        // S1 (123ru7v34j5): the waybill turned suspected / confirmed deleted in Bosta after the last piece scan (or before
+        // a retry) — nothing completes, nothing links; the order stays open and claimed.
+        String inBosta = store.openWaybillDeletedInBosta(s, tenantId);
+        if (inBosta != null) {
+            throw new CompleteFailed(inBosta, WaybillInBostaException.of(inBosta).messageEn());
+        }
 
         int pieces = fulfill.complete(orderId, userId);
         link.linkByAwbScan(orderId, rawWaybill, userId, "{\"pack_session_id\":\"" + sessionId + "\"}");

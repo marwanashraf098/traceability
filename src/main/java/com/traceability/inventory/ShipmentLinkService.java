@@ -294,12 +294,23 @@ public class ShipmentLinkService {
 
         // 1b. Deleted-in-Bosta slice 4: a waybill confirmed deleted in Bosta is never linked again — not to its
         //     own order (the closed leg stays closed), not to another one. The order needs a NEW waybill.
-        if (Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT EXISTS (SELECT 1 FROM shipments s WHERE s.tenant_id = ? AND s.tracking_number = ? " +
-                "  AND s.provider = 'bosta' AND " + com.traceability.integrations.bosta.BostaDeletionService.deletedSql("s") + ")",
-                Boolean.class, tenantId, trackingNumber))) {
+        //     S1 (123ru7v34j5): a PACKER's link (queue-mode link step, waybill-session complete) also refuses a waybill
+        //     only suspected deleted (one "Delivery not found"); mapping an exchange (linkAtMapTime) isn't packing and
+        //     keeps the confirmed-only rule. Same query, the predicate picked by packerScan.
+        String refusedInBostaSql = packerScan
+            ? com.traceability.integrations.bosta.BostaDeletionService.suspectedOrDeletedSql("s")
+            : com.traceability.integrations.bosta.BostaDeletionService.deletedSql("s");
+        Map<String, Object> inBosta = jdbc.queryForMap(
+            "SELECT COALESCE(bool_or(" + com.traceability.integrations.bosta.BostaDeletionService.deletedSql("s") + "), false) AS deleted, " +
+            "       COALESCE(bool_or(" + refusedInBostaSql + "), false) AS refused " +
+            "FROM shipments s WHERE s.tenant_id = ? AND s.tracking_number = ? AND s.provider = 'bosta'",
+            tenantId, trackingNumber);
+        if (Boolean.TRUE.equals(inBosta.get("deleted"))) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                 "Waybill " + trackingNumber + " was deleted in Bosta — it can't be linked. Book a new waybill for this order.");
+        }
+        if (Boolean.TRUE.equals(inBosta.get("refused"))) {
+            throw WaybillInBostaException.suspected();
         }
 
         // 2. Mode B verify path — must run BEFORE the swapped check and INSERT.

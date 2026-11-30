@@ -287,6 +287,8 @@ function AwbLinkDialog({
   const [conflictError, setConflictError] = useState(false)
   // 409 EXCHANGE_NOT_MAPPED: the scan is a Bosta exchange waybill whose replacement isn't mapped yet.
   const [exchangeNotMapped, setExchangeNotMapped] = useState(false)
+  // 409 WAYBILL_SUSPECTED_IN_BOSTA (S1): Bosta may have deleted this waybill — never linked.
+  const [suspectedInBosta, setSuspectedInBosta] = useState(false)
   const [mismatchError, setMismatchError] = useState<{ scanned: string; existing: string } | null>(null)
   const [genericError, setGenericError] = useState(false)
 
@@ -362,7 +364,9 @@ function AwbLinkDialog({
   })
   const phoneApiRef = useRef(phoneApi)
   phoneApiRef.current = phoneApi
-  const conflictText = exchangeNotMapped ? t('fulfill.linkAwb.exchangeNotMapped') : t('fulfill.linkAwb.conflict')
+  const conflictText = exchangeNotMapped ? t('fulfill.linkAwb.exchangeNotMapped')
+    : suspectedInBosta ? t('fulfill.linkAwb.suspectedInBosta')
+    : t('fulfill.linkAwb.conflict')
   const phoneError = conflictError ? conflictText
     : mismatchError ? t('fulfill.linkAwb.awbMismatch', { scanned: mismatchError.scanned, existing: mismatchError.existing })
     : t('fulfill.linkAwb.error')
@@ -384,6 +388,7 @@ function AwbLinkDialog({
     setLinking(true)
     setConflictError(false)
     setExchangeNotMapped(false)
+    setSuspectedInBosta(false)
     setMismatchError(null)
     setGenericError(false)
     try {
@@ -403,6 +408,7 @@ function AwbLinkDialog({
           setMismatchError({ scanned: errBody.scannedAwb ?? '', existing: errBody.existingAwb ?? '' })
         } else {
           setExchangeNotMapped(errBody?.code === 'EXCHANGE_NOT_MAPPED')
+          setSuspectedInBosta(errBody?.code === 'WAYBILL_SUSPECTED_IN_BOSTA')
           setConflictError(true)
         }
         if (inputRef.current) { inputRef.current.value = ''; inputRef.current.focus() }
@@ -1208,7 +1214,15 @@ function PickScreen({
     scanner.clearQueue()
     setCompleting(true)
     try {
-      const res = await api<{ code?: string }>(`/fulfill/${orderId}/complete`, { method: 'POST' })
+      const res = await api<{ code?: string; message_en?: string; message_ar?: string }>(`/fulfill/${orderId}/complete`, { method: 'POST' })
+      // S1 (123ru7v34j5): its Bosta waybill is suspected / confirmed deleted in Bosta — nothing packed, never the
+      // waybill step; the refusal shows where a refused scan does.
+      if (res.status === 409 && (res.data?.code === 'WAYBILL_SUSPECTED_IN_BOSTA' || res.data?.code === 'WAYBILL_DELETED_IN_BOSTA')) {
+        setLastResult({ success: false, code: res.data.code, message: res.data.message_en ?? null,
+          messageAr: res.data.message_ar, pieceId: null, barcode: null, allocatedCount: 0, requiredQuantity: 0,
+          allComplete: false })
+        return
+      }
       // Every line was removed in Shopify meanwhile (kept at quantity 0): nothing to pack.
       if (res.status === 409 && res.data?.code === 'ALL_ITEMS_REMOVED_IN_SHOPIFY') {
         await loadOrder()
