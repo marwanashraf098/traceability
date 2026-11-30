@@ -494,15 +494,18 @@ S1 (V251, 2026-11-30) is the schema only — `billing_plans` (global catalog, ap
 new version row: a trigger refuses any UPDATE but `active` and every DELETE, even for the owner), `billing_customers`,
 `billing_payment_methods`, `billing_subscriptions`, `billing_periods`, `billing_charge_attempts`, `billing_events`,
 `billing_trial_claims` (all tenant tables: RLS NULLIF, explicit REVOKEs — see V251). Rollout: `billing.BillingRollout.on`
-(`traced.billing.enabled` / `TRACED_BILLING_TENANTS`, default off) is THE answer; never read the flag directly.
+(`traced.billing.enabled` / `TRACED_BILLING_TENANTS`, default off) is THE answer; never read the flag directly. It is
+NEVER on for the demo tenant (`is_demo` / `DEMO_TENANT_ID`) or a simulated-courier review tenant
+(`tenant_courier_simulation`), whatever the list says, and fails closed when the tenant's own row isn't visible (call it
+inside a transaction with that tenant's context).
 `tenants.plan` / `tenants.status` are deprecated for billing (comment on `tenants.plan`). Rules for every slice:
 - **Card entry only on Kashier's hosted page** (full-page redirect). Traced never sees a card number.
 - **Strip `apiKey` / `merchantDetails.apiKey` from every Kashier response** before logging, storing, returning it or
   putting it in an error message.
 - **Never store a raw Kashier webhook body** — it carries `cardDataToken` and `ccvToken`.
 - **Card token + agreement id come ONLY from Kashier's server-side session lookup** (never from the webhook); stored only
-  encrypted through `billing.BillingCardCipher` (EncryptionService AAD overload, AAD = `tenant_id|payment_method_id|mode`,
-  the v2 key — no new key); never logged, never a job argument, never sent to the browser.
+  encrypted through `billing.BillingCardCipher` (EncryptionService AAD overload, AAD = `tenant_id|payment_method_id|mode|card_token` /
+  `…|agreement_id` — the field label means the two columns of one row can't be swapped; the v2 key — no new key); never logged, never a job argument, never sent to the browser.
 - **Webhook:** verify the signature first; an unverifiable event is ignored and logged as rejected; dedupe on
   transactionId + status; branch on `data.status`.
 - **One new `merchant_order_id` per charge ATTEMPT** (globally UNIQUE in `billing_charge_attempts`): Kashier replays a

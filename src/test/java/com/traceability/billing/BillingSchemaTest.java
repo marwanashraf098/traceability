@@ -5,6 +5,8 @@ import com.traceability.TestPostgres;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -297,6 +299,47 @@ class BillingSchemaTest {
         assertThatThrownBy(() -> asAppExec(second, "INSERT INTO billing_trial_claims (shop_domain, tenant_id) "
             + "VALUES ('Trial-Shop.myshopify.com', '" + second + "')"))
             .isInstanceOf(SQLException.class).hasMessageContaining("billing_trial_claims_shop_domain_check");
+    }
+
+    // ── B: BillingRollout never on for demo / review (simulated-courier) tenants ─
+
+    @Test
+    void b1_realMerchant_listed_isOn_positiveControl() throws Exception {
+        UUID real = newTenant("Billing real");
+        assertThat(rolloutOn(real, false, real.toString(), real)).isTrue();
+        assertThat(rolloutOn(real, true, "", real)).isTrue();
+    }
+
+    @Test
+    void b2_demoTenant_isOff_whateverTheListSays() throws Exception {
+        UUID demo = newTenant("Billing demo");
+        ownerExec("UPDATE tenants SET is_demo = true WHERE id = '" + demo + "'");
+        assertThat(rolloutOn(demo, false, demo.toString(), demo)).isFalse();
+        assertThat(rolloutOn(demo, true, "", demo)).isFalse();
+    }
+
+    @Test
+    void b3_reviewSimulatedCourierTenant_isOff_whateverTheListSays() throws Exception {
+        UUID review = newTenant("Billing review");
+        ownerExec("INSERT INTO tenant_courier_simulation (tenant_id, note) VALUES ('" + review + "', 'billing test')");
+        assertThat(rolloutOn(review, false, review.toString(), review)).isFalse();
+        assertThat(rolloutOn(review, true, "", review)).isFalse();
+    }
+
+    @Test
+    void b4_failsClosed_withNoOrAnotherTenantContext() throws Exception {
+        UUID real = newTenant("Billing closed");
+        assertThat(rolloutOn(null, false, real.toString(), real)).as("no tenant context").isFalse();
+        assertThat(rolloutOn(tenantB, false, real.toString(), real)).as("another tenant's context").isFalse();
+    }
+
+    /** BillingRollout.on(asked) on the app_user pool, in a transaction with app.current_tenant = context. */
+    boolean rolloutOn(UUID context, boolean everyone, String list, UUID asked) throws SQLException {
+        Boolean on = asApp(context, c -> {
+            SingleConnectionDataSource ds = new SingleConnectionDataSource(c, true);
+            return new BillingRollout(everyone, list, new JdbcTemplate(ds)).on(asked);
+        });
+        return on;
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────────

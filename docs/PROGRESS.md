@@ -5,7 +5,7 @@
 ## Current state
 
 **Kashier billing S1 — billing schema (2026-11-30; branch `feat/kashier-s1-billing-schema` from origin/main 80fe5f1b,
-worktree ../traceability-kashier-s1; MIGRATION V251; committed, NOT pushed, NOT merged, NOT deployed).** Schema + RLS +
+worktree ../traceability-kashier-s1; MIGRATION V251; approved by Marawan 2026-11-30 with two changes; merged to main, NOT deployed).** Schema + RLS +
 privileges + plan catalog + flag + tests only — no endpoint, Kashier client, job or UI.
 - **V251** (free on origin/main, every branch, and prod — prod flyway max 250, checked 2026-11-30): `billing_plans`
   (global; app_user SELECT only; trigger refuses UPDATE of anything but `active` and every DELETE, even as owner — a price
@@ -17,16 +17,20 @@ privileges + plan catalog + flag + tests only — no endpoint, Kashier client, j
   `billing_trial_claims` (shop_domain PK, lowercase *.myshopify.com CHECK). Composite (id, tenant_id) FKs so a period /
   attempt / event can't point at another tenant's subscription / period. All 7 tenant tables: ENABLE + FORCE RLS,
   tenant_isolation NULLIF. `COMMENT ON COLUMN tenants.plan` = deprecated.
-- **Java:** `billing.BillingRollout` (traced.billing.enabled / TRACED_BILLING_TENANTS, PortalFeesRollout pattern),
-  `billing.BillingSubscriptionWriter` (skeleton, no callers), `billing.BillingCardCipher` (AAD tenant|pm|mode, v2 key).
-- **Tests:** BillingSchemaTest (15, real app_user), BillingRolloutTest (4), BillingCardCipherTest (3). MigrationSmokeTest
+- **Java:** `billing.BillingRollout` (traced.billing.enabled / TRACED_BILLING_TENANTS, PortalFeesRollout pattern; NEVER on
+  for is_demo / DEMO_TENANT_ID / a tenant_courier_simulation (review) tenant whatever the list says; fails closed when
+  the tenant row isn't visible — no / another tenant context), `billing.BillingSubscriptionWriter` (skeleton, no
+  callers), `billing.BillingCardCipher` (AAD tenant|pm|mode|card_token or …|agreement_id, v2 key).
+- **Tests:** BillingSchemaTest (19, real app_user; b1–b4 = rollout exclusions), BillingRolloutTest (6),
+  BillingCardCipherTest (4; c3 = swapping the two ciphertexts of one row fails). MigrationSmokeTest
   249 → 250 files + 7 TENANT_SCOPED_TABLES; NotTracedBackfillTest 194 → 195. Revert-to-confirm: drop in-flight index → u1
-  red; drop succeeded index → u2 red; drop ledger row trigger → l1 red; drop one-active index → m1 red. Full suite
+  red; drop succeeded index → u2 red; drop ledger row trigger → l1 red; drop one-active index → m1 red; AAD without the field label → c3 (+c4) red; no is_demo check → b2 red;
+  no simulated check → b3 red; not fail-closed → b4 red. Full suite (before the two approval changes)
   2026-11-30: 5,250 run, only ExchangeBackfillTest red (expected).
 - **Findings:** no "Step 0a billing" entry existed in PROGRESS. `scripts/ops/review-tenant-reset.sql` deletes every
   tenant-scoped row — it will ABORT on `billing_events` (trigger) if the review tenant ever gets billing events; it would
   also delete the tenant's trial claim. Not changed (decide in S2+).
-- **Next up:** Marawan reviews → merge (re-check V251 free first) → S2 (Kashier client, blocked on Kashier's answers).
+- **Next up:** deploy (Marawan) → S2 (Kashier client, blocked on Kashier's answers).
 
 **Phone scanner on Pickups — P1, with the "via phone" custody marker (2026-11-30; branch `feat/phone-scan-pickups` from
 origin/main caf7835; MIGRATION V250; pushed, NOT merged, NOT deployed; backend tests written but NOT run — no Docker in the

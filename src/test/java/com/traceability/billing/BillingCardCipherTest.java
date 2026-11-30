@@ -18,22 +18,38 @@ class BillingCardCipherTest {
 
     @Test
     void c1_roundTrip_v2Only_neverPlaintext() {
-        String ct = cipher.encrypt(tenant, pm, "live", "tok_secret");
-        assertThat(ct).startsWith("v2:").doesNotContain("tok_secret");
-        assertThat(cipher.decrypt(tenant, pm, "live", ct)).isEqualTo("tok_secret");
+        String token = cipher.encryptCardToken(tenant, pm, "live", "tok_secret");
+        String agreement = cipher.encryptAgreementId(tenant, pm, "live", "agr_secret");
+        assertThat(token).startsWith("v2:").doesNotContain("tok_secret");
+        assertThat(agreement).startsWith("v2:").doesNotContain("agr_secret");
+        assertThat(cipher.decryptCardToken(tenant, pm, "live", token)).isEqualTo("tok_secret");
+        assertThat(cipher.decryptAgreementId(tenant, pm, "live", agreement)).isEqualTo("agr_secret");
     }
 
     @Test
     void c2_aCopiedCiphertextDoesNotOpen_onAnotherTenantRowOrMode() {
-        String ct = cipher.encrypt(tenant, pm, "live", "tok_secret");
-        assertThatThrownBy(() -> cipher.decrypt(UUID.randomUUID(), pm, "live", ct)).isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> cipher.decrypt(tenant, UUID.randomUUID(), "live", ct)).isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> cipher.decrypt(tenant, pm, "test", ct)).isInstanceOf(IllegalStateException.class);
+        String ct = cipher.encryptCardToken(tenant, pm, "live", "tok_secret");
+        assertThatThrownBy(() -> cipher.decryptCardToken(UUID.randomUUID(), pm, "live", ct)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> cipher.decryptCardToken(tenant, UUID.randomUUID(), "live", ct)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> cipher.decryptCardToken(tenant, pm, "test", ct)).isInstanceOf(IllegalStateException.class);
     }
 
     @Test
-    void c3_modeMustBeTestOrLive() {
-        assertThatThrownBy(() -> cipher.encrypt(tenant, pm, "prod", "x")).isInstanceOf(IllegalArgumentException.class);
-        assertThat(BillingCardCipher.aad(tenant, pm, "test")).isEqualTo(tenant + "|" + pm + "|test");
+    void c3_swappingTheTwoCiphertextsWithinOneRow_doesNotDecrypt() {
+        String token = cipher.encryptCardToken(tenant, pm, "live", "tok_secret");
+        String agreement = cipher.encryptAgreementId(tenant, pm, "live", "agr_secret");
+        assertThatThrownBy(() -> cipher.decryptCardToken(tenant, pm, "live", agreement))
+            .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> cipher.decryptAgreementId(tenant, pm, "live", token))
+            .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void c4_aadCarriesTheFieldLabel_andModeMustBeTestOrLive() {
+        assertThat(BillingCardCipher.aad(tenant, pm, "test", BillingCardCipher.Field.CARD_TOKEN))
+            .isEqualTo(tenant + "|" + pm + "|test|card_token");
+        assertThat(BillingCardCipher.aad(tenant, pm, "live", BillingCardCipher.Field.AGREEMENT_ID))
+            .isEqualTo(tenant + "|" + pm + "|live|agreement_id");
+        assertThatThrownBy(() -> cipher.encryptCardToken(tenant, pm, "prod", "x")).isInstanceOf(IllegalArgumentException.class);
     }
 }
