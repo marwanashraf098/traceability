@@ -4,6 +4,43 @@
 
 ## Current state
 
+**Stuck packed pieces of cancelled / deleted-waybill orders + Fulfill search (ClickUp 123ru7v3m7g, 2026-11-30;
+branch `fix/pickup-scan-cancelled-order` off origin/main caf7835f, S0 → S5 + 4 cancel-pending follow-ups; NO migration;
+merged to main 1e2b1d51 (no squash); DEPLOYED 2026-11-30 from main 1e2b1d51, confirmed by Marawan).**
+- **Step 0 (prod read-only):** 4 orders / 5 pieces awaiting_pickup — storm-eg #3290 (cancelled, waybill deleted),
+  Tirenti #1414 (cancelled, live waybill 1591247131), The Snouts #2212142474 (cancelled in Traced only, live waybill
+  1520691786 — Marawan checks it himself), hs-sparkle #3172 (not cancelled, waybill deleted; passes IN_WAREHOUSE_SQL
+  already — Marawan gets a screenshot, no code for it). Root cause: `cancelOrder`'s post-pack branch skipped
+  awaiting_pickup → status 'cancelled' with packed pieces left. Pickup scan never checked order cancellation.
+- **S0** `PickupSessionService`: scan → `ORDER_CANCELLED` (nothing recorded); close leaves such a shipment out (reason
+  `order_cancelled`, audit). "Order cancelled — unpack it, don't hand it over" (EN + AR).
+- **Cancel fix** `cancelOrder`: awaiting_pickup with packed pieces is flagged (cancel_requested_at), never 'cancelled';
+  both callers (Shopify webhook, Cancel button). Guided per-piece unpack takes awaiting_pickup pieces + pre-fix stuck
+  'cancelled' orders.
+- **S1** `PackedOrderService.ORDER_CANCELLED_SQL` = THE cancelled definition (status / cancel_requested_at /
+  shopify_cancel_requested_at / raw cancelled_at). IN_WAREHOUSE_SQL admits 'cancelled' + cancel-requested while
+  packed pieces are here; row `reason` cancelled | waybill_deleted. The 3 stuck orders show with NO write (decided: the
+  predicate covers status 'cancelled' with packed pieces, so no repair job / stamp was needed).
+- **S2** `unpackOrder`: cancelled → pieces back via ledger ('unpacked'), ends 'cancelled' (never pickable), flag
+  cleared, manifest cleaned, audit `shopify: no_write…`; waybill-state check skipped for cancelled; D3 unchanged.
+- **S3** PackedOrdersList (both modes): red badge, hint, pickup link / COD hidden, Unpack primary; dialog "stays
+  cancelled", reason `order_cancelled` (new server reason + default for a cancelled order).
+- **S4** `PackedOrderService.NEEDS_UNPACK_SQL` drives guided_unpack (+ Overview): every badged row plus the old rule,
+  `unpackUrl` to the packed row; deleted-waybill variant text. cancelled_live_shipment → "Cancel waybill X in Bosta"
+  once unpacked; still clears only when the waybill ends.
+- **S5** `FulfillSearch` (one matcher, existing normalizers) + `?q=` on /fulfill/packed, /printed-not-packed,
+  /print-batches/today; `FulfillSearchBox` (debounced, ×, no autofocus) on the waybill page + queue Packed tab.
+- **Cancel pending everywhere (follow-up, 4 commits):** a flagged order stays packed / awaiting_pickup with
+  cancel_requested_at until unpacked. `OrderStatusDeriver.cancelPendingSql` is THE rule: Orders badge "Cancelled" +
+  Cancelled tab (+ drawer, embedded); analytics `CancelledOrders.cancelledSql` (no sale, no expected COD) + Overview top
+  SKUs; Schedule pickup leaves out ORDER_CANCELLED_SQL orders; waybill_deleted_in_bosta ("book a new waybill") never
+  fires for a cancelled order still in the warehouse (guided_unpack covers it). Tests o1, o2, a3,
+  SchedulePickupCancelledOrderTest.c1 (each red with its fix reverted).
+- **Test edits approved by Marawan 2026-11-30:** PackedOrdersListTest.l1 (#P5 cancel-requested now listed, reason
+  cancelled), UnpackOrderTest.u4 (#G-CANCEL now unpacks → 'cancelled').
+- **Next up:** merchants unpack the 5 stuck pieces from the UI (no SQL); then Tirenti / The Snouts cancel the live
+  waybills in Bosta ("Cancel waybill X in Bosta").
+
 **Bazar — a tap never picks a labelled piece (ClickUp 123ru7v3ayb, 2026-11-29/30; branch `fix/bazar-exchange-scan-labelled`
 rebased onto origin/main 5f5e2474 (after S0 / Floe removal / Finances rename — no bazar overlap); NO migration;
 merged to main, NOT deployed).**
