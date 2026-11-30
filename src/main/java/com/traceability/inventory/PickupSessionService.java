@@ -102,17 +102,9 @@ public class PickupSessionService {
         "     WHEN " + com.traceability.integrations.bosta.BostaDeletionService.suspectedOrDeletedSql("s") +
         "     THEN 'deleted_in_bosta' END";
 
-    /**
-     * The order behind a waybill is cancelled — or being cancelled — and must never be handed to a courier (S0,
-     * ClickUp 123ru7v3m7g, approved 2026-11-30): status 'cancelled', a cancel requested in Traced
-     * (cancel_requested_at, the guided-unpack flag), a Shopify cancel flagged while in flight
-     * (shopify_cancel_requested_at), or Shopify's own cancelled_at on the stored order. The ONE definition, checked
-     * at scan (ORDER_CANCELLED, nothing recorded) and again at close (left out, reason 'order_cancelled'). Expects
-     * the orders row aliased {@code o}; NULL-safe (a LEFT JOIN with no order reads as not cancelled).
-     */
-    static final String ORDER_CANCELLED_SQL =
-        "(o.status = 'cancelled'::order_status OR o.cancel_requested_at IS NOT NULL " +
-        " OR o.shopify_cancel_requested_at IS NOT NULL OR (o.raw ->> 'cancelled_at') IS NOT NULL)";
+    /** The order behind a waybill is cancelled or being cancelled — never handed to a courier (S0). THE definition is
+     *  {@link PackedOrderService#ORDER_CANCELLED_SQL}; checked at scan (ORDER_CANCELLED) and again at close. */
+    static final String ORDER_CANCELLED_SQL = PackedOrderService.ORDER_CANCELLED_SQL;
 
     /** The left-out reason when the order (not the leg) is cancelled. */
     public static final String LEFT_OUT_ORDER_CANCELLED = "order_cancelled";

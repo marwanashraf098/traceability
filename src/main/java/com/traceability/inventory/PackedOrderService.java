@@ -26,14 +26,27 @@ import java.util.UUID;
 public class PackedOrderService {
 
     /**
+     * The order is cancelled — or being cancelled — Traced or Shopify side (ClickUp 123ru7v3m7g, approved 2026-11-30):
+     * status 'cancelled', a cancel flagged on a packed order (cancel_requested_at — FulfillService.cancelOrder), a
+     * Shopify cancel flagged while in flight (shopify_cancel_requested_at), or Shopify's own cancelled_at on the stored
+     * order. THE one definition for the packed list's 'cancelled' reason, the pickup scan / close refusal
+     * (PickupSessionService) and unpackOrder's end state. Alias {@code o}; NULL-safe.
+     */
+    public static final String ORDER_CANCELLED_SQL =
+        "(o.status = 'cancelled'::order_status OR o.cancel_requested_at IS NOT NULL " +
+        " OR o.shopify_cancel_requested_at IS NOT NULL OR (o.raw ->> 'cancelled_at') IS NOT NULL)";
+
+    /**
      * Packed and still in the warehouse — needs an orders alias {@code o}:
-     * status packed / awaiting_pickup / self_pickup_pending, no cancel requested (those go through guided unpack),
-     * the forward leg never moved past 'created' (history, like the ALREADY_SHIPPED guard), at least one packed
-     * allocation whose piece is packed / awaiting_pickup, and none whose piece left custody.
+     * status packed / awaiting_pickup / self_pickup_pending — or 'cancelled' while packed pieces are still here (an
+     * order cancelled before 2026-11-30's cancelOrder fix: status 'cancelled' with its pieces left packed) —, the
+     * forward leg never moved past 'created' (history, like the ALREADY_SHIPPED guard), at least one packed
+     * allocation whose piece is packed / awaiting_pickup, and none whose piece left custody. A cancelled /
+     * cancel-requested order IS listed (reason 'cancelled', {@link #ORDER_CANCELLED_SQL}): Unpack is how its pieces
+     * get back on the shelf. It stays out of pickup (PickupSessionService refuses it) and of the pick queue.
      */
     public static final String IN_WAREHOUSE_SQL =
-        "o.status IN ('packed', 'awaiting_pickup', 'self_pickup_pending') " +
-        "AND o.cancel_requested_at IS NULL " +
+        "o.status IN ('packed', 'awaiting_pickup', 'self_pickup_pending', 'cancelled') " +
         "AND NOT " + OrderLineFreeze.shippedPastCreatedSql("o.id", "o.tenant_id") + " " +
         "AND EXISTS (SELECT 1 FROM allocations a_iw JOIN order_items oi_iw ON oi_iw.id = a_iw.order_item_id " +
         "            JOIN pieces p_iw ON p_iw.id = a_iw.piece_id " +
@@ -64,7 +77,12 @@ public class PackedOrderService {
                                  boolean selfPickup, String trackingNumber, String courier, String carrierName,
                                  Instant packedAt, String packedByName, int pieces,
                                  UUID pickupSessionId, LocalDate pickupDate, String pickupTimeSlot,
-                                 boolean editConflict, boolean codMismatch, BigDecimal bostaCod, BigDecimal orderCod) {}
+                                 boolean editConflict, boolean codMismatch, BigDecimal bostaCod, BigDecimal orderCod,
+                                 String reason) {}
+
+    /** Why a packed order can't go to the courier: cancelled | waybill_deleted (else null). */
+    public static final String REASON_CANCELLED = "cancelled";
+    public static final String REASON_WAYBILL_DELETED = "waybill_deleted";
 
     private final JdbcTemplate jdbc;
 
@@ -82,11 +100,13 @@ public class PackedOrderService {
             "       (o.shopify_edit_conflict_at IS NOT NULL) AS edit_conflict, " +
             "       s.tracking_number, s.provider, s.carrier_name, s.cod_amount AS leg_cod, " +
             "       pk.pieces, pe.created_at AS packed_at, pe.packed_by, " +
-            "       ops.pickup_id, ops.scheduled_date, ops.scheduled_time_slot " +
+            "       ops.pickup_id, ops.scheduled_date, ops.scheduled_time_slot, " +
+            "       CASE WHEN " + ORDER_CANCELLED_SQL + " THEN '" + REASON_CANCELLED + "' " +
+            "            WHEN s.provider_deleted_at IS NOT NULL THEN '" + REASON_WAYBILL_DELETED + "' END AS reason " +
             "FROM warehouse_orders o " +
             // The newest forward leg (UUIDv4 is not time-ordered — created_at, id only as the tie-break).
             "LEFT JOIN LATERAL ( " +
-            "    SELECT fs.tracking_number, fs.provider::text AS provider, fs.carrier_name, fs.cod_amount " +
+            "    SELECT fs.tracking_number, fs.provider::text AS provider, fs.carrier_name, fs.cod_amount, fs.provider_deleted_at " +
             "    FROM shipments fs WHERE fs.order_id = o.id AND fs.tenant_id = o.tenant_id AND fs.shipment_leg = 'forward' " +
             "    ORDER BY fs.created_at DESC, fs.id DESC LIMIT 1 " +
             ") s ON true " +
@@ -119,7 +139,7 @@ public class PackedOrderService {
                     packedAt == null ? null : packedAt.toInstant(), rs.getString("packed_by"), rs.getInt("pieces"),
                     rs.getObject("pickup_id", UUID.class), pickupDate == null ? null : pickupDate.toLocalDate(),
                     rs.getString("scheduled_time_slot"), rs.getBoolean("edit_conflict"),
-                    mismatch, mismatch ? legCod : null, mismatch ? orderCod : null);
+                    mismatch, mismatch ? legCod : null, mismatch ? orderCod : null, rs.getString("reason"));
             },
             tenantId);
     }

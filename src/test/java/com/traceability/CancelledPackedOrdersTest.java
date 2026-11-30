@@ -39,6 +39,12 @@ import static org.mockito.Mockito.verifyNoInteractions;
  *   k2 — Shopify's orders/cancelled webhook does the same
  *   k3 — guided per-piece unpack takes an awaiting_pickup piece; the last one cancels the order
  *   k4 — guided per-piece unpack of a pre-fix stuck order (status 'cancelled', pieces still packed)
+ *
+ * Packed list (S1):
+ *   l1 — stuck cancelled (#3290 deleted waybill, #1414 live waybill) and flagged orders are listed as 'cancelled',
+ *        a deleted-waybill-only order as 'waybill_deleted', a normal packed order with no reason
+ *   l2 — they stay out of the pick queue; their pickup scans are refused (ORDER_CANCELLED / LEG_ENDED)
+ *   x1 — app_user under RLS: own rows listed with their reason (positive control), another tenant's never
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Testcontainers
@@ -188,7 +194,115 @@ class CancelledPackedOrdersTest {
         assertThat(pieceStatus(s, o.pieceB())).isEqualTo("available");
     }
 
+
+    // ── packed list (S1) ─────────────────────────────────────────────────────
+
+    @Test
+    void l1_packedList_listsCancelledAndDeletedWaybillOrders_withTheirReason() {
+        Shop s = new Shop("L1");
+        Order storm = s.stuckCancelled("#3290");
+        deleteWaybill(storm);
+        Order tirenti = s.stuckCancelled("#1414");
+        Order flagged = s.awaitingPickup("#1500");
+        call(s.managerToken, HttpMethod.POST, "/api/v1/fulfill/" + flagged.id() + "/cancel", Map.of());
+        Order sparkle = s.awaitingPickup("#3172");
+        deleteWaybill(sparkle);
+        s.awaitingPickup("#1600");
+
+        List<Map<String, Object>> rows = getList(s.workerToken, "/api/v1/fulfill/packed");
+        assertThat(rows).extracting(r -> r.get("orderNumber"))
+            .containsExactlyInAnyOrder("#3290", "#1414", "#1500", "#3172", "#1600");
+        assertThat(reason(rows, "#3290")).as("cancelled wins over waybill_deleted").isEqualTo("cancelled");
+        assertThat(reason(rows, "#1414")).isEqualTo("cancelled");
+        assertThat(reason(rows, "#1500")).isEqualTo("cancelled");
+        assertThat(reason(rows, "#3172")).isEqualTo("waybill_deleted");
+        assertThat(reason(rows, "#1600")).isNull();
+        assertThat(row(rows, "#3290").get("pieces")).isEqualTo(2);
+        assertThat(row(rows, "#3290").get("trackingNumber")).isEqualTo(storm.tracking());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void l2_cancelledRows_stayOutOfTheQueueAndPickup() {
+        Shop s = new Shop("L2");
+        Order storm = s.stuckCancelled("#3290");
+        deleteWaybill(storm);
+        Order tirenti = s.stuckCancelled("#1414");
+        Order flagged = s.awaitingPickup("#1500");
+        call(s.managerToken, HttpMethod.POST, "/api/v1/fulfill/" + flagged.id() + "/cancel", Map.of());
+
+        assertThat(getList(s.workerToken, "/api/v1/fulfill/queue")).extracting(q -> q.get("id"))
+            .doesNotContain(storm.id().toString(), tirenti.id().toString(), flagged.id().toString());
+        UUID pickup = openPickup(s);
+        assertThat(pickupScan(s, pickup, "N-07-" + tirenti.tracking())).isEqualTo("ORDER_CANCELLED");
+        assertThat(pickupScan(s, pickup, "N-07-" + flagged.tracking())).isEqualTo("ORDER_CANCELLED");
+        assertThat(pickupScan(s, pickup, "N-07-" + storm.tracking())).isEqualTo("LEG_ENDED");
+        assertThat(count("SELECT COUNT(*) FROM pickup_shipments WHERE pickup_id = ?", pickup)).isZero();
+    }
+
+    @Test
+    void x1_appUser_underRls_packedList_ownRowsWithReason_otherTenantNot() {
+        Shop mine = new Shop("X1a");
+        Shop theirs = new Shop("X1b");
+        mine.stuckCancelled("#3290");
+        theirs.stuckCancelled("#9001");
+        theirs.awaitingPickup("#9002");
+
+        TenantContext.set(mine.f.tenant);
+        try {
+            List<com.traceability.inventory.PackedOrderService.PackedOrderRow> rows =
+                appUserTx().execute(st -> new com.traceability.inventory.PackedOrderService(appUserJdbc()).list());
+            assertThat(rows).as("same-tenant positive control")
+                .extracting(com.traceability.inventory.PackedOrderService.PackedOrderRow::orderNumber).containsExactly("#3290");
+            assertThat(rows.get(0).reason()).isEqualTo("cancelled");
+        } finally {
+            TenantContext.clear();
+        }
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
+
+    private org.springframework.jdbc.datasource.DriverManagerDataSource appUserRaw;
+    private com.traceability.tenancy.TenantAwareDataSource appUserDs;
+
+    /** The app's own connection shape on app_user (RLS on, no BYPASSRLS): TenantAwareDataSource sets the GUC per tx. */
+    JdbcTemplate appUserJdbc() {
+        if (appUserDs == null) {
+            appUserRaw = new org.springframework.jdbc.datasource.DriverManagerDataSource(POSTGRES.getJdbcUrl(), "app_user", "testpw");
+            appUserDs = new com.traceability.tenancy.TenantAwareDataSource(appUserRaw);
+        }
+        return new JdbcTemplate(appUserDs);
+    }
+
+    org.springframework.transaction.support.TransactionTemplate appUserTx() {
+        appUserJdbc();
+        return new org.springframework.transaction.support.TransactionTemplate(
+            new org.springframework.jdbc.datasource.DataSourceTransactionManager(appUserDs));
+    }
+
+    void deleteWaybill(Order o) {
+        jdbc.update("UPDATE shipments SET provider_not_found_at = now() - interval '1 day', provider_deleted_at = now(), " +
+                    "provider_deleted_reason = 'deleted_in_bosta' WHERE tracking_number = ?", o.tracking());
+    }
+
+    static Map<String, Object> row(List<Map<String, Object>> rows, String number) {
+        return rows.stream().filter(r -> number.equals(r.get("orderNumber"))).findFirst()
+            .orElseThrow(() -> new AssertionError(number + " not listed in " + rows));
+    }
+
+    static Object reason(List<Map<String, Object>> rows, String number) { return row(rows, number).get("reason"); }
+
+    @SuppressWarnings("unchecked")
+    UUID openPickup(Shop s) {
+        Map<?, ?> r = call(s.workerToken, HttpMethod.POST, "/api/v1/pickup-sessions",
+            Map.of("scheduledDate", java.time.LocalDate.now().toString(), "scheduledTimeSlot", "10-12")).getBody();
+        return UUID.fromString((String) r.get("sessionId"));
+    }
+
+    Object pickupScan(Shop s, UUID pickup, String raw) {
+        return call(s.workerToken, HttpMethod.POST, "/api/v1/pickup-sessions/" + pickup + "/scans",
+            Map.of("trackingNumber", raw)).getBody().get("outcome");
+    }
 
     private void assertFlagged(Shop s, Order o) {
         Map<String, Object> row = jdbc.queryForMap(
