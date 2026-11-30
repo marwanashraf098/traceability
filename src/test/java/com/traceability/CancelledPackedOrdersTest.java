@@ -45,6 +45,14 @@ import static org.mockito.Mockito.verifyNoInteractions;
  *        a deleted-waybill-only order as 'waybill_deleted', a normal packed order with no reason
  *   l2 — they stay out of the pick queue; their pickup scans are refused (ORDER_CANCELLED / LEG_ENDED)
  *   x1 — app_user under RLS: own rows listed with their reason (positive control), another tenant's never
+ *
+ * Unpack (S2):
+ *   u1 — stuck cancelled #3290 (waybill deleted, Shopify restocked at Main): pieces → available through the ledger
+ *        ('unpacked' from awaiting_pickup), allocations released, order ends 'cancelled', off the packed list, not in
+ *        the queue, NO Shopify call and no Shopify claim of any kind (no double +1), audit says why
+ *   u2 — flagged #1414 (live waybill): ends 'cancelled', flag cleared, still out of the queue, pickup refused
+ *   u3 — deleted-waybill-only #3172 keeps D3: back to 'new' (control)
+ *   u4 — a worker can't unpack (403), nothing changes
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Testcontainers
@@ -260,7 +268,87 @@ class CancelledPackedOrdersTest {
         }
     }
 
+    // ── unpack (S2) ──────────────────────────────────────────────────────────
+
+    @Test
+    void u1_unpackStuckCancelled_piecesBackThroughTheLedger_endsCancelled_noShopifyWrite() {
+        Shop s = new Shop("U1");
+        Order o = s.stuckCancelled("#3290");
+        deleteWaybill(o);
+        // Shopify's side of prod #3290: fulfilled at the Traced Main location, then restocked there by the cancel.
+        jdbc.update("UPDATE orders SET raw = raw || '{\"refunds\": [{\"refund_line_items\": [{\"restock_type\": \"return\", " +
+                    "\"quantity\": 1}, {\"restock_type\": \"return\", \"quantity\": 1}]}]}'::jsonb WHERE id = ?", o.id());
+
+        ResponseEntity<Map> r = unpack(s.managerToken, o);
+        assertThat(r.getStatusCode()).as(String.valueOf(r.getBody())).isEqualTo(HttpStatus.OK);
+        assertThat(r.getBody().get("status")).isEqualTo("cancelled");
+        assertThat(r.getBody().get("pieces")).isEqualTo(2);
+
+        assertThat(status(o.id())).isEqualTo("cancelled");
+        assertThat(pieceStatus(s, o.pieceA())).isEqualTo("available");
+        assertThat(pieceStatus(s, o.pieceB())).isEqualTo("available");
+        assertThat(jdbc.queryForList("SELECT from_status::text || '>' || to_status::text FROM piece_events " +
+            "WHERE order_id = ? AND event_type = 'unpacked'", String.class, o.id()))
+            .containsExactly("awaiting_pickup>available", "awaiting_pickup>available");
+        assertThat(count("SELECT COUNT(*) FROM allocations a JOIN order_items oi ON oi.id = a.order_item_id " +
+                         "WHERE oi.order_id = ? AND a.status IN ('active','packed')", o.id())).isZero();
+        assertThat(count("SELECT COUNT(*) FROM shopify_inventory_adjustments WHERE tenant_id = ?", s.f.tenant))
+            .as("no Shopify claim of any kind — no +1 on top of Shopify's own restock").isZero();
+        assertThat(jdbc.queryForObject("SELECT metadata->>'shopify' FROM audit_log WHERE action = 'order_unpacked' " +
+            "AND target_id = ?", String.class, o.id().toString())).startsWith("no_write");
+        verifyNoInteractions(shopifyGateway, bostaGateway);
+
+        assertThat(getList(s.workerToken, "/api/v1/fulfill/packed")).extracting(x -> x.get("orderId"))
+            .doesNotContain(o.id().toString());
+        assertThat(getList(s.workerToken, "/api/v1/fulfill/queue")).extracting(q -> q.get("id"))
+            .doesNotContain(o.id().toString());
+    }
+
+    @Test
+    void u2_unpackFlagged_liveWaybill_endsCancelled_stillOutOfQueueAndPickup() {
+        Shop s = new Shop("U2");
+        Order o = s.awaitingPickup("#1414");
+        call(s.managerToken, HttpMethod.POST, "/api/v1/fulfill/" + o.id() + "/cancel", Map.of());
+
+        ResponseEntity<Map> r = unpack(s.managerToken, o);
+        assertThat(r.getStatusCode()).as(String.valueOf(r.getBody())).isEqualTo(HttpStatus.OK);
+        Map<String, Object> row = jdbc.queryForMap("SELECT status::text AS status, cancel_requested_at FROM orders WHERE id = ?", o.id());
+        assertThat(row.get("status")).isEqualTo("cancelled");
+        assertThat(row.get("cancel_requested_at")).isNull();
+        assertThat(pieceStatus(s, o.pieceA())).isEqualTo("available");
+
+        assertThat(getList(s.workerToken, "/api/v1/fulfill/queue")).extracting(q -> q.get("id"))
+            .doesNotContain(o.id().toString());
+        UUID pickup = openPickup(s);
+        assertThat(pickupScan(s, pickup, "N-07-" + o.tracking())).isEqualTo("ORDER_CANCELLED");
+        verifyNoInteractions(shopifyGateway, bostaGateway);
+    }
+
+    @Test
+    void u3_deletedWaybillOnly_keepsD3_backToNew() {
+        Shop s = new Shop("U3");
+        Order o = s.awaitingPickup("#3172");
+        deleteWaybill(o);
+        ResponseEntity<Map> r = unpack(s.managerToken, o);
+        assertThat(r.getStatusCode()).as(String.valueOf(r.getBody())).isEqualTo(HttpStatus.OK);
+        assertThat(r.getBody().get("status")).isEqualTo("new");
+        assertThat(status(o.id())).isEqualTo("new");
+        assertThat(pieceStatus(s, o.pieceA())).isEqualTo("available");
+    }
+
+    @Test
+    void u4_workerCantUnpack() {
+        Shop s = new Shop("U4");
+        Order o = s.stuckCancelled("#U4");
+        assertThat(unpack(s.workerToken, o).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(pieceStatus(s, o.pieceA())).isEqualTo("awaiting_pickup");
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
+
+    ResponseEntity<Map> unpack(String token, Order o) {
+        return call(token, HttpMethod.POST, "/api/v1/fulfill/" + o.id() + "/unpack-order", Map.of());
+    }
 
     private org.springframework.jdbc.datasource.DriverManagerDataSource appUserRaw;
     private com.traceability.tenancy.TenantAwareDataSource appUserDs;
