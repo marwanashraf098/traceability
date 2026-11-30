@@ -74,7 +74,7 @@ function Section({ n, title, sub, children }: { n: number; title: string; sub: s
 }
 
 /** The four bazar steps — display only (step 1 is this form). */
-function StepsBar({ phone }: { phone: boolean }) {
+function StepsBar({ phone, online }: { phone: boolean; online: OnlineStock }) {
   const { t } = useTranslation()
   if (phone) {
     return (
@@ -94,7 +94,9 @@ function StepsBar({ phone }: { phone: boolean }) {
           <span className={cn('text-body mt-1.5 truncate', n === 1 ? 'font-semibold text-primary' : 'text-muted')}>
             <span dir="ltr">{n}</span> · {t(`bazar.r1.steps.s${n}`)}
           </span>
-          <span className="text-small text-muted truncate">{t(`bazar.r1.steps.s${n}d`)}</span>
+          <span className="text-small text-muted truncate">
+            {t(n === 2 && online === 'leave' ? 'bazar.r1.steps.s2dKeep' : `bazar.r1.steps.s${n}d`)}
+          </span>
         </li>
       ))}
     </ol>
@@ -258,7 +260,7 @@ export default function BazarNewEvent() {
     return (
       <form onSubmit={submit} noValidate className="flex flex-col gap-4 pb-24" data-testid="bazar-new">
         <div className="flex flex-col gap-1">
-          <StepsBar phone />
+          <StepsBar phone online={online} />
           <h1 className="text-[26px] leading-8 font-bold tracking-[-0.02em] text-primary">{t('bazar.r1.form.title')}</h1>
           <HelpLink screen="bazarNew" className="self-start" />
         </div>
@@ -325,7 +327,7 @@ export default function BazarNewEvent() {
         <h1 className="text-[32px] leading-10 font-bold tracking-[-0.02em] text-primary">{t('bazar.r1.form.title')}</h1>
         <HelpLink screen="bazarNew" className="self-start" />
       </div>
-      <StepsBar phone={false} />
+      <StepsBar phone={false} online={online} />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
         <Section n={1} title={t('bazar.r1.form.namePlace')} sub={t('bazar.r1.form.namePlaceSub')}>

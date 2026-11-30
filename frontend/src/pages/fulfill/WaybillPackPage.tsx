@@ -15,6 +15,7 @@ import PackSessionScreen from './PackSessionScreen'
 import SessionSummaryScreen from './SessionSummaryScreen'
 import { PrintBatchesToday, PrintedNotPacked } from './PackLists'
 import { PackedOrdersList } from './PackedOrdersList'
+import { FulfillSearchBox, SectionResult, searchSummary } from './FulfillSearchBox'
 import { TourHelpButton } from '../../tours/TourCard'
 import { ExchangesToMapSection, useExchangesToMap } from './ExchangesToMap'
 
@@ -65,6 +66,10 @@ export default function WaybillPackPage() {
 }
 
 function WaybillMain({ onSession }: { onSession: (s: PackSessionView) => void }) {
+  // S5: the Fulfill search — one query for the three sections; each answers with what it found for that query.
+  const [search, setSearch] = useState('')
+  const [results, setResults] = useState<{ batches?: SectionResult; notPacked?: SectionResult; packed?: SectionResult }>({})
+  const found = searchSummary(search, [results.batches, results.notPacked, results.packed])
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -189,9 +194,17 @@ function WaybillMain({ onSession }: { onSession: (s: PackSessionView) => void })
         )}
 
         <ExchangesToMapSection rows={exchangesToMap} />
-        <PrintBatchesToday refreshKey={listsKey} />
-        <PrintedNotPacked refreshKey={listsKey} />
-        <PackedOrdersList refreshKey={listsKey} focusOrderId={searchParams.get('order')}
+        <FulfillSearchBox onSearch={setSearch} />
+        {found.empty && (
+          <p className="text-small text-muted py-6 text-center card" data-testid="fulfill-search-empty">
+            {t('fulfill.search.noMatch', { q: search })}
+          </p>
+        )}
+        <PrintBatchesToday refreshKey={listsKey} query={search} onResult={r => setResults(x => ({ ...x, batches: r }))} />
+        <PrintedNotPacked refreshKey={listsKey} query={search} highlightOrderId={found.highlightOrderId}
+          onResult={r => setResults(x => ({ ...x, notPacked: r }))} />
+        <PackedOrdersList refreshKey={listsKey} focusOrderId={searchParams.get('order')} query={search}
+          highlightOrderId={found.highlightOrderId} onResult={r => setResults(x => ({ ...x, packed: r }))}
           onUnpacked={() => { load(); setListsKey(k => k + 1) }} />
       </div>
 

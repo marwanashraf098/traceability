@@ -584,6 +584,8 @@ export type ReturnCondition = 'good' | 'damaged'
 export interface BazarPieceLookup {
   piece_id: string
   piece_code: string | null
+  /** The piece's variant (its photo comes from the catalog by it). */
+  variant_id?: string
   product_title: string
   variant_title: string | null
   /** The bazar price; null when it has none. */

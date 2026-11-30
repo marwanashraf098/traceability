@@ -93,7 +93,16 @@ public class PackListService {
 
     @Transactional(readOnly = true)
     public List<BatchToday> batchesToday() {
+        return batchesToday(null);
+    }
+
+    /** {@link #batchesToday()} narrowed to batches holding a matching order (S5 search); counts stay whole-batch. */
+    @Transactional(readOnly = true)
+    public List<BatchToday> batchesToday(FulfillSearch search) {
         UUID tenantId = TenantContext.require();
+        List<Object> binds = new java.util.ArrayList<>();
+        binds.add(tenantId);
+        if (search != null) binds.addAll(search.matchBinds());
         return jdbc.query(
             "SELECT b.id, b.batch_no, b.created_at, u.name AS printed_by_name, b.waybill_count, " +
             "       COUNT(*) FILTER (WHERE st.state = 'packed')    AS packed, " +
@@ -111,6 +120,10 @@ public class PackListService {
             "    WHERE bi.batch_id = b.id AND bi.tenant_id = b.tenant_id " +
             ") st ON true " +
             "WHERE b.tenant_id = ? AND " + TODAY_SQL + " " +
+            (search == null ? "" :
+            "  AND EXISTS (SELECT 1 FROM pack_print_batch_items bi_q " +
+            "              JOIN warehouse_orders o_q ON o_q.id = bi_q.order_id AND o_q.tenant_id = bi_q.tenant_id " +
+            "              WHERE bi_q.batch_id = b.id AND bi_q.tenant_id = b.tenant_id AND " + search.matchSql("o_q") + ") ") +
             "GROUP BY b.id, b.batch_no, b.created_at, u.name, b.waybill_count " +
             // UUIDv4 is not time-ordered — order by created_at, never id (see CLAUDE.md invariant)
             "ORDER BY b.created_at DESC, b.id DESC",
@@ -118,7 +131,7 @@ public class PackListService {
                 rs.getTimestamp("created_at").toInstant(), rs.getString("printed_by_name"),
                 rs.getInt("waybill_count"), rs.getInt("packed"), rs.getInt("set_aside"),
                 rs.getInt("cancelled"), rs.getInt("waiting")),
-            tenantId);
+            binds.toArray());
     }
 
     // ── Reprint ───────────────────────────────────────────────────────────────
@@ -234,10 +247,21 @@ public class PackListService {
      */
     @Transactional(readOnly = true)
     public List<NotPackedRow> printedNotPacked() {
+        return printedNotPacked(null);
+    }
+
+    /** {@link #printedNotPacked()} filtered by the Fulfill search (S5) — same predicate, exact matches first. */
+    @Transactional(readOnly = true)
+    public List<NotPackedRow> printedNotPacked(FulfillSearch search) {
         UUID tenantId = TenantContext.require();
+        List<Object> binds = new java.util.ArrayList<>();
+        if (search != null) binds.addAll(search.rankBinds());
+        binds.add(tenantId);
+        if (search != null) binds.addAll(search.matchBinds());
         return jdbc.query(
             "SELECT * FROM ( " +
-            "  SELECT DISTINCT ON (s.id) o.id AS order_id, o.number, o.customer_name, s.id AS shipment_id, " +
+            "  SELECT DISTINCT ON (s.id) " + (search == null ? "0" : search.rankSql("o")) + " AS search_rank, " +
+            "         o.id AS order_id, o.number, o.customer_name, s.id AS shipment_id, " +
             "         s.tracking_number, b.id AS batch_id, b.batch_no, b.created_at AS printed_at, bi.position, " +
             "         CASE WHEN " + PackListRules.CANCELLED_AFTER_PRINT_OPEN_SQL + " THEN 'cancelled' " +
             "              WHEN " + PackListRules.CANCELLED_SQL + " THEN NULL " +
@@ -256,10 +280,11 @@ public class PackListService {
             "  " + ITEM_STATE_FROM +
             "  LEFT JOIN users lu ON lu.id = o.locked_by " +
             "  WHERE bi.tenant_id = ? " +
+            (search == null ? "" : "  AND " + search.matchSql("o") + " ") +
             // latest batch per shipment (UUIDv4 is not time-ordered — created_at, id only as tie-break)
             "  ORDER BY s.id, b.created_at DESC, b.id DESC " +
             ") x WHERE x.status IS NOT NULL " +
-            "ORDER BY CASE x.status WHEN 'cancelled' THEN 0 WHEN 'reprint_needed' THEN 1 WHEN 'set_aside' THEN 2 " +
+            "ORDER BY x.search_rank, CASE x.status WHEN 'cancelled' THEN 0 WHEN 'reprint_needed' THEN 1 WHEN 'set_aside' THEN 2 " +
             "                       WHEN 'packing' THEN 3 ELSE 4 END, " +
             "         x.printed_at ASC, x.batch_no ASC, x.position ASC",
             (rs, i) -> {
@@ -276,7 +301,7 @@ public class PackListService {
                         : "set_aside".equals(status) ? rs.getString("set_aside_key") : null,
                     "reprint_needed".equals(status) ? rs.getString("reprint_tracking_number") : null);
             },
-            tenantId);
+            binds.toArray());
     }
 
     // ── Session summary ───────────────────────────────────────────────────────

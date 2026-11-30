@@ -377,7 +377,9 @@ public class OrderController {
         record StatusRow(String orderStatus, OrderStatusDeriver.DerivedOrderStatus derived, boolean shippedElsewhere) {}
 
         List<StatusRow> rows = jdbc.query("""
-            SELECT o.status, o.not_traced_at, o.shipping_carrier_class,
+            SELECT o.status,
+                   """ + OrderStatusDeriver.cancelPendingSql("o") + """
+                    AS cancel_pending, o.not_traced_at, o.shipping_carrier_class,
                    s.internal_state            AS delivery_state,
                    COALESCE(s.failed_delivery_attempts, 0) AS failed_delivery_attempts,
                    COALESCE(s.number_of_attempts, 0)       AS number_of_attempts,
@@ -437,7 +439,7 @@ public class OrderController {
                 String orderStatus = rs.getString("status");
                 Timestamp notTracedAt = rs.getTimestamp("not_traced_at");
                 var derived = OrderStatusDeriver.derive(
-                    orderStatus,
+                    OrderStatusDeriver.statusForDerive(orderStatus, rs.getBoolean("cancel_pending")),
                     rs.getString("delivery_state"),
                     rs.getObject("max_progress_rank", Integer.class),
                     rs.getInt("number_of_attempts"),
@@ -529,7 +531,9 @@ public class OrderController {
         // the life of an open transaction) — same reasoning as detail()/timeline().
         return tx.execute(txs -> {
             List<OrderStatusDeriver.DerivedOrderStatus> rows = jdbc.query("""
-                SELECT o.status, o.not_traced_at,
+                SELECT o.status,
+                       """ + OrderStatusDeriver.cancelPendingSql("o") + """
+                        AS cancel_pending, o.not_traced_at,
                        s.internal_state            AS delivery_state,
                        COALESCE(s.failed_delivery_attempts, 0) AS failed_delivery_attempts,
                        COALESCE(s.number_of_attempts, 0)       AS number_of_attempts,
@@ -579,7 +583,7 @@ public class OrderController {
                 (rs, i) -> {
                     Timestamp notTracedAt = rs.getTimestamp("not_traced_at");
                     return OrderStatusDeriver.derive(
-                        rs.getString("status"),
+                        OrderStatusDeriver.statusForDerive(rs.getString("status"), rs.getBoolean("cancel_pending")),
                         rs.getString("delivery_state"),
                         rs.getObject("max_progress_rank", Integer.class),
                         rs.getInt("number_of_attempts"),
@@ -855,7 +859,9 @@ public class OrderController {
         List<OrderSummary> items = tx.execute(txs -> jdbc.query(
             """
             SELECT o.id, o.number, o.customer_name, o.customer_phone,
-                   o.status, o.on_hold, o.cod_amount, o.placed_at,
+                   o.status,
+                   """ + OrderStatusDeriver.cancelPendingSql("o") + """
+                    AS cancel_pending, o.on_hold, o.cod_amount, o.placed_at,
                    s.tracking_number,
                    s.internal_state            AS delivery_state,
                    s.exception_reason          AS exception_reason,
@@ -881,7 +887,7 @@ public class OrderController {
                 Instant notTracedAt = rs.getTimestamp("not_traced_at") != null
                     ? rs.getTimestamp("not_traced_at").toInstant() : null;
                 var derived = OrderStatusDeriver.derive(
-                    rs.getString("status"),
+                    OrderStatusDeriver.statusForDerive(rs.getString("status"), rs.getBoolean("cancel_pending")),
                     rs.getString("delivery_state"),
                     rs.getObject("max_progress_rank", Integer.class),
                     rs.getInt("number_of_attempts"),
@@ -1281,8 +1287,11 @@ public class OrderController {
                     return m;
                 }, orderId);
 
+            boolean cancelPending = Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT " + OrderStatusDeriver.cancelPendingSql("o") + " FROM warehouse_orders o WHERE o.id = ?",
+                Boolean.class, orderId));
             OrderStatusDeriver.DerivedOrderStatus derived = OrderStatusDeriver.derive(
-                order.status(),
+                OrderStatusDeriver.statusForDerive(order.status(), cancelPending),
                 fwd != null ? (String) fwd.get("internal_state") : null,
                 fwd != null ? (Integer) fwd.get("max_progress_rank") : null,
                 fwd != null ? (Integer) fwd.get("number_of_attempts") : 0,

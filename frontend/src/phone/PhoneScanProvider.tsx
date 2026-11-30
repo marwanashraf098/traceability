@@ -94,6 +94,13 @@ const NONE = (reason: string | null = null): ScanPairingStatus => ({
   status: 'none', pairingId: null, deviceLabel: null, pairCodeExpiresAt: null, claimedAt: null, expiresAt: null, reason,
 })
 
+/** The reason of the 'none' shown while the tablet's pairing status couldn't be loaded. */
+export const STATUS_UNAVAILABLE = 'status_unavailable'
+const isStatusFallback = (p: ScanPairingStatus | null) => p?.status === 'none' && p.reason === STATUS_UNAVAILABLE
+/** Retry delays after a failed status load: 5 s, 15 s, 30 s, then every 60 s. */
+const STATUS_RETRY_MS = [5_000, 15_000, 30_000]
+const statusRetryDelay = (attempt: number) => STATUS_RETRY_MS[attempt] ?? 60_000
+
 export function PhoneScanProvider({ children }: { children: ReactNode }) {
   const { t, i18n } = useTranslation()
   const ar = i18n.language === 'ar'
@@ -159,11 +166,35 @@ export function PhoneScanProvider({ children }: { children: ReactNode }) {
   // ── pairing status ────────────────────────────────────────────────────────
   // Loaded whenever an authenticated page shows the control, and again when the station's
   // worker changes (a PIN switch revokes the outgoing worker's pairing server-side).
+  // A failed load (2026-11-30: a 5xx / deploy restart / network blip left the button hidden until the
+  // next PIN switch) falls back to 'none' (STATUS_UNAVAILABLE) so "Use phone" always renders, then
+  // retries with capped backoff until one load succeeds. A retry's answer replaces ONLY that fallback —
+  // never a pairing the worker just started or ended — and the retries stop when the worker acts, the
+  // page leaves, the worker or the device id changes.
+  const stopStatusRetry = useRef<() => void>(() => {})
   useEffect(() => {
     if (!active) { setPairing(null); return }
     let live = true
-    getStationPairing(deviceId).then(p => { if (live) setPairing(p) }).catch(() => {})
-    return () => { live = false }
+    let timer: number | undefined
+    let attempt = 0
+    const stop = () => { live = false; window.clearTimeout(timer) }
+    stopStatusRetry.current = stop
+    const load = (retry: boolean) => {
+      getStationPairing(deviceId).then(p => {
+        if (!live) return
+        live = false
+        setPairing(prev => (!retry || isStatusFallback(prev) ? p : prev))
+      }, () => {
+        if (!live) return
+        if (!retry) setPairing(NONE(STATUS_UNAVAILABLE))
+        timer = window.setTimeout(() => load(true), statusRetryDelay(attempt++))
+      })
+    }
+    load(false)
+    return () => {
+      stop()
+      if (stopStatusRetry.current === stop) stopStatusRetry.current = () => {}
+    }
   }, [active, deviceId, currentWorker])
 
   const streamKey = active && (pairing?.status === 'waiting' || pairing?.status === 'connected') ? pairing.pairingId : null
@@ -203,6 +234,7 @@ export function PhoneScanProvider({ children }: { children: ReactNode }) {
 
   // ── actions ───────────────────────────────────────────────────────────────
   const startPairing = useCallback(async () => {
+    stopStatusRetry.current()
     setModalOpen(true)
     setPairError(null)
     setBusy(true)
@@ -219,6 +251,7 @@ export function PhoneScanProvider({ children }: { children: ReactNode }) {
   }, [deviceId, ar, t])
 
   const unpair = useCallback(async () => {
+    stopStatusRetry.current()
     setBusy(true)
     try { await unpairStationPairing(deviceId) } catch { /* the server may already have ended it */ }
     setPairing(NONE('unpaired'))

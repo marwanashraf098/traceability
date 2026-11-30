@@ -587,7 +587,7 @@ public class BazarSaleService {
         Map<String, Object> piece = findPiece(tenantId, code);
         String pieceId = (String) piece.get("id");
         Map<String, Object> info = jdbc.queryForMap(
-            "SELECT pc.short_code, pr.title AS product_title, v.title AS variant_title, " +
+            "SELECT pc.short_code, pc.variant_id, pr.title AS product_title, v.title AS variant_title, " +
             "  (SELECT bp.price FROM bazar_event_prices bp WHERE bp.event_id = ? AND bp.variant_id = pc.variant_id " +
             "     AND bp.tenant_id = pc.tenant_id) AS price " +
             "FROM pieces pc JOIN variants v ON v.id = pc.variant_id JOIN products pr ON pr.id = v.product_id " +
@@ -595,6 +595,8 @@ public class BazarSaleService {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("piece_id", pieceId);
         out.put("piece_code", info.get("short_code"));
+        // The piece's variant — the sell / exchange screens find its product photo in the catalog by it.
+        out.put("variant_id", info.get("variant_id"));
         out.put("product_title", info.get("product_title"));
         out.put("variant_title", info.get("variant_title"));
         out.put("price", info.get("price"));

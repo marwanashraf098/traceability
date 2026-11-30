@@ -9,6 +9,7 @@ import {
   type BazarEventDetail, type BazarSetupProduct, type BazarSetupStatus, type OnlineStock, type PaymentMethod,
   type SellerRole,
 } from '../../../bazar/api'
+import { getTenantSettings, type LabelSize } from '../../../api'
 import { resetCapabilitiesCache } from '../../../capabilities'
 import { Button, Modal, cn } from '../../../components/ui'
 import { OnlineStockCards, OnlineStockPhonePair, OnlineStockTag, useKeepAvailable } from '../OnlineStock'
@@ -584,6 +585,17 @@ function BarcodesStep({ eventId, picked, pieces, qty, labelsOn, setLabelsOn, non
   const phone = useIsPhone()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // The store's label size (Settings › Business). Not shown while loading or when it can't be read — never a default.
+  const [labelSize, setLabelSize] = useState<LabelSize | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    getTenantSettings().then(s => { if (!cancelled && s?.labelSize) setLabelSize(s.labelSize) }).catch(() => {})
+    return () => { cancelled = true }
+  }, [])
+  const labelSizeText = labelSize === '60x12' ? t('settings.labelSizeRatTail')
+    : labelSize === '40x25' ? t('bazar.wizard.barcodes.sizeMm', { w: 40, h: 25 })
+    : labelSize === '50x25' ? t('bazar.wizard.barcodes.sizeMm', { w: 50, h: 25 })
+    : null
 
   async function receive() {
     setSaving(true); setError(null)
@@ -619,7 +631,11 @@ function BarcodesStep({ eventId, picked, pieces, qty, labelsOn, setLabelsOn, non
             {t(`bazar.wizard.barcodes.${kind}.${k}`)}</li>
         ))}
       </ul>
-      {kind === 'labels' && <span className="text-small text-muted">{t('bazar.wizard.barcodes.labelSize')}</span>}
+      {kind === 'labels' && labelSizeText && (
+        <span className="text-small text-muted" data-testid="bazar-setup-label-size">
+          {t('bazar.wizard.barcodes.labelSize', { size: labelSizeText })}
+        </span>
+      )}
     </label>
   )
 
@@ -849,7 +865,9 @@ function ReadyStep({ eventId, onBack, onStarted }: { eventId: string; onBack: ()
     <div className={cn('flex flex-col gap-5 max-w-[760px]', phone && 'pb-24')} data-testid="bazar-setup-ready">
       <div className="flex flex-col gap-1">
         <h1 className="text-h3 font-bold text-primary">{t('bazar.wizard.ready.title')}</h1>
-        <p className="text-body text-muted">{sent ? t('bazar.start.ready') : t('bazar.r3.setup.sendHint')}</p>
+        <p className="text-body text-muted">
+          {sent ? t('bazar.start.ready') : online === 'leave' ? t('bazar.u1b.setup.sendHintKeep') : t('bazar.r3.setup.sendHint')}
+        </p>
       </div>
       <div className="card p-4 sm:p-5 flex flex-col gap-4">
         <div className="flex items-center gap-3">

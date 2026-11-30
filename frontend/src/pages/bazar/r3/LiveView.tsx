@@ -7,7 +7,7 @@ import {
   currentUserId, getBazarLeftovers, getBazarReport, getBazarToday, isReceipt, listBazarDays, listBazarSales, orderedMethods,
   type BazarDays, type BazarEventDetail, type BazarLeftovers, type BazarReport, type BazarSaleRow, type BazarTodaySummary,
 } from '../../../bazar/api'
-import { eventDay, pieceTitle, saleTime, toNumber, transferCode, variantName } from '../../../bazar/format'
+import { dayDisplayStatus, eventDay, pieceTitle, saleTime, toNumber, transferCode, variantName } from '../../../bazar/format'
 import { Spinner, cn } from '../../../components/ui'
 import { QrCode } from '../../../phone/PhonePairModal'
 import { SaleBadge } from '../phone/SaleSheets'
@@ -271,7 +271,7 @@ function DarkToday({ ev, sales, days, report }: {
           {yesterday && (
             <span className="px-2.5 py-1 rounded bg-white/[0.08] text-small text-grey-100" data-testid="bazar-yesterday">
               {t('bazar.r3.today.yesterday')} <b dir="ltr" className="text-[#F2F4F7] tabular-nums">{amount(yesterday.money.total)}</b>
-              {' · '}{t(`bazar.r2.close.chip.${yesterday.status}`)}
+              {' · '}{t(`bazar.r2.close.chip.${dayDisplayStatus(yesterday.status, yesterday.close?.result.over_total)}`)}
             </span>
           )}
         </div>

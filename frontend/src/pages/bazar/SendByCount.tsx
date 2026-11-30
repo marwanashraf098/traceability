@@ -13,7 +13,7 @@ import { Button } from '../../components/ui'
 import { PickSheet } from './phone/PickSheet'
 
 // Bazar POS B7d-1 — on the bazar's scan-out screen only (TransferScanOut in bazar mode): send N of a size without
-// scanning (stock with or without barcodes — Traced picks the pieces at the main warehouse, oldest first), and take
+// scanning (stock without a label — U1c; Traced picks the pieces at the main warehouse, oldest first), and take
 // pieces back off the send before Mark sent (a scanned piece by its ✕, or N of a size). No text field: the quantity
 // is a − / + stepper, so the scan field keeps its focus rules untouched. Every call is retry-safe (one request id per
 // action, re-sent on a lost answer).

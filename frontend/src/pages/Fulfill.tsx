@@ -10,6 +10,7 @@ import Layout from '../components/Layout'
 import PrintWaybillsDialog from './fulfill/PrintWaybillsDialog'
 import PrintForPackingDialog from './fulfill/PrintForPackingDialog'
 import { PackedOrdersList } from './fulfill/PackedOrdersList'
+import { FulfillSearchBox, SectionResult, searchSummary } from './fulfill/FulfillSearchBox'
 import {
   LineLabelStatus, PackLabelsBar, PrintLabelsDialog, hasLabelFields, lineDisplayName, lineHighlightClass,
   scanRejectionText, usePackLineHighlight,
@@ -810,7 +811,7 @@ function QueueView({
         </div>
       )}
 
-      {tab === 'packed' ? <PackedOrdersList refreshKey={0} focusOrderId={packedFocus} onUnpacked={loadQueue} /> : (<>
+      {tab === 'packed' ? <PackedTabSearch focusOrderId={packedFocus} onUnpacked={loadQueue} /> : (<>
       {/* Self-pickup pending section */}
       {handoverQueue.length > 0 && (
         <div className="mb-6 bg-warning/[0.14] border border-warning/[0.30] rounded-xl p-4 flex flex-col gap-2.5">
@@ -941,6 +942,26 @@ function QueueView({
 }
 
 // ── Guided unpack panel ────────────────────────────────────────────────────────
+
+/** Queue mode's Packed tab (S5): the same search box and endpoint as the waybill page, filtering this list only. */
+function PackedTabSearch({ focusOrderId, onUnpacked }: { focusOrderId: string | null; onUnpacked: () => void }) {
+  const { t } = useTranslation()
+  const [search, setSearch] = useState('')
+  const [result, setResult] = useState<SectionResult | undefined>()
+  const found = searchSummary(search, [result])
+  return (
+    <div className="space-y-4">
+      <FulfillSearchBox onSearch={setSearch} />
+      {found.empty && (
+        <p className="text-small text-muted py-6 text-center card" data-testid="fulfill-search-empty">
+          {t('fulfill.search.noMatch', { q: search })}
+        </p>
+      )}
+      <PackedOrdersList refreshKey={0} focusOrderId={focusOrderId} onUnpacked={onUnpacked} query={search}
+        highlightOrderId={found.highlightOrderId} onResult={setResult} />
+    </div>
+  )
+}
 
 function GuidedUnpackPanel({
   order,

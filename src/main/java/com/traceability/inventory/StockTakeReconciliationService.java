@@ -57,8 +57,10 @@ public class StockTakeReconciliationService {
         "       o.id AS order_id, o.number AS order_number, " +
         "       s.id AS shipment_id, s.tracking_number, " +
         "       " + sessionEventSql("se.piece_id", "se.session_id", "lost", "stock_take_missing") + " AS written_off_here, " +
-        "       " + sessionEventSql("se.piece_id", "se.session_id", "available", "stock_take_found") + " AS found_here " +
+        "       " + sessionEventSql("se.piece_id", "se.session_id", "available", "stock_take_found") + " AS found_here, " +
+        "       " + StockTakeDrift.changedSinceOpenSql("se.piece_id", "p.current_location_id", "sess") + " AS changed_since_open " +
         "FROM stock_take_expected se " +
+        "JOIN stock_take_sessions sess ON sess.id = se.session_id AND sess.tenant_id = se.tenant_id " +
         "JOIN pieces p ON p.id = se.piece_id AND p.tenant_id = se.tenant_id " +
         "JOIN variants v ON v.id = se.variant_id " +
         "JOIN products pr ON pr.id = v.product_id " +
@@ -70,10 +72,12 @@ public class StockTakeReconciliationService {
 
     private static final String UNEXPECTED_QUERY =
         "SELECT ts.piece_id, p.variant_id, v.title AS variant_title, v.sku, pr.title AS product_title, p.short_code, " +
-        "       p.status::text AS live_status, ts.scan_device, " +
+        "       p.status::text AS live_status, ts.scan_device, ts.scanned_condition, " +
         "       " + sessionEventSql("ts.piece_id", "ts.session_id", "lost", "stock_take_missing") + " AS written_off_here, " +
-        "       " + sessionEventSql("ts.piece_id", "ts.session_id", "available", "stock_take_found") + " AS found_here " +
+        "       " + sessionEventSql("ts.piece_id", "ts.session_id", "available", "stock_take_found") + " AS found_here, " +
+        "       " + StockTakeDrift.receivedDuringCountSql("p", "sess") + " AS received_during_count " +
         "FROM stock_take_scans ts " +
+        "JOIN stock_take_sessions sess ON sess.id = ts.session_id AND sess.tenant_id = ts.tenant_id " +
         "JOIN pieces p ON p.id = ts.piece_id AND p.tenant_id = ts.tenant_id " +
         "JOIN variants v ON v.id = p.variant_id " +
         "JOIN products pr ON pr.id = v.product_id " +
@@ -81,6 +85,18 @@ public class StockTakeReconciliationService {
         "  AND NOT EXISTS ( " +
         "      SELECT 1 FROM stock_take_expected se " +
         "      WHERE se.session_id = ts.session_id AND se.piece_id = ts.piece_id) " +
+        "ORDER BY pr.title, v.title, p.id";
+
+    /** 123ru7v2cc0 (D1): pieces received during the count that nobody scanned — the review's moved / received section. */
+    private static final String RECEIVED_UNSCANNED_QUERY =
+        "SELECT p.id AS piece_id, p.variant_id, v.title AS variant_title, v.sku, pr.title AS product_title, p.short_code, " +
+        "       p.status::text AS live_status " +
+        "FROM stock_take_sessions sess " +
+        "JOIN pieces p ON p.tenant_id = sess.tenant_id AND p.current_location_id = sess.location_id " +
+        "JOIN variants v ON v.id = p.variant_id " +
+        "JOIN products pr ON pr.id = v.product_id " +
+        "WHERE sess.id = ? AND sess.tenant_id = ? AND " + StockTakeDrift.receivedDuringCountSql("p", "sess") + " " +
+        "  AND NOT EXISTS (SELECT 1 FROM stock_take_scans ts WHERE ts.session_id = sess.id AND ts.piece_id = p.id) " +
         "ORDER BY pr.title, v.title, p.id";
 
     private final JdbcTemplate        jdbc;
@@ -126,6 +142,7 @@ public class StockTakeReconciliationService {
         Map<String, List<Map<String, Object>>> buckets = new LinkedHashMap<>();
         for (String key : BUCKET_KEYS) buckets.put(key, new ArrayList<>());
 
+        List<Map<String, Object>> movedOrReceived = new ArrayList<>();
         Map<UUID, Map<String, Object>> rollupByVariant = new LinkedHashMap<>();
         int totalExpectedOnShelf = 0;
         int totalCounted = 0;
@@ -163,6 +180,14 @@ public class StockTakeReconciliationService {
                 // no one-tap resolution (see class doc: mark_available is out of scope).
                 summary.put("flag", "condition_mismatch");
             }
+            // 123ru7v2cc0 (D2): free stock at open, not scanned, moved since open — never written off. Listed in the
+            // moved / received section; a piece back on the shelf leaves "uncounted" (it isn't missing).
+            if (!scanned && FREE_STATUSES.contains(statusAtOpen) && Boolean.TRUE.equals(row.get("changed_since_open"))) {
+                Map<String, Object> moved = pieceSummary(row);
+                moved.put("why", "moved");
+                movedOrReceived.add(moved);
+                if ("on_shelf_uncounted".equals(bucket)) continue;
+            }
             buckets.get(bucket).add(summary);
         }
 
@@ -170,8 +195,22 @@ public class StockTakeReconciliationService {
             String liveStatus = (String) row.get("live_status");
             Map<String, Object> summary = pieceSummary(row);
             summary.put("scanDevice", row.get("scan_device"));             // Q1b
+            if (!"lost".equals(liveStatus) && Boolean.TRUE.equals(row.get("received_during_count"))) {
+                // 123ru7v2cc0 (D1): received while the count was open — counted where it is now, judged against its
+                // live status (no status at open). An earlier out_of_scope scan reclassifies here, no rescan.
+                String bucket = bucketFor(liveStatus, true, (String) row.get("scanned_condition"));
+                if ("on_shelf_uncounted".equals(bucket)) summary.put("flag", "condition_mismatch");
+                summary.put("receivedDuringCount", true);
+                buckets.get(bucket).add(summary);
+                continue;
+            }
             summary.put("reason", "lost".equals(liveStatus) ? "resurfaced_from_lost" : "out_of_scope");
             buckets.get("unexpected_finds").add(summary);
+        }
+        for (Map<String, Object> row : jdbc.queryForList(RECEIVED_UNSCANNED_QUERY, sessionId, tenantId)) {
+            Map<String, Object> received = pieceSummary(row);
+            received.put("why", "received");
+            movedOrReceived.add(received);
         }
 
         List<Map<String, Object>> rollupList = new ArrayList<>();
@@ -192,6 +231,8 @@ public class StockTakeReconciliationService {
         out.put("completeCount", session.completeCount());
         out.put("coveragePercent", coveragePercent);
         out.put("buckets", buckets);
+        // 123ru7v2cc0 (D3): "Moved or received during the count" — never written off, no Shopify call.
+        out.put("movedOrReceivedDuringCount", movedOrReceived);
         out.put("variantRollup", rollupList);
         // Q1b: "N of M scans came from a phone" on the review screen (informational, no guard).
         Map<String, Object> devices = jdbc.queryForMap(
@@ -326,7 +367,7 @@ public class StockTakeReconciliationService {
     private Map<String, Object> resolveMarkDamaged(StockTakeService.SessionRow session,
                                                     String pieceId, UUID actorUserId) {
         pieceAdjustService.adjustPiece(pieceId, "damaged", "damaged_in_storage",
-            "Condition correction during stock take " + session.id(), actorUserId);
+            "Condition correction during stock take " + session.id(), actorUserId, session.id());
         return Map.of("pieceId", pieceId, "action", ACTION_MARK_DAMAGED, "result", "damaged");
     }
 
@@ -389,7 +430,8 @@ public class StockTakeReconciliationService {
     public record FinalizePlan(int scans, int expectedFree, int scannedFree, boolean completeCount,
                                List<WriteOff> writeOffs, List<String> damageCorrections, List<Found> founds,
                                int driftSkipped, int alreadyWrittenOff, List<Map<String, Object>> byVariant,
-                               boolean untaggedCounting, List<StockTakeUntagged.Row> untagged) {
+                               boolean untaggedCounting, List<StockTakeUntagged.Row> untagged,
+                               int movedOrReceivedDuringCount) {
 
         /** Slice 7: the untagged pieces finalize writes off — the counted shortfall, oldest first. */
         public List<String> untaggedWriteOffs() {
@@ -433,6 +475,8 @@ public class StockTakeReconciliationService {
             m.put("founds", founds.size());
             m.put("foundIncrements", founds.stream().filter(Found::shopifyIncrement).count());
             m.put("driftSkipped", driftSkipped);
+            // 123ru7v2cc0: unscanned pieces that moved (D2) or arrived (D1) while the count was open — not written off.
+            m.put("movedOrReceivedDuringCount", movedOrReceivedDuringCount);
             m.put("alreadyWrittenOff", alreadyWrittenOff);
             m.put("shopifyDecrement", byVariant.stream().mapToInt(v -> (Integer) v.get("shopifyDecrement")).sum()
                 + untaggedWriteOffs().size());
@@ -459,8 +503,10 @@ public class StockTakeReconciliationService {
         "       " + UntaggedPieces.untaggedSql("p") + " AS untagged, se.untagged_at_open, " +
         "       EXISTS (SELECT 1 FROM piece_events pe WHERE pe.tenant_id = se.tenant_id AND pe.piece_id = se.piece_id " +
         "               AND pe.to_status = 'lost'::piece_status AND pe.metadata->>'reason' = 'stock_take_missing' " +
-        "               AND pe.metadata->>'session_id' = se.session_id::text) AS written_off_here " +
+        "               AND pe.metadata->>'session_id' = se.session_id::text) AS written_off_here, " +
+        "       " + StockTakeDrift.changedSinceOpenSql("se.piece_id", "p.current_location_id", "sess") + " AS changed_since_open " +
         "FROM stock_take_expected se " +
+        "JOIN stock_take_sessions sess ON sess.id = se.session_id AND sess.tenant_id = se.tenant_id " +
         "JOIN pieces p ON p.id = se.piece_id AND p.tenant_id = se.tenant_id " +
         "JOIN variants v ON v.id = se.variant_id " +
         "JOIN products pr ON pr.id = v.product_id " +
@@ -472,7 +518,11 @@ public class StockTakeReconciliationService {
     private static final String LOCK_PIECES_QUERY =
         "SELECT p.id FROM pieces p WHERE p.tenant_id = ? AND p.id IN (" +
         "  SELECT piece_id FROM stock_take_expected WHERE session_id = ? AND tenant_id = ? " +
-        "  UNION SELECT piece_id FROM stock_take_scans WHERE session_id = ? AND tenant_id = ? AND piece_id IS NOT NULL) " +
+        "  UNION SELECT piece_id FROM stock_take_scans WHERE session_id = ? AND tenant_id = ? AND piece_id IS NOT NULL " +
+        // 123ru7v2cc0: the pieces received during the count (StockTakeDrift) are locked too.
+        "  UNION SELECT rp.id FROM stock_take_sessions rs JOIN pieces rp ON rp.tenant_id = rs.tenant_id " +
+        "        AND rp.current_location_id = rs.location_id " +
+        "        WHERE rs.id = ? AND rs.tenant_id = ? AND " + StockTakeDrift.receivedDuringCountSql("rp", "rs") + ") " +
         "ORDER BY p.id FOR UPDATE";
 
     FinalizePlan plan(UUID sessionId, UUID tenantId, boolean completeCount) {
@@ -487,7 +537,7 @@ public class StockTakeReconciliationService {
 
         List<WriteOff> writeOffs = new ArrayList<>();
         List<String> damageCorrections = new ArrayList<>();
-        int expectedFree = 0, scannedFree = 0, driftSkipped = 0, alreadyWrittenOff = 0;
+        int expectedFree = 0, scannedFree = 0, driftSkipped = 0, alreadyWrittenOff = 0, movedDuringCount = 0;
         Map<UUID, Map<String, Object>> byVariant = new LinkedHashMap<>();
 
         for (Map<String, Object> r : rows) {
@@ -513,6 +563,13 @@ public class StockTakeReconciliationService {
                 alreadyWrittenOff++;
                 if ("available".equals(atOpen)) v.put("shopifyDecrement", (Integer) v.get("shopifyDecrement") + 1);
                 v.put("alreadyWrittenOff", (Integer) v.get("alreadyWrittenOff") + 1);
+            } else if (Boolean.TRUE.equals(r.get("changed_since_open"))) {
+                // 123ru7v2cc0 (D2): moved since open — never written off, even when back in its status at open.
+                movedDuringCount++;
+                if (!atOpen.equals(live)) {
+                    driftSkipped++;
+                    v.put("driftSkipped", (Integer) v.get("driftSkipped") + 1);
+                }
             } else if (atOpen.equals(live)) {
                 writeOffs.add(new WriteOff(pieceId, variantId, atOpen, (String) r.get("short_code"),
                     (String) r.get("product_title"), (String) r.get("variant_title")));
@@ -542,8 +599,14 @@ public class StockTakeReconciliationService {
                 variants.add(v);
             }
         }
+        // 123ru7v2cc0 (D1): received during the count and not scanned — never written off.
+        Integer receivedUnscanned = jdbc.queryForObject(
+            "SELECT count(*)::int FROM (" + StockTakeDrift.RECEIVED_IDS_SQL + ") r " +
+            "WHERE NOT EXISTS (SELECT 1 FROM stock_take_scans ts WHERE ts.session_id = ? AND ts.tenant_id = ? AND ts.piece_id = r.id)",
+            Integer.class, sessionId, tenantId, sessionId, tenantId);
         return new FinalizePlan(scans == null ? 0 : scans, expectedFree, scannedFree, completeCount,
-            writeOffs, damageCorrections, founds, driftSkipped, alreadyWrittenOff, variants, untaggedCounting, untagged);
+            writeOffs, damageCorrections, founds, driftSkipped, alreadyWrittenOff, variants, untaggedCounting, untagged,
+            movedDuringCount + (receivedUnscanned == null ? 0 : receivedUnscanned));
     }
 
     private static Map<String, Object> variantRow(Map<String, Object> r) {
@@ -605,7 +668,7 @@ public class StockTakeReconciliationService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                 "Stock take session is not open — already finalized or cancelled");
         }
-        jdbc.query(LOCK_PIECES_QUERY, rs -> {}, tenantId, sessionId, tenantId, sessionId, tenantId);
+        jdbc.query(LOCK_PIECES_QUERY, rs -> {}, tenantId, sessionId, tenantId, sessionId, tenantId, sessionId, tenantId);
 
         // Flexible labeling slice 2: with the switch OFF, untagged stock (which may have arrived while the
         // session was open) still refuses finalize. Slice 7: with it ON, it is counted instead.
@@ -659,7 +722,7 @@ public class StockTakeReconciliationService {
         }
         for (String pieceId : plan.damageCorrections()) {
             pieceAdjustService.adjustPiece(pieceId, "damaged", "damaged_in_storage",
-                "Condition correction during stock take " + sessionId, actorUserId);
+                "Condition correction during stock take " + sessionId, actorUserId, sessionId);
         }
         for (Found f : plan.founds()) {
             // The piece is back: a departure claim never sent (a Lookup write-off or hold still queued,
@@ -757,6 +820,7 @@ public class StockTakeReconciliationService {
         auditMeta.put("damageCorrections", plan.damageCorrections().size());
         auditMeta.put("founds", plan.founds().size());
         auditMeta.put("driftSkipped", plan.driftSkipped());
+        auditMeta.put("movedOrReceivedDuringCount", plan.movedOrReceivedDuringCount());
         if (plan.untaggedCounting()) auditMeta.put("untaggedWriteOffs", plan.untaggedWriteOffs().size());
         auditService.record(actorUserId, "stock_take_finalize", "stock_take_session", sessionId.toString(), auditMeta);
 
@@ -768,6 +832,7 @@ public class StockTakeReconciliationService {
         out.put("damageCorrections", plan.damageCorrections().size());
         out.put("founds", plan.founds().size());
         out.put("driftSkipped", plan.driftSkipped());
+        out.put("movedOrReceivedDuringCount", plan.movedOrReceivedDuringCount());
         if (plan.untaggedCounting()) {
             out.put("untaggedWriteOffs", plan.untaggedWriteOffs().size());
             out.put("untaggedExtra", plan.untagged().stream().mapToInt(StockTakeUntagged.Row::extra).sum());

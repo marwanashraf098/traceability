@@ -91,6 +91,18 @@ public class PieceAdjustService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void adjustPiece(String pieceId, String toStatusStr, String reason,
                              String note, UUID actorUserId) {
+        adjustPiece(pieceId, toStatusStr, reason, note, actorUserId, null);
+    }
+
+    /**
+     * Same, from a stock take (its Apply damaged / finalize damage corrections): the event's metadata carries the
+     * session's id ({@code session_id}), so StockTakeDrift never reads the stock take's own change as "moved during
+     * the count" (123ru7v2cc0). {@code stockTakeSessionId} null = exactly {@link #adjustPiece(String, String, String,
+     * String, UUID)}.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void adjustPiece(String pieceId, String toStatusStr, String reason,
+                             String note, UUID actorUserId, UUID stockTakeSessionId) {
         UUID tenantId = TenantContext.require();
 
         if (!ADJUST_TARGET_STATUSES.contains(toStatusStr)) {
@@ -162,6 +174,7 @@ public class PieceAdjustService {
         // Claim-before-call in THIS transaction (keyed by the damage event id, written into the
         // piece event); sent after commit — a rolled-back adjustment never reaches Shopify.
         Map<String, Object> extra = new LinkedHashMap<>();
+        if (stockTakeSessionId != null) extra.put("session_id", stockTakeSessionId.toString());
         Long claimId = null;
         if (current == PieceStatus.AVAILABLE && toStatus == PieceStatus.DAMAGED) {
             String damageEventId = UUID.randomUUID().toString();
@@ -189,8 +202,12 @@ public class PieceAdjustService {
 
         String metadata = buildMeta(reason, note, extra);
 
+        // 123ru7v2cc0 commit 2: Found it (lost → available) records where the piece is — its current location, else the
+        // main warehouse. Every other adjustment records no location (unchanged).
+        UUID eventLocation = current == PieceStatus.LOST && toStatus == PieceStatus.AVAILABLE
+            ? PieceEventLocation.orMain(jdbc, tenantId, currentLocationId) : null;
         ledger.transition(pieceId, current, toStatus, "adjusted", actorUserId,
-            new TransitionContext(null, null, null, null, metadata));
+            new TransitionContext(null, null, eventLocation, null, metadata));
         pushAfterCommit(tenantId, claimId);
 
         if (toStatus == PieceStatus.DAMAGED) {
@@ -620,8 +637,9 @@ public class PieceAdjustService {
         Long claimId = shopifyInventory.claimPieceReturn(tenantId, "piece_sold_return", pieceId,
             pieceId + ":" + restoreEventId);
 
+        // 123ru7v2cc0 commit 2: the piece is back in stock where it is — its current location, else the main warehouse.
         ledger.transition(pieceId, PieceStatus.SOLD, PieceStatus.AVAILABLE, "not_sold", actorUserId,
-            new TransitionContext(null, null, null, null,
+            new TransitionContext(null, null, PieceEventLocation.currentOrMain(jdbc, tenantId, pieceId), null,
                 buildMeta(SOLD_REASON, null, Map.of("restore_event_id", restoreEventId))));
         pushAfterCommit(tenantId, claimId);
 

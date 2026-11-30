@@ -4,9 +4,9 @@ import { useTranslation } from 'react-i18next'
 import { OnlineStockTag } from './OnlineStock'
 import { ArrowLeft, Download } from 'lucide-react'
 import {
-  BazarError, downloadBazarCustomers, downloadBazarOrders, downloadBazarReportPdf, getBazarReport, type BazarReport,
+  BazarError, downloadBazarCustomers, downloadBazarOrders, downloadBazarReportPdf, getBazarReport, listBazarDays, type BazarReport,
 } from '../../bazar/api'
-import { toNumber, transferCode } from '../../bazar/format'
+import { dayDisplayStatus, toNumber, transferCode } from '../../bazar/format'
 import { Button, Spinner, cn, type BadgeTone } from '../../components/ui'
 import { STATUS_TONE } from './BazarEvents'
 import { dayCount } from './r1/overviewState'
@@ -23,7 +23,9 @@ import { HelpLink } from '../../help/HelpLink'
 const pctText = (v: string | number | null | undefined) => (v == null ? '—' : `${Math.round(toNumber(v) * 100)}%`)
 
 const TONE_CHIP: Record<BadgeTone, ChipTone> = { success: 'good', warning: 'warn', critical: 'bad', neutral: 'neutral', info: 'info' }
-const DAY_CHIP: Record<string, ChipTone> = { open: 'neutral', closed_balanced: 'good', closed_short: 'warn', changed_after_close: 'warn' }
+const DAY_CHIP: Record<string, ChipTone> = {
+  open: 'neutral', closed_balanced: 'good', closed_over: 'warn', closed_short: 'warn', changed_after_close: 'warn',
+}
 /** U1c: the widest an hour's bar column gets (one busy hour must not fill the card). */
 const HOUR_MAX_W = 'max-w-[48px]'
 const METHOD_COLOR: Record<string, string> = { cash: 'bg-[#16A34A]', instapay: 'bg-trace-blue', card: 'bg-warning' }
@@ -34,7 +36,6 @@ export default function BazarReportPage() {
   const navigate = useNavigate()
   const [r, setR] = useState<BazarReport | null>(null)
   const [error, setError] = useState<string | null>(null)
-
   useEffect(() => {
     if (!id) return
     getBazarReport(id).then(setR).catch(e => {
@@ -55,6 +56,19 @@ function ReportView({ id, r }: { id: string; r: BazarReport }) {
   const [exportError, setExportError] = useState(false)
   const [fileBusy, setFileBusy] = useState<'orders' | 'pdf' | null>(null)
   const [fileError, setFileError] = useState(false)
+  // Money over per closed day (GET /days — the report's sales_by_day has no close): an over-only day shows "Over".
+  const [overByDay, setOverByDay] = useState<Record<string, string | number>>({})
+
+  useEffect(() => {
+    if (!r.sales_by_day.some(d => d.status === 'closed_balanced')) return
+    let cancelled = false
+    listBazarDays(id).then(d => {
+      if (cancelled || !Array.isArray(d?.days)) return
+      setOverByDay(Object.fromEntries(d.days.filter(x => x.close).map(x => [x.business_day, x.close!.result.over_total])))
+    }).catch(() => { /* the chip stays as the report says */ })
+    return () => { cancelled = true }
+  }, [id, r])
+
   const unsold = r.unsold_products ?? []
   // U1c: per variant ("Board · Electric"); top_products (per product) only when the server has no top_items.
   const sold: { product_title: string; variant_title?: string; sold: number; sent: number; revenue: string | number }[] =
@@ -132,7 +146,7 @@ function ReportView({ id, r }: { id: string; r: BazarReport }) {
                          style={{ height: `${Math.max(4, (Math.abs(toNumber(d.revenue)) / maxDay) * 100)}%` }} />
                   </div>
                   <span className="text-small text-primary" dir="auto">{weekdayShort(d.business_day, lang)} {+d.business_day.slice(8, 10)}</span>
-                  <Chip tone={DAY_CHIP[d.status] ?? 'neutral'}>{t(`bazar.r2.close.chip.${d.status}`)}</Chip>
+                  <DayChip status={dayDisplayStatus(d.status, overByDay[d.business_day])} />
                 </div>
               ))}
             </div>
@@ -312,6 +326,12 @@ export function ReportKpis({ r }: { r: BazarReport }) {
       </div>
     </section>
   )
+}
+
+/** A day's chip in "Money by day": the backend status, or 'closed_over' for an over-only closed day (amber). */
+function DayChip({ status }: { status: string }) {
+  const { t } = useTranslation()
+  return <Chip tone={DAY_CHIP[status] ?? 'neutral'}>{t(`bazar.r2.close.chip.${status}`)}</Chip>
 }
 
 function Card({ title, sub, children, testId }: { title: string; sub?: string; children: ReactNode; testId?: string }) {

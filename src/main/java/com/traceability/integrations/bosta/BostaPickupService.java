@@ -63,6 +63,9 @@ public class BostaPickupService {
         "WHERE s.tenant_id    = ? " +
         "  AND s.shipment_leg = 'forward' " +
         "  AND o.status       = 'awaiting_pickup'::order_status " +
+        // A cancelled order is never booked for collection (ClickUp 123ru7v3m7g): since the cancel fix it keeps
+        // 'awaiting_pickup' with cancel_requested_at until it is unpacked — the pickup scan's own rule.
+        "  AND NOT " + com.traceability.inventory.PackedOrderService.ORDER_CANCELLED_SQL + " " +
         "  AND " + com.traceability.inventory.OrderLineFreeze.prePickupWaybillSql("s") + " " +
         "  AND NOT EXISTS ( " +
         "      SELECT 1 FROM pickup_shipments ps " +

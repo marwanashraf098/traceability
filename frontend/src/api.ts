@@ -2272,6 +2272,10 @@ export interface StockTakePieceRow {
   /** This session's finalize wrote the piece off / brought it back (the finalized review's lists). */
   writtenOffHere?: boolean
   foundHere?: boolean
+  /** 123ru7v2cc0: scanned piece that arrived while the count was open (counted against its live status). */
+  receivedDuringCount?: boolean
+  /** Rows of movedOrReceivedDuringCount only: moved since open (D2) or received during the count (D1). */
+  why?: 'moved' | 'received'
 }
 
 export interface StockTakeVariantRollup {
@@ -2325,6 +2329,8 @@ export interface StockTakeFinalizePlan {
   founds: number
   foundIncrements: number
   driftSkipped: number
+  /** 123ru7v2cc0: unscanned pieces that moved or arrived during the count — never written off. */
+  movedOrReceivedDuringCount?: number
   alreadyWrittenOff: number
   shopifyDecrement: number
   byVariant: StockTakeFinalizeVariant[]
@@ -2346,6 +2352,8 @@ export interface StockTakeReconciliation {
   completeCount: boolean
   coveragePercent: number
   buckets: Record<string, StockTakePieceRow[]>
+  /** 123ru7v2cc0 (D3): "Moved or received during the count" — never written off, no Shopify call. */
+  movedOrReceivedDuringCount?: StockTakePieceRow[]
   /** variance = expectedOnShelf − counted: positive means pieces are short. */
   variantRollup: StockTakeVariantRollup[]
   /** Present while the session is open. */
@@ -2480,16 +2488,16 @@ export class TransferCommandError extends Error {
   }
 }
 
+// Goes through authFetch (2026-11-30, "Use phone" missing): an expired access token is refreshed once and the call
+// retried once with the new token, /login when the refresh fails, the B10 SessionChangedError guard (never retried as
+// another user). Before, a 401 here was thrown as-is — a station tablet's pairing-status load or a pack scan after
+// 30 min failed instead of refreshing. A 401 on these endpoints comes only from the JWT filter (the server didn't run
+// the call), so the one retry is safe for POST / PUT / DELETE too.
 async function transferCommandRequest<T>(path: string, opts: RequestInit = {}): Promise<T> {
-  const token = getAccessToken()
-  const res = await fetch(`${BASE}${path}`, {
+  const res = await authFetch(path, {
     ...opts,
     credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(opts.headers as Record<string, string> ?? {}),
-    },
+    headers: { 'Content-Type': 'application/json', ...(opts.headers as Record<string, string> | undefined) },
   })
   if (!res.ok) {
     const body = await res.json().catch(() => null) as
@@ -2803,12 +2811,14 @@ export interface SessionSummary {
   unscannedFromTodaysBatches: number
 }
 
-export function getPrintBatchesToday() {
-  return request<PrintBatchToday[]>('/fulfill/print-batches/today')
+/** q (S5, ClickUp 123ru7v3m7g): the Fulfill search — order number or waybill, matched on the server. */
+export function getPrintBatchesToday(q?: string) {
+  return request<PrintBatchToday[]>('/fulfill/print-batches/today' + (q ? `?q=${encodeURIComponent(q)}` : ''))
 }
 
-export function getPrintedNotPacked() {
-  return request<NotPackedRow[]>('/fulfill/printed-not-packed')
+/** q (S5, ClickUp 123ru7v3m7g): the Fulfill search — order number or waybill, matched on the server. */
+export function getPrintedNotPacked(q?: string) {
+  return request<NotPackedRow[]>('/fulfill/printed-not-packed' + (q ? `?q=${encodeURIComponent(q)}` : ''))
 }
 
 /** Unpack-order S2 — a packed order still in the warehouse (PackedOrderService.IN_WAREHOUSE_SQL). */
@@ -2816,7 +2826,8 @@ export interface PackedOrderRow {
   orderId: string
   orderNumber: string | null
   customerName: string | null
-  status: 'packed' | 'awaiting_pickup' | 'self_pickup_pending'
+  /** 'cancelled': cancelled before 2026-11-30's fix, its pieces still packed (ClickUp 123ru7v3m7g). */
+  status: 'packed' | 'awaiting_pickup' | 'self_pickup_pending' | 'cancelled'
   selfPickup: boolean
   trackingNumber: string | null
   /** 'bosta' | 'generic' | null (no forward leg — self-pickup). */
@@ -2835,13 +2846,17 @@ export interface PackedOrderRow {
   codMismatch: boolean
   bostaCod: number | null
   orderCod: number | null
+  /** Why it can't go to the courier — the server's rule (PackedOrderService): the order is cancelled, or its
+   *  waybill was deleted in Bosta. Absent / null otherwise. */
+  reason?: 'cancelled' | 'waybill_deleted' | null
 }
 
-export function getPackedOrders() {
-  return request<PackedOrderRow[]>('/fulfill/packed')
+/** q (S5, ClickUp 123ru7v3m7g): the Fulfill search — order number or waybill, matched on the server. */
+export function getPackedOrders(q?: string) {
+  return request<PackedOrderRow[]>('/fulfill/packed' + (q ? `?q=${encodeURIComponent(q)}` : ''))
 }
 
-export type UnpackReason = 'customer_edited_order' | 'packed_wrong_item' | 'other'
+export type UnpackReason = 'customer_edited_order' | 'packed_wrong_item' | 'other' | 'order_cancelled'
 
 export interface UnpackOrderResult {
   orderId: string

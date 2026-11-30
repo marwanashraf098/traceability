@@ -25,11 +25,15 @@ The link works once, within 24 hours. You need your PIN when you switch to yours
 Made a mistake? Tap **Undo** on the card. You can still undo your own sale for 2 minutes: in **Earlier today**, tap the sale, then **Undo this sale**. After that, ask the owner or a manager.
 
 ## A cart
-1. Choose **Cart** and scan each piece.
+1. Choose **Cart** and scan each piece, or pick it from the products.
 2. Add a **Discount** if you give one — whole pounds, for the whole cart.
 3. Choose how the customer paid, add their name and phone if they want, and tap **Charge**.
 
 A cart holds up to 50 pieces.
+
+A line turns red when Traced can't sell it:
+- **Scan the piece in the customer's hand**: only pieces with labels are left for that size. Scan the one they're holding (it's added as its own line), remove the red line, then tap **Charge** again.
+- **Sold out**: none of that size is left. Remove the line, then tap **Charge** again.
 
 ## A piece without a label
 Tap **No barcode? Pick a product**, pick the product, then the size, and tap **Sell**. Each product has a number on the price sheet: tap **Type** and type it (for example **#12**) to jump to it. If Traced asks you to scan the piece in the customer's hand, the pieces left of that size have labels — scan the one they're holding.
@@ -46,7 +50,7 @@ A good piece can be sold again. Put a damaged piece aside: it won't be sold agai
 
 ## An exchange
 1. Tap **Exchange** and scan the piece coming back. Choose **Good** or **Damaged**.
-2. Scan the piece the customer takes instead. If it has a label, scan it — don't pick it from the list.
+2. Scan the piece the customer takes instead. If it has a label, scan it — don't pick it from the list. If Traced asks you to scan the piece in the customer's hand, the pieces left of that size have labels — scan the one they're holding.
 3. Check who pays the difference, then tap **Confirm exchange**.
 
 ## Two labels in view

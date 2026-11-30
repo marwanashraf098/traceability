@@ -35,7 +35,8 @@ import static org.mockito.Mockito.verifyNoInteractions;
  * Unpack-order S2 — GET /api/v1/fulfill/packed: packed and still in the warehouse, both packing modes.
  *   l1  queue-mode packed (status packed), linked (awaiting_pickup) and self-pickup pending are listed; a closed
  *       pickup (pieces with_courier, order status STILL awaiting_pickup) is not — status alone can't say it;
- *       cancel-requested and unpacked / never-packed orders are not.
+ *       unpacked / never-packed orders are not. A cancel-requested order IS listed, reason 'cancelled'
+ *       (ClickUp 123ru7v3m7g, approved 2026-11-30 — was "not listed").
  *   l2  an open pickup session holding the order is named on its row.
  *   l3  COD flag: Bosta leg + COD order whose amounts differ only (never a generic leg).
  *   l4  every role reads it (worker 200); another tenant's packed order is never listed.
@@ -154,7 +155,8 @@ class PackedOrdersListTest {
         assertThat(pieceStatus(shipped.pieces()[0], s)).isEqualTo("with_courier");
 
         List<Map<String, Object>> rows = list(s.workerToken);
-        assertThat(rows).extracting(r -> r.get("orderNumber")).containsExactlyInAnyOrder("#P1", "#P2", "#P3");
+        assertThat(rows).extracting(r -> r.get("orderNumber")).containsExactlyInAnyOrder("#P1", "#P2", "#P3", "#P5");
+        assertThat(row(rows, "#P5").get("reason")).isEqualTo("cancelled");
         Map<String, Object> p1 = row(rows, "#P1");
         assertThat(p1.get("status")).isEqualTo("packed");
         assertThat(p1.get("pieces")).isEqualTo(2);

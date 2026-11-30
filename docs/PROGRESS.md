@@ -51,6 +51,177 @@ cloud session; run on the Mac). Reverses the 2026-10-04 "no phone on Pickups" de
   WebKit; the browser suite ran on Chromium only, through an uncommitted config pointing at `/opt/pw-browsers/chromium`.
   WebKit must run on the Mac.
 - **Next up:** Marawan runs the backend tests + WebKit on the Mac, reviews; then P2 (top-bar search fallback, D3–D6).
+- **Merged origin/main 9b8cdd6e into the branch (2026-11-30, merge commit, not a rebase):** main's S0 / S1 (ClickUp
+  123ru7v3m7g) changed PickupSessionService — a new scan guard 3c ORDER_CANCELLED (`ORDER_CANCELLED_SQL`, now pointing at
+  `PackedOrderService.ORDER_CANCELLED_SQL`) and close's ended_reason `COALESCE(leg ended, 'order_cancelled')`. One conflict
+  (close's SELECT): main's COALESCE kept, P1's `ps.scan_device` added beside it. A phone scan of a cancelled order answers
+  ORDER_CANCELLED like a hardware one (the phone line is the tablet's own text). Main is still at V249 — V250 free,
+  counts unchanged (249 files / 194).
+
+**"Use phone" missing on a station tablet + transferCommandRequest 401 (prod bug 2026-11-30; branch
+`claude/dreamy-knuth-t1vh77` off main 197f96b, rebased onto e347649; frontend only, NO backend / migration; main
+fast-forwarded to it 2026-11-30 (no merge commit); NOT deployed).**
+- **Symptom:** worker "ziad", station mode on two tablets: one pack session header had "Use phone", the other no phone
+  control at all.
+- **Root cause (Step 0):** `PhoneScanButton` renders nothing while `pairing` is null, and `PhoneScanProvider` loaded the
+  status once with `.catch(() => {})` — any failed load (5xx, a deploy restart, a network blip, an expired token) left
+  it null until the next PIN switch / reload. The load went through `transferCommandRequest`, which (unlike `request()`
+  / `authFetch()`) had no 401 → refresh → retry. NOT the "idle tablet remounts per route" theory: route-to-route
+  navigation batches PhoneControl's setActive(false)/(true) (no reload — verified), and in station mode the load
+  follows a PIN switch with a fresh token. The one path that reloads with the in-memory token: a `<Navigate>` redirect
+  route outside RequireAuth (`/`, `/catalog`, `/tag-stock`, `/connections`, `/users`, `/locations`,
+  `/shopify-inventory`, `*`, PutAway's missing-param redirect) — now harmless (fix 1 refreshes, fix 2 falls back).
+- **Fix 1 — `transferCommandRequest` goes through `authFetch`** (requestReadable's pattern: credentials 'include',
+  Content-Type + caller headers; TransferCommandError body parsing and 204 / content-length 0 unchanged). All 49
+  callers (pack session, station pairing / relay outcome, transfers, Lookup exchange, booking / Shopify sync, customer
+  fees, Shopify connect, Traced location) now refresh once and retry once on a 401 — safe for POSTs: on these
+  endpoints a 401 only comes from the JWT filter (no business 401 reachable — checked every UNAUTHORIZED in src/main).
+  **Behaviour change:** a dead session on these calls now goes to /login like `request()` (before: `401: ` shown in
+  the screen); a refresh that returns another user → B10 reload, no retry. Also fixes a pack scan failing with `401:`
+  after 30 idle minutes on the full-screen pack session.
+- **Fix 2 — PhoneScanProvider:** a failed status load → `NONE('status_unavailable')` (`STATUS_UNAVAILABLE`) so "Use
+  phone" always renders, then retries at 5 s, 15 s, 30 s, then every 60 s until one succeeds; stops on success,
+  `active` false, worker / device id change, or a worker action (startPairing / unpair → `stopStatusRetry`). A retry's
+  answer replaces ONLY the fallback (functional setState + the stop flag — each guard alone is enough; e is red only
+  with both removed). Timers cleared on cleanup. No focus refetch, no polling after a successful load.
+- **Tests:** `phoneStatusRecovery.test.tsx` (12): a, b, g1–g3 red without fix 1; c, d, d2, e, f, f2 red without fix
+  2; g4 (409 → TransferCommandError) is the contract control. f / f2 red without the cleanup stop. Test e uses
+  `vi.useFakeTimers({ shouldAdvanceTime: true })`: Testing Library's async wrapper around a user-event click waits on a
+  setTimeout(0) it only advances for jest fake timers, so with plain vitest fake timers the click never returns.
+- **Verify:** tsc + vite build clean; vitest (TZ=Africa/Cairo) 294 files / 2,470 passed (baseline 2,458 + 12; the
+  known bazarC1 "network failure" test passed in this full run though it failed alone before); browser suite on
+  Chromium only (this container has no WebKit; project Playwright pointed at /opt/pw-browsers/chromium via a temp
+  config, deleted): 28 files / 227 passed, the 3 known `tourState.ts:75` unhandled errors.
+- **Gotcha:** this container runs UTC — 7 pickPlaces / putAwayLists snapshot tests fail unless `TZ=Africa/Cairo`.
+- **Next up:** Marawan deploys; then confirm on the tablet that lost the button.
+
+**Bazar wording + small fixes (ClickUp 123ru7v3ayc, 2026-11-30; branch `fix/bazar-wording` off origin/main caf7835f, rebased onto f303a656,
+worktree ../trace-bazar-wording; NO migration; committed on the branch, merged to main 6b5f5986; deployed and live-checked 2026-11-30).** 17 items from the
+2026-11-27 help-guide reports; Step 0 + decisions approved 2026-11-30.
+- **Text (EN + AR):** phone Close day / End event for a seller → `bazar.close.managersOnly` / new `bazar.end.managersOnly`
+  (the sell error `notASeller` is unchanged); Remove-mode desc ("back online when you scan them back at the main
+  warehouse"); whoScans ("Owners and managers scan leftovers back…" — the Leftovers panel is reachable only from
+  owner / manager screens); damagedBody (they come home when the transfer closes, scanning optional — U1a); cart empty
+  says **Charge** (the real button) and "pick from the products"; sellers.none (the ticked roles sell too); wizard
+  start card CTA "Get your products ready" / «جهّز منتجاتك»; send-by-count footnote = stock WITHOUT a label (U1c).
+  `bazar.cart.complete` is unused but kept (approved).
+- **Arabic canon (bazar keys + bazar help only):** البازار (not الفعالية), النقل / عملية النقل (not التحويل — matches the
+  nav «عمليات النقل»), المستودع (not المخزن), Latin "Shopify", Mark as sent = «تأكيد الإرسال» / «تأكيد إرسال N قطعة»,
+  «الإعدادات › الاتصالات» (also ar 2241 + 3175 outside bazar, approved), MSA (newStock hint / block, wizard
+  nothingChanges were colloquial). «الفرق» kept for the price column. `bazar-setup-new-stock.md` line 14 still quotes
+  the onboarding screen's own labels (colloquial, «عنوان المخزن») — those aren't bazar strings.
+- **Display / logic:** Keep mode — wizard Ready hint uses `sendHintKeep`, New bazar step 2 reads `s2dKeep` ("Online stock
+  doesn't change"). Over-only closed day: `format.dayDisplayStatus(status, over_total)` → 'closed_over' (display only,
+  backend status values unchanged), amber — Close day badge "Closed · X over", report / Live "yesterday" chip "Over",
+  bazar overview "Closed · over"; day-level "Short" → "Not received"; AR balanced = «مطابق». The report reads
+  `GET /days` for the over amounts only when a day is closed_balanced (sales_by_day has no close; a failed read leaves
+  the chip as is). Wizard Barcodes: the store's `labelSize` from `GET /tenant/settings` ("Label size: 40 × 25 mm",
+  60x12 = `settings.labelSizeRatTail`); hidden while loading / on error, never a default. Sell back link:
+  `r1/parts.useIsWide()` (≥ 1024 px; no matchMedia = not wide) AND managesBazar → `/bazar/:id` "Back to the bazar";
+  workers and narrow screens keep Home. Undo unchanged (8 s card, 2 min in Earlier today — approved).
+- **Backend (only these two):** `BazarReportService` `days_not_closed` = the days list's `needs_close` (End event's one
+  rule — a day with no money isn't counted); `sales_by_day` unchanged. `BazarSaleService.lookupPiece` adds `variant_id`
+  (only that key) → Exchange's scanned new piece shows its photo (`BazarExchange` passed `variantId={null}`; every other
+  card already had a variant).
+- **Help (EN + AR):** seller guide — exchange step 2 adds the "scan the piece in the customer's hand" line; Cart adds
+  "or pick it from the products" and the red-line rules (scan-in-hand → scan, remove the red line, Charge again; Sold
+  out → remove the line). sell-laptop: "Back to the bazar" (narrow window → Home). AR bazar guides follow the canon
+  and the renamed buttons (بدء البازار, إنهاء البازار, تأكيد إرسال N قطعة, افتح الاتصالات).
+- **Tests:** new `bazarWordingFixes.test.tsx` (12: x17, s14 ×3, d4 ×3, w2 ×2, l13 ×3) and `BazarWordingFixesTest` (r11,
+  l17). Revert-checked, each RED with its fix undone: x17, s14 (2), d4 badge (2), d4 report, w2 Ready, w2 steps,
+  l13 (3), r11, l17. No existing test edited (none asserted a changed string). Suites: tsc + vite build clean; backend 5,173 run — red only
+  ExchangeBackfillTest (expected); jsdom 2,460 / 2,461 — the 1 is bazarC1 "network failure" (load flake, below); browser
+  453 + 1 skipped (+ the 6 known tourState unhandled errors). Headless Chromium EN / AR (phone 390, laptop 1280): Exchange
+  photo, Sell laptop back link, worker Close day / End event, day badges + report chips, New bazar Keep step, wizard
+  label size — nothing scrolls sideways.
+- **Gotcha:** `bazarC1` "network failure: Checking…" fails 3 of 3 alone while a backend suite runs — also 2 of 3 on
+  another checkout at the same time; green alone when the machine is quiet.
+
+**Stock take — moved / received during the count (ClickUp 123ru7v2cc0, 2026-11-30; branch
+`fix/stocktake-moved-during-count`, worktree ../traceability-stocktake, from origin/main caf7835f; NO migration; merged to main
+332dafea (no squash); DEPLOYED 2026-11-30, live-verified on Demo (receiving banner shows; pieces received during the
+count are counted when scanned); ClickUp task closed).** Step 0 (diagnosis) → D1–D4 approved → build.
+- **Step 0 facts (prod, read-only):** Allura's open take e1cd47f4 (opened 2026-11-22) has 19 unscanned (not ~117), all
+  available at main, no event since open → today they ARE written off at finalize. The bug showed in Allura's cancelled
+  034e2484 (13 out_of_scope scans, all created after open); Allura cancelled / reopened 7 times 11-08 → 11-22. Nuvira:
+  no open take, its 6 write-offs had no movement during their counts. 0 present pieces with a NULL current location in
+  prod (a return scan with no location left current_location_id where it was — main).
+- **THE rule: `inventory.StockTakeDrift`** (one SQL definition: scan classify, reconciliation(), plan(), finalize, the
+  finalize row lock). receivedDuringCount = no snapshot row + present now (PHYSICALLY_PRESENT) at the take's location +
+  tagged + in scope (variant_subset) + a piece event after opened_at that isn't the take's own (sanity guard; the
+  snapshot holds every present piece at open). changedSinceOpen = a snapshot piece with an event after opened_at that
+  changed status (round trips count) or names another location, or no longer at the location. Never counts: the take's
+  own events (`metadata.session_id` — Apply damaged / finalize damage corrections now carry it via the new
+  `PieceAdjustService.adjustPiece(..., stockTakeSessionId)` overload) and `IGNORED_EVENT_TYPES` (label_reprinted,
+  label_bound, put_away, place_moved, place_cleared, return_unit_linked, return_unit_unlinked). Untagged received pieces
+  are left out (never scanned; slice 7 counts from the snapshot).
+- **Behaviour:** a received piece scans match / condition_mismatch against its LIVE status; an earlier out_of_scope scan
+  reclassifies on read. Unscanned D1 / D2 pieces are never written off and never in the Shopify claim; plan total
+  `movedOrReceivedDuringCount` (driftSkipped kept, a subset); coverage stays snapshot-only (thresholds unchanged).
+  Review: `movedOrReceivedDuringCount` list (rows with `why` moved | received) → one section "Moved or received during
+  the count" (Scan to count = the existing overlay, + Lookup; no new action); a round-trip piece leaves "uncounted".
+  Finalize confirm: "N piece(s): These pieces moved or arrived…" (replaces the drift line when present). Receiving
+  session: `activeStockTake` {sessionId, openedAt, locationName} while not finalized and a take is open there → warning
+  banner EN + AR.
+- **Commit 2 — `inventory.PieceEventLocation`** (caller's location → piece's current location → main → null, never a
+  refusal): Scan returns (no session location exists — return_sessions has no column, the screen sends null) → main on
+  the event AND pieces.current_location_id; Bosta courier_update into return_pending_inspection; Lookup Found it; Not
+  sold. No backfill. Not fixed (report only): condemned_at_vendor NULLs = `TransferService.closeShortfallPiece`
+  (quantity-classified shortfall, ctx location null — the piece stays at the destination; all 54 are Nuvira); the 3 NULL `received` =
+  DemoSeeder (Demo tenant, 2026-11-17, no receipt).
+- **Perf (prod EXPLAIN ANALYZE, Allura):** received set 15 ms, changed-since-open over 453 snapshot rows 11.5 ms, both on
+  `piece_events_piece_time` → no index, no migration (counts stay 248 / 193).
+- **Allura's live take under the new reads (untouched):** scanned 434, write-offs 19 (unchanged), section 2 (two
+  returns restocked after open, unscanned), drift 0, 0 scans to reclassify.
+- **Tests:** StockTakeMovedDuringCountTest (17: r1 r1b r1c r2 r3 w1 i1 s1 l1–l5 l6 l7 l8 c1), PieceEventLocationAppUserTest
+  (e1–e4), PieceEventLocationWebhookTest (w1–w3), stocktakeMovedDuringCount.test.tsx (md1–md5, EN + AR). Revert-checked:
+  on origin/main r1 r1c r2 r3 w1 i1 s1 l1–l5 (writeOffs 1 ≠ 0) l7 l8 RED, l6 + c1 green; on commit 1 alone e1–e4,
+  webhook w1 w2, r1b RED, w3 green.
+- **Gotcha:** main worktree (~/Documents/traceability) was switched to `fix/pickup-scan-cancelled-order` by another
+  session during this work — check `git worktree list` before assuming main is checked out there.
+- **Branch full suite rerun 2026-11-30:** 5195 run, only ExchangeBackfillTest red; PlacesRolloutTest's 6 failures in
+  the first run were a load flake (green on origin/main's full run and on the rerun).
+- **Follow-ups:** (1) Demo hourly reseed failing since 11-17 (FK error deleting transfers), ClickUp 123ru7v3mx6 — safe
+  to fix now. (2) `TransferService.closeShortfallPiece` writes no location_id on condemned scan-backs (54 NULL rows,
+  all Nuvira) — reported, not fixed. (3) Allura: scan the remaining 19 + 2 before finalizing.
+
+
+**Stuck packed pieces of cancelled / deleted-waybill orders + Fulfill search (ClickUp 123ru7v3m7g, 2026-11-30;
+branch `fix/pickup-scan-cancelled-order` off origin/main caf7835f, S0 → S5 + 4 cancel-pending follow-ups; NO migration;
+merged to main 1e2b1d51 (no squash); DEPLOYED 2026-11-30 from main 1e2b1d51, confirmed by Marawan).**
+- **Step 0 (prod read-only):** 4 orders / 5 pieces awaiting_pickup — storm-eg #3290 (cancelled, waybill deleted),
+  Tirenti #1414 (cancelled, live waybill 1591247131), The Snouts #2212142474 (cancelled in Traced only, live waybill
+  1520691786 — Marawan checks it himself), hs-sparkle #3172 (not cancelled, waybill deleted; passes IN_WAREHOUSE_SQL
+  already — Marawan gets a screenshot, no code for it). Root cause: `cancelOrder`'s post-pack branch skipped
+  awaiting_pickup → status 'cancelled' with packed pieces left. Pickup scan never checked order cancellation.
+- **S0** `PickupSessionService`: scan → `ORDER_CANCELLED` (nothing recorded); close leaves such a shipment out (reason
+  `order_cancelled`, audit). "Order cancelled — unpack it, don't hand it over" (EN + AR).
+- **Cancel fix** `cancelOrder`: awaiting_pickup with packed pieces is flagged (cancel_requested_at), never 'cancelled';
+  both callers (Shopify webhook, Cancel button). Guided per-piece unpack takes awaiting_pickup pieces + pre-fix stuck
+  'cancelled' orders.
+- **S1** `PackedOrderService.ORDER_CANCELLED_SQL` = THE cancelled definition (status / cancel_requested_at /
+  shopify_cancel_requested_at / raw cancelled_at). IN_WAREHOUSE_SQL admits 'cancelled' + cancel-requested while
+  packed pieces are here; row `reason` cancelled | waybill_deleted. The 3 stuck orders show with NO write (decided: the
+  predicate covers status 'cancelled' with packed pieces, so no repair job / stamp was needed).
+- **S2** `unpackOrder`: cancelled → pieces back via ledger ('unpacked'), ends 'cancelled' (never pickable), flag
+  cleared, manifest cleaned, audit `shopify: no_write…`; waybill-state check skipped for cancelled; D3 unchanged.
+- **S3** PackedOrdersList (both modes): red badge, hint, pickup link / COD hidden, Unpack primary; dialog "stays
+  cancelled", reason `order_cancelled` (new server reason + default for a cancelled order).
+- **S4** `PackedOrderService.NEEDS_UNPACK_SQL` drives guided_unpack (+ Overview): every badged row plus the old rule,
+  `unpackUrl` to the packed row; deleted-waybill variant text. cancelled_live_shipment → "Cancel waybill X in Bosta"
+  once unpacked; still clears only when the waybill ends.
+- **S5** `FulfillSearch` (one matcher, existing normalizers) + `?q=` on /fulfill/packed, /printed-not-packed,
+  /print-batches/today; `FulfillSearchBox` (debounced, ×, no autofocus) on the waybill page + queue Packed tab.
+- **Cancel pending everywhere (follow-up, 4 commits):** a flagged order stays packed / awaiting_pickup with
+  cancel_requested_at until unpacked. `OrderStatusDeriver.cancelPendingSql` is THE rule: Orders badge "Cancelled" +
+  Cancelled tab (+ drawer, embedded); analytics `CancelledOrders.cancelledSql` (no sale, no expected COD) + Overview top
+  SKUs; Schedule pickup leaves out ORDER_CANCELLED_SQL orders; waybill_deleted_in_bosta ("book a new waybill") never
+  fires for a cancelled order still in the warehouse (guided_unpack covers it). Tests o1, o2, a3,
+  SchedulePickupCancelledOrderTest.c1 (each red with its fix reverted).
+- **Test edits approved by Marawan 2026-11-30:** PackedOrdersListTest.l1 (#P5 cancel-requested now listed, reason
+  cancelled), UnpackOrderTest.u4 (#G-CANCEL now unpacks → 'cancelled').
+- **Next up:** merchants unpack the 5 stuck pieces from the UI (no SQL); then Tirenti / The Snouts cancel the live
+  waybills in Bosta ("Cancel waybill X in Bosta").
 
 **Bazar — a tap never picks a labelled piece (ClickUp 123ru7v3ayb, 2026-11-29/30; branch `fix/bazar-exchange-scan-labelled`
 rebased onto origin/main 5f5e2474 (after S0 / Floe removal / Finances rename — no bazar overlap); NO migration;

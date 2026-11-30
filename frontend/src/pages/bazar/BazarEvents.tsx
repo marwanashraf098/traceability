@@ -8,7 +8,7 @@ import {
   orderedMethods, type BazarDay, type BazarDays, type BazarEventDetail, type BazarEventRow, type BazarPriceRow,
   type BazarReport, type BazarStatus, type BazarTodaySummary,
 } from '../../bazar/api'
-import { eventDay, toNumber } from '../../bazar/format'
+import { dayDisplayStatus, eventDay, toNumber } from '../../bazar/format'
 import { TableSkeleton, cn, type BadgeTone } from '../../components/ui'
 import { cairoToday, dayCount, daysFrom, pickOverview, type OverviewState } from './r1/overviewState'
 import { DateTile, Eyebrow, Tag, amount, percent, rangeLabel, weekdayShort, type TagTone } from './r1/parts'
@@ -246,6 +246,9 @@ function LiveHero({ ev }: { ev: BazarEventRow }) {
 }
 
 function dayState(d: BazarDay, today: string): { key: string; bar: string; text: string } {
+  if (dayDisplayStatus(d.status, d.close?.result.over_total) === 'closed_over') {
+    return { key: 'closed_over', bar: 'bg-warning', text: 'text-[#FCD34D]' }
+  }
   if (d.status === 'closed_balanced') return { key: 'closed_balanced', bar: 'bg-[#22C55E]', text: 'text-[#86EFAC]' }
   if (d.status === 'closed_short') return { key: 'closed_short', bar: 'bg-warning', text: 'text-[#FCD34D]' }
   if (d.status === 'changed_after_close') return { key: 'changed_after_close', bar: 'bg-warning', text: 'text-[#FCD34D]' }

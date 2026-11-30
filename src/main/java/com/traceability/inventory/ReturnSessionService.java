@@ -291,8 +291,12 @@ public class ReturnSessionService {
     }
 
     private Map<String, Object> scanPiece(UUID sessionId, UUID tenantId, Map<String, Object> piece,
-                                          UUID locationId, UUID actorUserId, boolean viaPhone) {
+                                          UUID requestedLocationId, UUID actorUserId, boolean viaPhone) {
         String pieceId = (String) piece.get("id");
+        // 123ru7v2cc0 commit 2: a return session has no location and Scan returns sends none — the piece lands at the
+        // main warehouse (ReturnService.restock's rule), on its event AND pieces.current_location_id. No main warehouse →
+        // null, exactly as before (a scan is never refused for it).
+        UUID locationId = PieceEventLocation.orMain(jdbc, tenantId, requestedLocationId);
 
         // Idempotent re-scan: same piece already has an item row in this session — return
         // it as-is rather than re-processing (single post-action view, no duplicate work).
