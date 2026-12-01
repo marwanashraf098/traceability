@@ -305,7 +305,14 @@ privileges + plan catalog + flag + tests only — no endpoint, Kashier client, j
   also delete the tenant's trial claim. Not changed (decide in S2+).
 - **Next up:** deploy (Marawan) → S2 (Kashier client, blocked on Kashier's answers).
 
-**Repack needed — S2 decisions + S3 UI (ClickUp 123ru7v2cc2, 2026-12-01; same branch; NOT committed, NOT deployed).**
+**Repack needed S1–S3 (ClickUp 123ru7v2cc2) — MERGED to main 2026-12-01 (commit 289d1a51 + merge), NOT deployed; no
+migration (V252 / V253 are other work on main). Final review edits: the yellow "Edited" chip is gone everywhere on the
+Packed list (packedOrdersList.test expects none on a matching row); mockShellFetch answers GET /fulfill/repack-needed
+{count: 0} by default (`passRepackNeeded: true` to let a test answer it). Verified: vitest 2,558 / 2,558 on the merged
+tree, tsc + vite build clean, the targeted backend classes green. Stash "pre-repack-needed: impeccable config + p2 log"
+left for Marawan. Next: deploy (Marawan) + the merchant heads-up.**
+
+**Repack needed — S2 decisions + S3 UI (ClickUp 123ru7v2cc2, 2026-12-01).**
 - **Decisions applied:** (1) ShopifyInventoryReadGuardTest allows `PackedOrderService.java` for `variant_shopify_levels`
   ONLY (the guard is file-level); the read is the one private `stockedAtTracedLocationSql` ("read-only, repack-needed
   tracked-line check; never writes Shopify inventory"). (2) Day14Test.b is the counter hand-over test → its order line
@@ -320,9 +327,8 @@ privileges + plan catalog + flag + tests only — no endpoint, Kashier client, j
   packedOrdersList.test pins it), Unpack primary and shown to a worker on repack rows; `?filter=repack` + "Show all".
   OrderDrawer: red banner + the change + Unpack (→ the Packed list's unpack dialog). Exceptions card: already shows the
   change (description) and Unpack (unpackUrl) since S1 — no change. EN + AR.
-- **Tests:** RepackNeededTest d1 (drawer key); vitest repackNeededS3 (12). **Pending approval:** fulfill.test.tsx's
-  sequential fetch mocks lose a response to the banner's GET /fulfill/repack-needed (14 red) — fix = add the path to
-  `mockShellFetch.ts` SHELL_PATHS (the helper's documented pattern).
+- **Tests:** RepackNeededTest d1 (drawer key); vitest repackNeededS3 (12); fulfill.test.tsx's sequential mocks fixed by
+  mockShellFetch's default answer for GET /fulfill/repack-needed (approved).
 
 **Repack needed — S1 corrections + S2 hand-over refusals (ClickUp 123ru7v2cc2, 2026-12-01; same branch, NO migration;
 NOT committed, NOT deployed; S3 not started).**
