@@ -305,12 +305,12 @@ privileges + plan catalog + flag + tests only — no endpoint, Kashier client, j
   also delete the tenant's trial claim. Not changed (decide in S2+).
 - **Next up:** deploy (Marawan) → S2 (Kashier client, blocked on Kashier's answers).
 
-**Repack needed S1–S3 (ClickUp 123ru7v2cc2) — MERGED to main 2026-12-01 (commit 289d1a51 + merge), NOT deployed; no
+**Repack needed S1–S3 (ClickUp 123ru7v2cc2) — DEPLOYED + live-tested 2026-12-01 (main 00d6bcc5; commit 289d1a51 + merge); no
 migration (V252 / V253 are other work on main). Final review edits: the yellow "Edited" chip is gone everywhere on the
 Packed list (packedOrdersList.test expects none on a matching row); mockShellFetch answers GET /fulfill/repack-needed
 {count: 0} by default (`passRepackNeeded: true` to let a test answer it). Verified: vitest 2,558 / 2,558 on the merged
 tree, tsc + vite build clean, the targeted backend classes green. Stash "pre-repack-needed: impeccable config + p2 log"
-left for Marawan. Next: deploy (Marawan) + the merchant heads-up.**
+left for Marawan. Next: the merchant heads-up.**
 
 **Repack needed — S2 decisions + S3 UI (ClickUp 123ru7v2cc2, 2026-12-01).**
 - **Decisions applied:** (1) ShopifyInventoryReadGuardTest allows `PackedOrderService.java` for `variant_shopify_levels`
