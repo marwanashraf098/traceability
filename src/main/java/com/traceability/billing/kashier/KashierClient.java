@@ -97,7 +97,9 @@ public class KashierClient {
 
     public enum LookupOutcome { FOUND, NOT_FOUND, AMBIGUOUS }
 
-    public record OrderTransaction(String operation, String status, String code, String transactionId) {}
+    /** {@code amountMinor}: the transaction's own amount (pay = charged, refund = refunded); null when absent. */
+    public record OrderTransaction(String operation, String status, String code, String transactionId,
+                                   Long amountMinor) {}
 
     /** {@code status}: CAPTURED / FAILED / … (Kashier's order status). */
     public record OrderInfo(String merchantOrderId, String kashierOrderId, String status, Long amountMinor,
@@ -404,7 +406,8 @@ public class KashierClient {
         List<OrderTransaction> txs = new ArrayList<>();
         for (JsonNode t : o.path("transactions")) {
             txs.add(new OrderTransaction(safeCode(text(t, "operation")), safeCode(upper(text(t, "status"))),
-                    safeCode(text(t, "transactionResponseCode")), safeId(text(t, "transactionId"))));
+                    safeCode(text(t, "transactionResponseCode")), safeId(text(t, "transactionId")),
+                    amountOrNull(t.get("amount"))));
         }
         JsonNode order = o.path("order");
         return new OrderInfo(text(o, "merchantOrderId"),

@@ -141,7 +141,11 @@ public class SecurityConfig {
                     "/api/v1/scan-pair/**",
                     // Review mode S5 — ops endpoints carry no JWT: OpsSecretGuard checks the
                     // X-Ops-Secret header (404 when TRACED_OPS_SECRET is unset, 403 when wrong).
-                    "/api/v1/ops/**"
+                    "/api/v1/ops/**",
+                    // Kashier billing S3 — Kashier's server webhook: no JWT / cookie / CSRF; the x-kashier-signature
+                    // HMAC is checked before any DB work (KashierWebhookReceiver); 404 while billing is off everywhere
+                    // (KashierWebhookOffFilter, before the body is read).
+                    com.traceability.billing.kashier.KashierConfig.WEBHOOK_PATH
                 ).permitAll()
                 // SPA shell fallback: any path without a dot (not a static file) that doesn't
                 // start with /api/, /auth/, /webhooks/, or /actuator/ is a client-side route.

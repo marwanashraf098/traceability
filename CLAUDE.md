@@ -556,6 +556,34 @@ must start with `ksk_test_` / `ksk_live_`; webhook / redirect URLs from config (
   spike's recorded, scrubbed fixtures in `src/test/resources/kashier/` (`KashierFixtures`) — change a shape only against
   a new recording. Manual contract check (never in the suite): `KashierContractCheck` in src/test (javadoc).
 
+**S3 (V254, 2026-12-01) — webhook receiver, RECORDS ONLY** (no subscription / period / charge-attempt change — S4 / S5).
+- **`billing.kashier.MerchantOrderIds` is THE reference format** (from S4 on): `trc-` + base32(tenant id) + `-` +
+  base32(attempt id) — RFC 4648 lowercase, no padding, 26 + 26, 57 chars (case-free: Kashier's search ignores case).
+  `parse` accepts only that exact canonical shape. The tenant id is visible to Kashier (approved) — that is how a webhook
+  finds its tenant, with no DEFINER hatch.
+- **`KashierProvider`** builds the config + ONE `KashierClient` only while billing can be on anywhere (same condition as
+  the startup guard); `available()` false → webhook, read-back and sweeper are off.
+- **`POST /api/v1/billing/kashier/webhook`** (`KashierConfig.WEBHOOK_PATH`, SecurityConfig permitAll — no JWT / cookie /
+  CSRF): billing off everywhere → 404 from `KashierWebhookOffFilter` BEFORE the body is read; body read as raw bytes,
+  capped at 64 KB. `KashierWebhookReceiver`: signature FIRST (before any DB work) — invalid / missing → one log line
+  `kashier webhook rejected reason=…` (never the body or a header), nothing stored, **200** (so Kashier stops retrying
+  e.g. `session_expired`). Then ONLY signed values via `signed(key)` (`SIGNED_FIELDS`: status, transactionId,
+  merchantOrderId, kashierOrderId, amount, currency, transactionResponseCode). **The top-level `event` is NOT signed
+  (it is outside `data`) — never read it from a webhook**; the read-back fills `billing_webhook_events.event` from
+  Kashier's own transaction operation. Tenant from the reference; unknown shape / tenant not visible / billing not on
+  for it → logged, nothing stored, 200. Under runAs(tenant), one short transaction: INSERT … ON CONFLICT (tenant_id,
+  transaction_id, status) DO NOTHING; a new row → ONE `KashierWebhookVerifyJob` (event id + tenant id only) enqueued
+  after commit. Never calls Kashier in the request.
+- **`billing_webhook_events` (V254):** no raw body, no token; RLS NULLIF; app_user INSERT / SELECT + UPDATE of
+  (event, verify_result, verified_at) only; no DELETE / TRUNCATE.
+- **Read-back `KashierWebhookVerifier`** (job `retries = 3`, idempotent): load under runAs → `KashierOrderLookup`
+  (`getOrderByReference`, exact match) with NO transaction open → compare the transaction with that id (status, its
+  amount, order currency, Kashier order id, response code, order status agrees) → write `verify_result` (confirmed |
+  mismatch | not_found | ambiguous) in a second transaction guarded by `verify_result = 'pending'` + ONE
+  `billing_events` row (`webhook_verified`, else `webhook_mismatch` with details.verify_result / fields). Non-confirmed →
+  WARN with field names only, left for ops. A Kashier failure throws (stays pending). `KashierWebhookSweepJob` (every
+  5 min UTC) re-enqueues rows still pending after 10 min, ≤ 100 a run (tenant ids on the owner pool, ids under RLS).
+
 ## Pre-merge checklist
 
 - **Any change to a shared component in `frontend/src/components/ui.tsx`:** run `npm run test:browser` (from

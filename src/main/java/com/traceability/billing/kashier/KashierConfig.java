@@ -39,6 +39,9 @@ public record KashierConfig(KashierMode mode,
     public static final String CONNECT_TIMEOUT = P + "connect-timeout";
     public static final String READ_TIMEOUT = P + "read-timeout";
 
+    /** Where Traced receives Kashier's server webhooks (S3, KashierWebhookController). */
+    public static final String WEBHOOK_PATH = "/api/v1/billing/kashier/webhook";
+
     /** Default hard cap: 30,000 EGP. */
     public static final long DEFAULT_MAX_AMOUNT_EGP = 30_000;
 

@@ -169,6 +169,7 @@ class PortalOrderLeakTest {
         reg("POST /api/v1/embedded/onboarding/signup",   skip(R_IDENTITY));
         reg("POST /api/v1/embedded/onboarding/pending-link", skip(R_IDENTITY));
         reg("POST /api/v1/embedded/token-exchange",      skip(R_IDENTITY));
+        reg("POST /api/v1/billing/kashier/webhook",     skip("Kashier S3 — public signed webhook; stores billing_webhook_events only, reads and returns no order"));
 
         // ── Overview ───────────────────────────────────────────────────────
         reg("GET /api/v1/overview/trends",               list("", "?range=7d"));

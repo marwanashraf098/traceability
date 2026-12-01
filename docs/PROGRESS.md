@@ -263,6 +263,38 @@ transferred_out erases "damaged". (4) Bazar sell guard only checks out_on_transf
 piece on a bazar transfer would be sellable. (5) the Main reconcile damaged bug above. (6) transfer condemned paths
 don't set pieces.condition. Decisions approved 2026-12-01 → build `feat/transfer-damaged` (from this branch).
 
+**Kashier billing S3 — webhook receiver, RECORDS ONLY (2026-12-01; branch `feat/kashier-s3-webhook` from origin/main
+9f2e53d9; MIGRATION V254 (free on origin/main and every remote branch; prod at V253 per this file — not queried);
+approved by Marawan 2026-12-01; rebased onto 1afc5897 and MERGED (fast-forward) to main 2026-12-01; NOT deployed).**
+See CLAUDE.md "Billing (Kashier)" S3 paragraph. **Deploy notes:** V254 adds one table (billing_webhook_events); billing
+is off → the endpoint answers 404; no env changes.
+- **New:** `billing.kashier.MerchantOrderIds` (`trc-` + base32 tenant + `-` + base32 attempt, 57 chars, lowercase —
+  Kashier's search is case-insensitive), `KashierProvider` (config + one client, only while billing can be on),
+  `KashierConfig.WEBHOOK_PATH`; package `billing.webhook`: `KashierWebhookOffFilter` (404 before the body is read),
+  `KashierWebhookController` (raw bytes, 64 KB cap, always 200), `KashierWebhookReceiver`, `KashierWebhookVerifier` +
+  `KashierWebhookVerifyJob` (retries 3), `KashierWebhookSweepJob` (*/5 UTC, pending > 10 min, ≤ 100), `KashierOrderLookup`
+  seam. `KashierClient.OrderTransaction` gained `amountMinor` (the transaction's own amount). SecurityConfig permits the path.
+- **V254 `billing_webhook_events`:** no body / token columns; UNIQUE (tenant_id, transaction_id, status); RLS NULLIF;
+  app_user INSERT / SELECT + UPDATE (event, verify_result, verified_at); no DELETE / TRUNCATE.
+- **Decisions / findings:** (1) the webhook's top-level `event` is NOT signed (outside `data`) → never read; `event` is
+  filled by the read-back from Kashier's transaction operation. (2) The job carries event id + tenant id (the row is
+  RLS-scoped; neither is secret). (3) A valid webhook for a tenant billing isn't on for is not stored. (4) Read-back
+  ledger types: `webhook_verified` (confirmed) / `webhook_mismatch` (mismatch, not_found, ambiguous — details.verify_result).
+  (5) Sweeper tenant list on the owner pool (tenant ids only — the RefundDetailsPurgeJob pattern).
+- **numberOfPayments NOT changed (still 60):** Kashier documents no maximum (docs/accept-payments/recurring: integer,
+  example 100); omitting it would break KashierClientTest's agreement key-set assertion (existing test — needs approval)
+  and was never tried against Kashier. Decide with `KashierContractCheck` + a TEST key before S4.
+- **Tests:** KashierWebhookHttpAppUserTest 15 (whole app as app_user; w8 = logs never carry the body, the signature,
+  cardDataToken / ccvToken or the key), KashierWebhookOffFilterTest 3, MerchantOrderIdsTest 3 — all green.
+  Revert-to-confirm: signature after the INSERT → w3 red; ON CONFLICT removed → w2 red; unsigned `event` read from the
+  body → w1 + w4 red; Kashier call inside a transaction → r1 red; the body logged → w8 red. Existing tests
+  edited (pre-approved additions): MigrationSmokeTest 252 → 253 + table, NotTracedBackfillTest 197 → 198,
+  PortalOrderLeakTest + ShadowOrderLeakTest registry (webhook = SKIP). Full suite 2026-12-01 (alone, 22:53 min): 5,406
+  run, only ExchangeBackfillTest red (expected), 0 errors, 4 skipped. After the rebase (main gained Bosta S1 — no
+  migration, no SecurityConfig change, so no full rerun): the 21 S3 tests, MigrationSmokeTest, NotTracedBackfillTest,
+  RlsCoverageTest, PortalOrderLeakTest, ShadowOrderLeakTest, KashierClientTest — 152 run, all green.
+- **Next up:** deploy (Marawan; billing stays off) → S4.
+
 **Kashier billing S2 — Kashier client, test mode, no callers (2026-12-01; branch `feat/kashier-s2-client` from
 origin/main e42374f4, worktree ../traceability-kashier-s2; NO migration; approved by Marawan 2026-12-01 with the
 real-shapes fix; merged to main 7ef3bdc7; **Deployed 2026-12-01** ~02:30 Cairo — post-deploy DB check clean: Flyway
