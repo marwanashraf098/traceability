@@ -4,6 +4,8 @@
 
 ## Current state
 
+**CLOSED — Damaged pieces on transfers (B1–B3) + Main reconcile damaged-bucket fix: deployed 2026-12-01, live-tested at The Snouts.** Merges fcd9d14e, 19dc81f6, a313444b. Repair script applied (61 rows). Storm's 5 pieces in DAMAGED left as is. Accepted gaps: Shopify damaged bucket on damaged→lost and while damaged away from Main. Branches fix/reconcile-damaged-bucket, feat/transfer-damaged, feat/transfer-damaged-oneway and their worktrees removed.
+
 **PROD INCIDENT fix — every portal exchange refused with the generic 400 (2026-12-01; branch `fix/portal-submit-400` from
 main 174e358b, worktree ../traceability-portal-fix; NO migration; PR #12 MERGED to main 2026-12-01 as a98e893d; NOT deployed).**
 **Incident window:** prod portal exchanges refused from 2026-12-01 10:24 (deploy of 174e358b) until the deploy of a98e893d
