@@ -12,10 +12,24 @@
 - A single-item exchange writes no `exchange_items`.
 - `PortalOnDemandLookupTest.e1` red on main (whole class; known flake).
 - Frontend `bazarC1` flake (intermittent).
+- **Kashier billing (from S4, 2026-12-02):**
+  - (a) Card expiry is NOT captured — `billing_payment_methods.exp_month` / `exp_year` stay NULL. Find where Kashier
+    returns the expiry (session-payment read-back `sourceOfFunds` — the spike saw `expiryMonth` / `expiryYear` there —
+    or the webhook) and store it; needed by S6's "card expiring" email. Do it in **S5 Step 0**.
+  - (b) **S10:** ops script to reset tenant "marwan" (9051048a-48bc-4dc9-ba56-86bb3e89bd5d)'s test-mode subscription
+    to free, soft-delete its test card, and delete the token at Kashier (deleteToken).
+  - (c) Kashier pending: live non-3DS enablement, webhook IPs, `session_expired` signing recipe, a decline test path,
+    the dashboard webhook (could not be created; optional — every session carries serverWebhook).
 
 **Kashier billing S4 — first payment flow (2026-12-01; branch `feat/kashier-s4-checkout` from main 92a3ac26;
 MIGRATION V258 (V257 is the latest on origin/main; prod confirmed at V257 by Marawan 2026-12-02 — V258 is the only S4
-migration); BUILT and COMMITTED on the branch — NOT merged, NOT deployed).** See CLAUDE.md "Billing (Kashier)" S4 paragraph.
+migration); MERGED to main as 0142b215 (fast-forward, 2026-12-02); **DEPLOYED + LIVE-TESTED 2026-12-02** — deployed
+01:40 Cairo, confirmed by Marawan).** See CLAUDE.md "Billing (Kashier)" S4 paragraph.
+- **Live test (prod, Kashier TEST mode, tenant "marwan", 2026-12-02 01:43 Cairo):** V258 applied. Plus monthly
+  999 EGP: checkout_started → webhook stored + read-back confirmed (code 00) → first_payment_succeeded → card_saved
+  (Visa 1019; token + agreement id stored encrypted, "v2:" prefix, no plaintext) → subscription_activated (active,
+  mode = test, period 2 Dec 2026 → 2 Jan 2027, period paid). 22 s end to end. App logs for the last 30 min: 0 matches
+  for cardDataToken / ccvToken / agreementId / apiKey. Follow-ups: see "Open follow-ups" → Kashier billing.
 - **Step 0 contract check (Kashier TEST, 2026-12-01):** sessions at "999.00" / "9990.00" accepted; session read-back
   (unpaid: status CREATED, no credentials); getOrderByReference NOT_FOUND before payment; token hash accepted (wrong
   hash → "invalid authorization"). numberOfPayments omitted / 999 / 60 all accepted; two sessions paid by hand
