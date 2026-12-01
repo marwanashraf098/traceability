@@ -4245,6 +4245,7 @@
         "lost": "Lost",
         "outstanding": "Outstanding"
       },
+      "stillDamagedCount": "+ {{count}} still damaged",
       "markSent": "Mark as sent",
       "markSentDisabledTooltip": "Scan at least one piece first",
       "markSentDone": "Marked as sent",
@@ -4275,7 +4276,7 @@
         "outstanding": "Outstanding",
         "sold": "Sold",
         "lost": "Lost",
-        "condemnedNotReturned": "Condemned (not returned)"
+        "condemnedNotReturned": "Condemned / lost"
       },
       "balanced": "Balanced",
       "classify": "Classify shortfall",

@@ -4383,6 +4383,7 @@
         "lost": "مفقود",
         "outstanding": "معلّق"
       },
+      "stillDamagedCount": "+ {{count}} لا تزال تالفة",
       "markSent": "تأكيد الإرسال",
       "markSentDisabledTooltip": "امسح قطعة واحدة على الأقل أولاً",
       "markSentDone": "تم تأكيد الإرسال",
@@ -4413,7 +4414,7 @@
         "outstanding": "معلّق",
         "sold": "مباع",
         "lost": "مفقود",
-        "condemnedNotReturned": "تالف (لم يُعد)"
+        "condemnedNotReturned": "تالف / مفقود"
       },
       "balanced": "متوازن",
       "classify": "تصنيف العجز",
