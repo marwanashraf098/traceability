@@ -13,7 +13,27 @@
 - `PortalOnDemandLookupTest.e1` red on main (whole class; known flake).
 - Frontend `bazarC1` flake (intermittent).
 
-**DB perf follow-ups — STEP 2 (2026-12-01, same branch; approved, committed + PR open; NOT merged, NOT deployed).**
+**DB perf follow-ups — DEPLOYED 2026-12-01 22:31 Cairo (ClickUp 123ru7v3m73; PR #13, merge a5b6b9ca; V255–V257).**
+- **Prod, verified read-only:** V255 (0.2 s), V256 (0.9 s), V257 (0.4 s) applied, success. All 3 indexes valid + ready:
+  - `webhook_events_external_event_id_idx` 64 MB;
+  - `variants_tenant_inventory_item_idx` 6.6 MB, already in use;
+  - `variants_tenant_external_id_idx` 6.6 MB, already in use.
+- **Pending:**
+  - Prod `pg_stat_statements` before/after deltas (baseline taken 22:27) for MARK_SQL (both forms),
+    ShopifySyncService:293, the Bosta dedupe and EVALUATE_SQL.
+  - The next 04:40 Cairo retention run: should log `chunk 5000` and delete up to 80k rows.
+- **Deferred:**
+  - fu_main narrowing + an `order_items (tenant_id, variant_id) INCLUDE (order_id)` index (needs its own
+    differential test).
+  - The Shopify ordering (supersede) check's order-id index is not usable under RLS (`payload_raw->>…` is not
+    leakproof). Only reprocessing old events is slow.
+  - `webhook_events_tenant_idx` reads ~446 rows per scan on prod.
+  - The shipment_status_history EXISTS hotspot: the top total-time statements on prod.
+- **Local repro for the next follow-up:** the `perfrepro` container (PG17, synthetic data at V257) is stopped, not
+  removed. Bring it back with `docker start perfrepro` (the host port changes: `docker port perfrepro 5432`). Scripts
+  and README are in `scripts/dev/db-perf-repro/`.
+
+**DB perf follow-ups — STEP 2 (2026-12-01, same branch; merged as above).**
 - **D:** the retention cap default is 80000 in code and application.yml (`TRACED_WEBHOOK_RETENTION_MAX_PER_RUN`
   stays an override; approved). `ShopifyWebhookRetentionTest.rt6` now asserts 80,000 (approved edit). The @Value fallbacks
   match the yml (5000 / 80000 / 1000). No `.env` step is needed at deploy.
@@ -30,7 +50,7 @@
   index condition under RLS; `webhook_events_tenant_idx` (446 tuples/scan); the shipment_status_history EXISTS hotspot.
 
 **DB perf follow-ups — STEP 1 (ClickUp 123ru7v3m73, 2026-12-01; branch `perf/db-followups` from origin/main
-f86b02e7; V255–V257; NOT merged, NOT deployed).** Step 0 diagnosis was read-only. In Step 1 (approved with
+f86b02e7; V255–V257; merged + deployed, see above).** Step 0 diagnosis was read-only. In Step 1 (approved with
 corrections) the code is migrations + retention chunking only; EVALUATE_SQL is unchanged.
 - **Migrations.** Each is ONE `CREATE INDEX CONCURRENTLY IF NOT EXISTS` with its own `.conf`
   (`executeInTransaction=false`) and NO DROP.
