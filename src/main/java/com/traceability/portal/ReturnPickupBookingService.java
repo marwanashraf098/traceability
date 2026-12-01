@@ -361,13 +361,15 @@ public class ReturnPickupBookingService {
         List<String> diffs = new ArrayList<>();
         JsonNode raw = d.raw();
         if ("exchange".equals(r.get("type"))) {
-            // Step 5c — type 30: one item each way, the customer on dropOffAddress (on an exchange pickupAddress is
+            // Step 5c — type 30: N items each way (1 before 2026-12-01), the customer on dropOffAddress (on an exchange pickupAddress is
             // the merchant — never read it for the customer). F4: cod = exactly the COD sent (booking_cod; none = 0).
             if (d.typeCode() != 30) diffs.add("type");
             if (!sameReference(raw.path("businessReference").asText(null), (String) r.get("number"))) diffs.add("businessReference");
             if (!ExchangeCod.matches((BigDecimal) r.get("booking_cod"), bostaCod(raw))) diffs.add("cod");
-            if (raw.path("specs").path("packageDetails").path("itemsCount").asInt(-1) != 1) diffs.add("itemsCount");
-            if (raw.path("returnSpecs").path("packageDetails").path("itemsCount").asInt(-1) != 1) diffs.add("returnItemsCount");
+            // Amendment #3 (as amended 2026-12-01): N items each way — the request's booked items.
+            int n = ((Number) r.get("items")).intValue();
+            if (raw.path("specs").path("packageDetails").path("itemsCount").asInt(-1) != n) diffs.add("itemsCount");
+            if (raw.path("returnSpecs").path("packageDetails").path("itemsCount").asInt(-1) != n) diffs.add("returnItemsCount");
             // 2026-11-07: booked without a district ("Same address", none on the delivery) — whatever area Bosta set is fine.
             if (r.get("pickup_district_id") != null
                     && !Objects.equals(districtId(raw.path("dropOffAddress")), r.get("pickup_district_id"))) diffs.add("district");
@@ -653,6 +655,8 @@ public class ReturnPickupBookingService {
         String replacementProduct;
         /** V248: a defect replacement (the same item again) — the courier's two descriptions say which is which. */
         boolean replacement;
+        /** Merge exchange requests (2026-12-01): every exchanged item, in request order (one before). */
+        List<ExchangeItem> exchangeItems = List.of();
         String apiKeyEncrypted; String returnLocationId;
         String districtId; String cityName; Boolean districtAvailable;
         JsonNode drop; JsonNode receiver; String customerName; String customerPhone;
@@ -766,7 +770,8 @@ public class ReturnPickupBookingService {
         if (c.exchange) {
             // Step 5c: the one exchanged item — what comes back and what goes out — and whether
             // the replacement is still in stock (VariantStockService, the one stock derivation).
-            ExchangeItem item = exchangeItem(jdbc, requestId, tenantId);
+            c.exchangeItems = exchangeItems(jdbc, requestId, tenantId);
+            ExchangeItem item = c.exchangeItems.isEmpty() ? null : c.exchangeItems.get(0);
             if (item != null) {
                 c.product = item.product();
                 c.originalVariant = item.originalVariant();
@@ -776,9 +781,11 @@ public class ReturnPickupBookingService {
                 c.replacement = item.replacement();
             }
             if (c.replacementVariantId != null) {
-                com.traceability.inventory.VariantStockService stock = new com.traceability.inventory.VariantStockService(jdbc);
-                c.replacementInStock = stock.forVariant(stock.computeAll(), c.replacementVariantId).available() > 0;
-                c.replacementActive = ReturnRequestService.replacementProductActive(jdbc, c.replacementVariantId, tenantId);
+                // 2026-12-01: every replacement — in stock for as many units as the request sends of it, product active.
+                c.replacementInStock = ReturnRequestService.replacementsInStock(jdbc, c.exchangeItems.stream()
+                    .map(ExchangeItem::replacementVariantId).toList());
+                c.replacementActive = c.exchangeItems.stream().allMatch(it -> it.replacementVariantId() != null
+                    && ReturnRequestService.replacementProductActive(jdbc, it.replacementVariantId(), tenantId));
             }
         }
         return c;
@@ -863,7 +870,12 @@ public class ReturnPickupBookingService {
                 || c.cityName == null)) {
             return "Bosta can't both deliver to and collect from the chosen area — choose another.";
         }
-        if (c.replacementVariantId == null) return "The request has no replacement.";
+        if (c.replacementVariantId == null || c.exchangeItems.stream().anyMatch(it -> it.replacementVariantId() == null)) {
+            return "The request has no replacement.";
+        }
+        if (c.exchangeItems.size() > BostaV2Client.EXCHANGE_MAX_ITEMS) {
+            return "An exchange can carry at most " + BostaV2Client.EXCHANGE_MAX_ITEMS + " items.";
+        }
         if (!c.replacementActive) return "The replacement's product is no longer active in Shopify.";
         if (!c.replacementInStock) return "The replacement is out of stock.";
         if (c.redacted) return "The customer's data was deleted for this order (privacy request).";
@@ -932,6 +944,65 @@ public class ReturnPickupBookingService {
         }
     }
 
+    /**
+     * Merge exchange requests (2026-12-01) — every exchanged item of the request (the booked ones: awaiting / arrived /
+     * done — never not_coming; request order). One
+     * item for every request before S2; {@link #exchangeItem} stays the first of them.
+     */
+    public static List<ExchangeItem> exchangeItems(JdbcTemplate jdbc, UUID requestId, UUID tenantId) {
+        return jdbc.query(
+            "SELECT pr.title AS product, v.title AS variant, rv.id AS replacement_id, rv.title AS replacement, " +
+            "       rpr.title AS replacement_product, " +
+            "       (SELECT rr.exchange_kind = 'replacement' FROM return_requests rr " +
+            "         WHERE rr.id = i.request_id AND rr.tenant_id = i.tenant_id) AS is_replacement " +
+            "FROM return_request_items i JOIN variants v ON v.id = i.variant_id " +
+            "JOIN products pr ON pr.id = v.product_id " +
+            "LEFT JOIN variants rv ON rv.id = i.replacement_variant_id AND rv.tenant_id = i.tenant_id " +
+            "LEFT JOIN products rpr ON rpr.id = rv.product_id AND rpr.tenant_id = rv.tenant_id " +
+            "WHERE i.request_id = ? AND i.tenant_id = ? AND i.item_status IN ('awaiting', 'arrived', 'done') " +
+            "ORDER BY i.created_at, i.id",
+            (rs, n) -> new ExchangeItem(rs.getString("product"), rs.getString("variant"),
+                rs.getObject("replacement_id", UUID.class), rs.getString("replacement"), rs.getString("replacement_product"),
+                rs.getBoolean("is_replacement")),
+            requestId, tenantId);
+    }
+
+    /**
+     * What goes out (specs) for N items: one item → exactly {@link ExchangeItem#outbound}; several →
+     * "RR-XXXXXX: {product / variant}, {product / variant} × 2, …" (the defect-replacement prefix once), cut at 250
+     * characters — the reference always first.
+     */
+    public static String exchangeOutboundDescription(String reference, List<ExchangeItem> items) {
+        if (items.size() == 1) return items.get(0).outbound(reference);
+        boolean replacement = items.stream().allMatch(ExchangeItem::replacement);
+        List<String> labels = new ArrayList<>();
+        for (ExchangeItem it : items) {
+            labels.add(titled(it.replacementProduct() != null ? it.replacementProduct() : it.product(), it.replacementVariant()));
+        }
+        return truncate(reference + ": " + (replacement ? REPLACEMENT_NEW : "") + grouped(labels));
+    }
+
+    /** What comes back (returnSpecs) for N items: one → exactly as before; several → "{product / variant}, … × 2". */
+    public static String exchangeReturnDescription(List<ExchangeItem> items) {
+        if (items.size() == 1) {
+            ExchangeItem it = items.get(0);
+            return exchangeReturnDescription(it.product(), it.originalVariant(), it.replacement());
+        }
+        boolean replacement = items.stream().allMatch(ExchangeItem::replacement);
+        List<String> labels = new ArrayList<>();
+        for (ExchangeItem it : items) labels.add(titled(it.product(), it.originalVariant()));
+        return truncate((replacement ? DEFECTIVE_RETURN : "") + grouped(labels));
+    }
+
+    /** "a, b × 2, c" — equal labels counted, first-seen order. */
+    private static String grouped(List<String> labels) {
+        Map<String, Integer> counts = new java.util.LinkedHashMap<>();
+        for (String l : labels) counts.merge(l, 1, Integer::sum);
+        List<String> out = new ArrayList<>();
+        counts.forEach((l, n) -> out.add(n > 1 ? l + " \u00d7 " + n : l));
+        return String.join(", ", out);
+    }
+
     public static ExchangeItem exchangeItem(JdbcTemplate jdbc, UUID requestId, UUID tenantId) {
         return jdbc.query(
             "SELECT pr.title AS product, v.title AS variant, rv.id AS replacement_id, rv.title AS replacement, " +
@@ -956,10 +1027,9 @@ public class ReturnPickupBookingService {
             c.drop.path("firstLine").asText().trim(), opt(c.drop, "secondLine"), opt(c.drop, "buildingNumber"),
             opt(c.drop, "floor"), opt(c.drop, "apartment"), c.cityName, c.districtId,
             name[0], name[1], receiverPhone(c),
-            exchangeOutboundDescription(c.reference, c.replacementProduct != null ? c.replacementProduct : c.product,
-                c.replacementVariant, c.replacement),
-            exchangeReturnDescription(c.product, c.originalVariant, c.replacement),
-            "Traced exchange request " + c.reference, cod);
+            exchangeOutboundDescription(c.reference, c.exchangeItems),
+            exchangeReturnDescription(c.exchangeItems),
+            "Traced exchange request " + c.reference, cod, c.exchangeItems.size());
     }
 
     private BostaV2Client.ReturnPickup payload(Context c) {

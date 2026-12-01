@@ -671,31 +671,30 @@ public class ExchangeService {
      */
     @Transactional
     public AttachOutcome attachForRequest(UUID tenantId, UUID requestId, String trackingNumber) {
-        Map<String, Object> rq = jdbc.queryForList(
-            "SELECT rr.order_id, rr.reference, i.variant_id, i.replacement_variant_id, " +
-            "       (rr.exchange_kind = 'replacement') AS is_replacement, " +
-            "       pr.title AS product, v.title AS variant, rv.title AS replacement, rpr.title AS replacement_product " +
+        // Merge exchange requests (2026-12-01): every active item of the request — one before S1 / S2.
+        List<Map<String, Object>> rqs = jdbc.queryForList(
+            "SELECT rr.order_id, rr.reference, i.variant_id, i.replacement_variant_id " +
             "FROM return_requests rr " +
+            // The booked items (a finished — done — item was still in the parcel; never a not_coming one).
             "JOIN return_request_items i ON i.request_id = rr.id AND i.tenant_id = rr.tenant_id " +
-            "JOIN variants v ON v.id = i.variant_id JOIN products pr ON pr.id = v.product_id " +
-            "LEFT JOIN variants rv ON rv.id = i.replacement_variant_id " +
-            "LEFT JOIN products rpr ON rpr.id = rv.product_id " +
+            "     AND i.item_status IN ('awaiting', 'arrived', 'done') " +
             "WHERE rr.id = ? AND rr.tenant_id = ? AND rr.type = 'exchange' AND rr.bosta_tracking_number = ? " +
             "  AND rr.booking_status IN ('booked', 'needs_review') " +
-            "ORDER BY i.created_at, i.id LIMIT 1",
-            requestId, tenantId, trackingNumber).stream().findFirst().orElse(null);
-        if (rq == null || rq.get("replacement_variant_id") == null) return AttachOutcome.NOT_READY;
+            "ORDER BY i.created_at, i.id",
+            requestId, tenantId, trackingNumber);
+        if (rqs.isEmpty() || rqs.stream().anyMatch(r -> r.get("replacement_variant_id") == null)) return AttachOutcome.NOT_READY;
+        Map<String, Object> rq = rqs.get(0);
+        boolean multi = rqs.size() > 1;
 
         UUID originalOrderId = (UUID) rq.get("order_id");
-        UUID inboundVariantId = (UUID) rq.get("variant_id");
-        UUID outboundVariantId = (UUID) rq.get("replacement_variant_id");
+        UUID inboundVariantId = multi ? null : (UUID) rq.get("variant_id");
+        UUID outboundVariantId = multi ? null : (UUID) rq.get("replacement_variant_id");
+        // The same courier words the booking sent (one item: exactly as before).
+        List<com.traceability.portal.ReturnPickupBookingService.ExchangeItem> described =
+            com.traceability.portal.ReturnPickupBookingService.exchangeItems(jdbc, requestId, tenantId);
         String outboundDesc = com.traceability.portal.ReturnPickupBookingService.exchangeOutboundDescription(
-            // F3: what goes out is the replacement's own product (same title as before for a same-product exchange).
-            (String) rq.get("reference"),
-            (String) (rq.get("replacement_product") != null ? rq.get("replacement_product") : rq.get("product")),
-            (String) rq.get("replacement"), Boolean.TRUE.equals(rq.get("is_replacement")));
-        String inboundDesc = com.traceability.portal.ReturnPickupBookingService.exchangeReturnDescription(
-            (String) rq.get("product"), (String) rq.get("variant"), Boolean.TRUE.equals(rq.get("is_replacement")));
+            (String) rq.get("reference"), described);
+        String inboundDesc = com.traceability.portal.ReturnPickupBookingService.exchangeReturnDescription(described);
 
         try {
             jdbc.update(
@@ -721,8 +720,32 @@ public class ExchangeService {
 
         if (ex.get("outbound_order_id") == null) {
             if (claim(exchangeId, tenantId) == 0) return AttachOutcome.CONFLICT;
-            Map<String, Object> made = commit(exchangeId, tenantId, outboundVariantId, inboundVariantId, false);
-            UUID orderId = UUID.fromString((String) made.get("orderId"));
+            UUID orderId;
+            if (!multi) {
+                Map<String, Object> made = commit(exchangeId, tenantId, outboundVariantId, inboundVariantId, false);
+                orderId = UUID.fromString((String) made.get("orderId"));
+            } else {
+                // One internal:exchange: order with a line per replacement variant (its unit count), the S3a multi-line
+                // commit; the old items are exchange_items 'in' rows (one inbound variant would misdescribe them).
+                Map<UUID, Integer> outQty = new LinkedHashMap<>(), inQty = new LinkedHashMap<>();
+                for (Map<String, Object> r : rqs) {
+                    outQty.merge((UUID) r.get("replacement_variant_id"), 1, Integer::sum);
+                    inQty.merge((UUID) r.get("variant_id"), 1, Integer::sum);
+                }
+                List<OutLine> lines = new ArrayList<>();
+                outQty.forEach((v, q) -> lines.add(new OutLine(v, q)));
+                Committed made = commit(exchangeId, tenantId, lines, null, null, false, false);
+                orderId = UUID.fromString((String) made.result().get("orderId"));
+                // exchange_items (V236), both directions, mapped_by NULL = written by the system from the request.
+                for (int i = 0; i < lines.size(); i++) {
+                    UUID orderItem = i < made.orderItemIds().size() ? made.orderItemIds().get(i) : null;
+                    insertItem(tenantId, exchangeId, "out", new ItemRow(lines.get(i).variantId(), lines.get(i).quantity(),
+                        null), orderItem, null);
+                }
+                for (Map.Entry<UUID, Integer> e : inQty.entrySet()) {
+                    insertItem(tenantId, exchangeId, "in", new ItemRow(e.getKey(), e.getValue(), null), null, null);
+                }
+            }
             String forwardRaw = jdbc.queryForList(
                 "SELECT raw::text FROM shipments WHERE tenant_id = ? AND order_id = ? AND shipment_leg = 'forward' " +
                 "  AND delivered_at IS NOT NULL AND raw IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1",

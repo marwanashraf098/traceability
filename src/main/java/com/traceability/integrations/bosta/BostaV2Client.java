@@ -62,6 +62,8 @@ import java.util.List;
  *       versa. Same endpoint, same create client (connect 5 s, read 20 s), same one-attempt
  *       transport and CREATED / NOT_CREATED / AMBIGUOUS mapping; no retry of any kind. Never
  *       logs the payload or the response body. Still no terminate, no edit, no other write.
+ *       Amended 2026-12-01 (merge exchange requests): one create per approved request, up to
+ *       {@link #EXCHANGE_MAX_ITEMS} items each way (itemsCount N); the read-back expects N.
  */
 @Component
 public class BostaV2Client {
@@ -97,7 +99,19 @@ public class BostaV2Client {
                            String apartment, String city, String districtId,
                            String receiverFirstName, String receiverLastName, String receiverPhone,
                            String outboundDescription, String returnDescription, String returnNotes,
-                           java.math.BigDecimal cod) {
+                           java.math.BigDecimal cod, int itemsCount) {
+        /** Before merge-exchange S1: one item each way. */
+        public Exchange(String uniqueBusinessReference, String businessReference, String businessLocationId,
+                        String firstLine, String secondLine, String buildingNumber, String floor,
+                        String apartment, String city, String districtId,
+                        String receiverFirstName, String receiverLastName, String receiverPhone,
+                        String outboundDescription, String returnDescription, String returnNotes,
+                        java.math.BigDecimal cod) {
+            this(uniqueBusinessReference, businessReference, businessLocationId, firstLine, secondLine, buildingNumber,
+                floor, apartment, city, districtId, receiverFirstName, receiverLastName, receiverPhone,
+                outboundDescription, returnDescription, returnNotes, cod, 1);
+        }
+
         /** Pre-F4 shape: cod 0. */
         public Exchange(String uniqueBusinessReference, String businessReference, String businessLocationId,
                         String firstLine, String secondLine, String buildingNumber, String floor,
@@ -109,6 +123,9 @@ public class BostaV2Client {
                 outboundDescription, returnDescription, returnNotes, java.math.BigDecimal.ZERO);
         }
     }
+
+    /** Mode B amendment #3 (as amended 2026-12-01): up to this many items each way on one type 30. */
+    public static final int EXCHANGE_MAX_ITEMS = 10;
 
     /** Bosta's COD limit (Mode B amendment #3, COD: 0 ≤ cod ≤ 30,000). */
     public static final java.math.BigDecimal COD_LIMIT = new java.math.BigDecimal("30000");
@@ -206,6 +223,12 @@ public class BostaV2Client {
             log.info("Bosta createExchange request={} outcome=NOT_CREATED reason=cod_limit", e.uniqueBusinessReference());
             return new CreateResult(CreateOutcome.NOT_CREATED, null, null, 0,
                 "The amount to collect is more than Bosta can collect (EGP 30,000).", "cod_limit");
+        }
+        // Amendment #3 (2026-12-01): 1..10 items each way — anything else is refused before any HTTP call (NOT_CREATED).
+        if (e.itemsCount() < 1 || e.itemsCount() > EXCHANGE_MAX_ITEMS) {
+            log.info("Bosta createExchange request={} outcome=NOT_CREATED reason=items_count", e.uniqueBusinessReference());
+            return new CreateResult(CreateOutcome.NOT_CREATED, null, null, 0, "An exchange carries 1 to "
+                + EXCHANGE_MAX_ITEMS + " items each way.");
         }
         CreateResult result = postCreate(apiKey, exchangePayload(mapper, e).toString());
         log.info("Bosta createExchange request={} outcome={} status={}",
@@ -382,8 +405,8 @@ public class BostaV2Client {
 
     /**
      * The exact type 30 create body: customer on dropOffAddress, the merchant's return location
-     * as businessLocationId, one item each way (specs = the replacement going out, returnSpecs =
-     * the item coming back), cod 0. Never pickupAddress, returnAddress, allowToOpenPackage,
+     * as businessLocationId, N items each way (amendment #3 as amended 2026-12-01: 1..10; specs = the replacements
+     * going out, returnSpecs = the items coming back), cod = the frozen collect amount. Never pickupAddress, returnAddress, allowToOpenPackage,
      * webhookUrl, goodsInfo or productInfo.
      */
     public static ObjectNode exchangePayload(ObjectMapper mapper, Exchange e) {
@@ -410,10 +433,10 @@ public class BostaV2Client {
         b.put("businessReference", e.businessReference());
         b.put("uniqueBusinessReference", e.uniqueBusinessReference());
         ObjectNode out = b.putObject("specs").putObject("packageDetails");
-        out.put("itemsCount", 1);
+        out.put("itemsCount", e.itemsCount());
         out.put("description", e.outboundDescription());
         ObjectNode back = b.putObject("returnSpecs").putObject("packageDetails");
-        back.put("itemsCount", 1);
+        back.put("itemsCount", e.itemsCount());
         back.put("description", e.returnDescription());
         b.put("returnNotes", e.returnNotes());
         return b;

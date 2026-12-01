@@ -4,6 +4,50 @@
 
 ## Current state
 
+**Merge exchange requests S1 + S2 + close fixes A/B/C (ClickUp 123ru7v3ptb / 123ru7v3ptc; 2026-12-01; branch
+`feat/merge-exchange-requests` from origin/main 7ef3bdc7, worktree ../traceability-merge-exchanges; MIGRATION V253 (renumbered from V252 —
+feat/transfer-damaged merged V252 first; prod at V251, the next deploy applies V252 then V253); PR #11, rebased onto
+0e5b0ed3 and merged to main 2026-12-01, NOT deployed; S3 / Amendment #4 PARKED).** Approved by Marawan 2026-12-01 (decisions 1–9 + corrections
++ additions A/B/C).
+- **V253:** close_reason + 'merged'; `return_requests.merged_into_request_id` (composite FK on the new UNIQUE (id, tenant_id),
+  CHECK merged ⇔ close_reason 'merged', never self); app_user may UPDATE item_value / original_unit_price /
+  original_price_source on return_request_amounts (V210 trigger still: only while 'requested'). MigrationSmokeTest 250 → 251,
+  NotTracedBackfillTest 195 → 196.
+- **Amendment #3 wording (approved):** one type-30 per approved request, up to 10 items each way
+  (`BostaV2Client.EXCHANGE_MAX_ITEMS`; 0 / >10 → NOT_CREATED before HTTP); read-back expects N. Descriptions: one item exactly
+  as before; several → "RR-…: A / M, B / L × 2". CLAUDE.md updated.
+- **S1:** `portal.RequestMerge` (ONE merge writer + ONE rule), `POST/GET /return-requests/{id}/approve-together`; survivor =
+  oldest, updated first, others closed 'merged' via `ReturnRequestLifecycle.closeMerged` (no decided_at, no notification);
+  amounts: Σ differences, fee once = max frozen fee. Guards → coded 409 `MERGE_*` (EN + AR). List / drawer keys
+  `sameOrderRequests` / `sameOrderBooked` / `mergedInto` / `mergedFrom` — absent otherwise. `attachForRequest` N items → the
+  S3a multi-line commit + exchange_items both ways (mapped_by NULL = system). Per-variant stock (`replacementsInStock`). S5b
+  skips merged (`applies` + sweep SQL); Shopify line notes per line (money on the first only).
+- **S2:** portal exchange 1..10 lines (Bosta-exchanged orders; generic stays 1), each qty 1 with `lines[].replacementVariantId`;
+  multi-line pricing = per-line differences combined (`Difference.combine`), fee once; per-line detail in amounts.lines.
+  Lookup keys `exchangeMaxItems` / `openExchange` / `combinedRequests` (absent otherwise). `POST /portal/{slug}/requests/{ref}/items`
+  (requested + unbooked only, else 409 REQUEST_ALREADY_DECIDED; amounts recalculated; `item_added`).
+- **A:** `portal.ExchangeReplacementClose` — every end path (close any reason, rest-not-coming, reject, merge) cancels the EXC
+  order when nothing left the warehouse (reserved pieces released via the ledger); packed → not cancelled + HIGH
+  `closed_exchange_replacement_live` + drawer "Cancel replacement order" (`POST …/cancel-replacement`); shipped → event only.
+  Repair (not run): `scripts/ops/2026-12-01-closed-exchange-replacements.sql`.
+- **B:** `ShopifyReturnsView.DEAD_REQUEST_STATUSES` += 'closed' (a closed request is never a Duplicate).
+- **C:** drawer `bostaWaybillToCancel` ("Cancel waybill … in Bosta"); still no Bosta write.
+- **Tests:** MergeExchangeRequestsTest (12) + portal/MergedRequestShopifySyncSkipTest (2), all green; 16 revert-to-confirm
+  checks all red (the badge gate needs both of its redundant gates reverted). Existing tests edited: MigrationSmokeTest,
+  NotTracedBackfillTest (counts), PortalExchangeBookingTest.p2 (itemsCount 1 + N), CustomerFeeSettingsTest.d2 (frozen-column
+  probe item_value → currency: V253 grants item_value), PortalOrderLeakTest / ShadowOrderLeakTest / RlsCoverageTest (3 new
+  endpoints), goldens g4a-bosta-isolation-off/on.json + g4b-fix-bosta-settings.json (+ `exchangeMaxItems` only — diffed).
+  Full backend suite 2026-12-01: 5,322 run, 7 red — ExchangeBackfillTest (expected) + the 6 above, fixed and rerun green
+  (full suite not rerun after the fix). Frontend: vitest 299 files / 2,523 green, tsc clean, build OK, browser 467 green;
+  screenshots EN/AR × Chromium/WebKit.
+- **Review checks (2026-12-01):** + MergeExchangeRequestsTest.l4 (generic-courier order: no `exchangeMaxItems` /
+  `openExchange`, 2 lines INVALID, 1 line CREATED) and .b2 (after a close, a piece back in the warehouse —
+  return_pending_inspection / available — is never offered or bound; the delivered sibling is) — 3 reverts all red.
+- **Prod repair decision (2026-12-01):** the read-only check found ONE row — RR-3QN9QW (Nuvira), EXC-1105682874
+  awaiting_pickup (packed). No SQL repair: the merchant unpacks it, then "Cancel replacement order". Ops script stays read-only.
+- **Root cause of RR-3QN9QW:** no close path cancelled a Bosta exchange's EXC order (only Lookup's cancel-exchange did, for its
+  own orders); RR-UZQA73 / RR-VJA94N's orders were cancelled some other way (not verified — prod not queried this session).
+
 **Damaged pieces on transfers — B1 + B2 + F1 (2026-12-01; branch `feat/transfer-damaged` FROM
 `fix/reconcile-damaged-bucket`, worktree ../traceability-transfer-damaged; MIGRATION V252 (the unpushed
 merge-exchange-requests worktree ALSO uses V252 — whichever merges second renumbers; MigrationVersionGuardTest forbids

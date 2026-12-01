@@ -386,12 +386,13 @@ class PortalOrderLeakTest {
         reg("GET /api/v1/returns-exchanges",             include("?tab=requests"));
         reg("GET /api/v1/returns-exchanges/counts",      skip("counts only (no sentinel to look for) — returns cases INCLUDE portal orders by design"));
         reg("GET /api/v1/return-requests/{id}/pickup-areas",      skip(R_RETURNS));
+        reg("GET /api/v1/return-requests/{id}/approve-together",  skip(R_RETURNS));   // 2026-12-01 S1 preview
         reg("GET /api/v1/return-requests/{id}/refund-suggestion", skip(R_RETURNS));
         reg("GET /api/v1/return-requests/{id}/refund-details",    skip(R_RETURNS));
         reg("GET /api/v1/return-requests/{id}/photos/{photoId}",  skip(R_RETURNS));
         for (String a : List.of("approve", "reject", "close", "rest-not-coming", "mark-refunded", "refunds", "link-leg",
                                 "switch-to-refund", "booking/book-now", "booking/confirm", "booking/not-booked", "booking/retry",
-                                "manual-courier", "cancel-exchange")) {
+                                "manual-courier", "cancel-exchange", "approve-together", "cancel-replacement")) {
             reg("POST /api/v1/return-requests/{id}/" + a, skip(R_RETURNS));
         }
         reg("POST /api/v1/return-requests/{id}/refunds/{refundId}/void", skip(R_RETURNS));
@@ -436,6 +437,7 @@ class PortalOrderLeakTest {
         reg("POST /api/v1/portal/{slug}/lookup",         skip(R_PORTAL));
         reg("POST /api/v1/portal/{slug}/photos",         skip(R_PORTAL));
         reg("POST /api/v1/portal/{slug}/requests",       skip(R_PORTAL));
+        reg("POST /api/v1/portal/{slug}/requests/{reference}/items", skip(R_PORTAL));   // 2026-12-01 S2 add to an open exchange
         reg("POST /api/v1/portal/{slug}/quote",          skip(R_PORTAL));        // F2: fee quote
         reg("GET /api/v1/tenant/portal-settings",        list());
         reg("PUT /api/v1/tenant/portal-settings",        skip(R_CONFIG));

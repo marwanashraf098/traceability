@@ -286,6 +286,38 @@ public class ReturnRequestService {
         d.put("closedByName", r.get("closed_by_name"));
         d.put("closeReason", r.get("close_reason"));
         d.put("closeNote", r.get("close_note"));
+        // Merge exchange requests (2026-12-01) — keys present only when they apply (every other detail unchanged):
+        // the request this one was merged into; the order's other requested requests (Approve together); another
+        // exchange of the order already approved / booked.
+        Map<String, Object> mergedInto = jdbc.queryForList(
+            "SELECT m.id::text AS id, m.reference FROM return_requests rr JOIN return_requests m " +
+            "  ON m.id = rr.merged_into_request_id AND m.tenant_id = rr.tenant_id WHERE rr.id = ? AND rr.tenant_id = ?",
+            id, tenantId).stream().findFirst().orElse(null);
+        if (mergedInto != null) d.put("mergedInto", mergedInto);
+        List<String> mergedFrom = jdbc.queryForList(
+            "SELECT reference FROM return_requests WHERE tenant_id = ? AND merged_into_request_id = ? ORDER BY created_at, id",
+            String.class, tenantId, id);
+        if (!mergedFrom.isEmpty()) d.put("mergedFrom", mergedFrom);
+        RequestMerge.SameOrder same = new RequestMerge(jdbc).sameOrder(tenantId, List.of(id)).get(id);
+        if (same != null && same.requests().size() >= 2) d.put("sameOrderRequests", same.toJson());
+        if (same != null && same.bookedReference() != null) d.put("sameOrderBooked", same.bookedReference());
+        // 2026-12-01 — an ENDED exchange (keys present only then): its replacement order still live (the close couldn't
+        // cancel it — packed / shipped), and the Bosta waybill the merchant must cancel IN BOSTA (Traced never does).
+        if ("exchange".equals(r.get("type")) && List.of("closed", "rejected", "cancelled").contains((String) r.get("status"))) {
+            Map<String, Object> live = jdbc.queryForList(
+                "SELECT o.id::text AS \"orderId\", o.number FROM merchant_orders o WHERE o.id IN (" +
+                ExchangeReplacementClose.LIVE_REPLACEMENT_ORDERS_SQL.replace(" ORDER BY o.created_at, o.id", "") + ") AND NOT " + ExchangeReplacementClose.leftWarehouseSql("o.id") +
+                " ORDER BY o.created_at, o.id LIMIT 1",
+                tenantId, tenantId, id, tenantId, id).stream().findFirst().orElse(null);
+            if (live != null) d.put("replacementToCancel", live);
+            if (r.get("bosta_tracking_number") != null && !"merged".equals(r.get("close_reason"))
+                    && !Boolean.TRUE.equals(jdbc.queryForObject(
+                        "SELECT EXISTS (SELECT 1 FROM shipments s WHERE s.tenant_id = ? AND s.tracking_number = ? " +
+                        "  AND s.internal_state::text IN ('delivered', 'returned', 'terminated', 'cancelled'))",
+                        Boolean.class, tenantId, r.get("bosta_tracking_number")))) {
+                d.put("bostaWaybillToCancel", r.get("bosta_tracking_number"));
+            }
+        }
         // Step 5b: live stock of each replacement at render time (VariantStockService).
         if (items.stream().anyMatch(it -> it.get("replacementVariantId") != null)) {
             com.traceability.inventory.VariantStockService stockService = new com.traceability.inventory.VariantStockService(jdbc);
@@ -460,6 +492,88 @@ public class ReturnRequestService {
         }
     }
 
+    /**
+     * Merge exchange requests S1 (2026-12-01) — approves {@code id} together with {@code requestIds} (the same order's
+     * requested exchanges): RequestMerge folds them into the OLDEST (survivor updated first, the others closed as
+     * 'merged'), then the survivor is approved through the normal exchange approval (stock re-checked for every unit;
+     * one booking job after commit). One transaction: an out-of-stock replacement undoes the merge too.
+     */
+    @Transactional
+    public Map<String, Object> approveTogether(UUID id, List<UUID> requestIds, UUID actorUserId) {
+        UUID tenantId = TenantContext.require();
+        List<UUID> ids = new java.util.ArrayList<>();
+        ids.add(id);
+        if (requestIds != null) for (UUID r : requestIds) if (r != null && !ids.contains(r)) ids.add(r);
+        RequestMerge merge = new RequestMerge(jdbc);
+        UUID survivor = merge.merge(tenantId, ids, actorUserId);
+        approveExchange(survivor, tenantId, actorUserId);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("requestId", survivor.toString());
+        out.put("reference", jdbc.queryForObject("SELECT reference FROM return_requests WHERE id = ? AND tenant_id = ?",
+            String.class, survivor, tenantId));
+        out.put("mergedReferences", jdbc.queryForList(
+            "SELECT reference FROM return_requests WHERE tenant_id = ? AND merged_into_request_id = ? ORDER BY created_at, id",
+            String.class, tenantId, survivor));
+        return out;
+    }
+
+    /** The confirm dialog of "Approve together": the order's requested requests, the merged amounts, or why not. */
+    @Transactional(readOnly = true)
+    public Map<String, Object> approveTogetherPreview(UUID id) {
+        UUID tenantId = TenantContext.require();
+        RequestMerge merge = new RequestMerge(jdbc);
+        RequestMerge.SameOrder same = merge.sameOrder(tenantId, List.of(id)).get(id);
+        if (same == null || same.requests().size() < 2) {
+            Boolean exists = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM return_requests WHERE id = ? AND tenant_id = ?)",
+                Boolean.class, id, tenantId);
+            if (!Boolean.TRUE.equals(exists)) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Return request not found");
+            throw RequestMergeException.of(RequestMergeException.TOO_FEW);
+        }
+        Map<String, Object> out = new LinkedHashMap<>(same.toJson());
+        List<Map<String, Object>> reqs = new java.util.ArrayList<>();
+        for (RequestMerge.Req r : same.requests()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", r.id().toString());
+            m.put("reference", r.reference());
+            m.put("type", r.type());
+            m.put("items", r.items());
+            m.put("createdAt", r.createdAt().toInstant().toString());
+            reqs.add(m);
+        }
+        out.put("requests", reqs);
+        out.put("survivorReference", same.requests().get(0).reference());
+        RequestMerge.Amounts a = same.blockedReason() == null || RequestMergeException.COD_LIMIT.equals(same.blockedReason())
+            ? merge.mergedAmounts(tenantId, same.requests()) : null;
+        if (a != null) {
+            Map<String, Object> am = new LinkedHashMap<>();
+            am.put("currency", PortalAmounts.CURRENCY);
+            am.put("fee", PortalAmounts.plain(a.fee()));
+            am.put("priceDifference", PortalAmounts.plain(a.priceDifference()));
+            am.put("collect", PortalAmounts.plain(a.collect()));
+            am.put("customerOwed", PortalAmounts.plain(a.customerOwed()));
+            out.put("amounts", am);
+        }
+        return out;
+    }
+
+    /**
+     * 2026-12-01 — an ENDED exchange whose replacement order was still live (it had been packed when the request closed —
+     * alert closed_exchange_replacement_live): cancel it now, once it was unpacked. The one step
+     * (ExchangeReplacementClose); still packed / handed over → 409 REPLACEMENT_LEFT, nothing changes.
+     */
+    @Transactional
+    public void cancelReplacement(UUID id, UUID actorUserId) {
+        UUID tenantId = TenantContext.require();
+        String status = jdbc.query("SELECT status::text FROM return_requests WHERE id = ? AND tenant_id = ? FOR UPDATE",
+            rs -> rs.next() ? rs.getString(1) : null, id, tenantId);
+        if (status == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Return request not found");
+        if (!List.of("closed", "rejected", "cancelled").contains(status)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Only an ended request's replacement can be cancelled here.");
+        }
+        ExchangeReplacementClose.Result r = ExchangeReplacementClose.onRequestEnded(jdbc, tenantId, id, actorUserId);
+        if (r.left() > 0) throw LookupExchangeException.replacementLeft();
+    }
+
     public static final String REPLACEMENT_OUT_OF_STOCK = "REPLACEMENT_OUT_OF_STOCK";
     public static final String REPLACEMENT_NOT_ACTIVE = "REPLACEMENT_NOT_ACTIVE";
 
@@ -478,14 +592,17 @@ public class ReturnRequestService {
         if (genericOrder && !GenericPortalReturns.routeGeneric(jdbc, tenantId, orderId)) {
             throw GenericReturnException.exchangeSwitchOff();
         }
-        UUID replacement = (UUID) rows.get(0).get("replacement_variant_id");
+        // 2026-12-01: every item's replacement (one before merge-exchange S1 / S2).
+        List<UUID> replacements = new java.util.ArrayList<>();
+        for (Map<String, Object> row : rows) replacements.add((UUID) row.get("replacement_variant_id"));
         // The product may have been archived / set to draft in Shopify since the customer asked.
-        if (replacement != null && !replacementProductActive(replacement, tenantId)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, REPLACEMENT_NOT_ACTIVE
-                + ": the replacement's product is no longer active in Shopify, so it can't be sent.");
+        for (UUID replacement : replacements) {
+            if (replacement != null && !replacementProductActive(replacement, tenantId)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, REPLACEMENT_NOT_ACTIVE
+                    + ": the replacement's product is no longer active in Shopify, so it can't be sent.");
+            }
         }
-        com.traceability.inventory.VariantStockService stock = new com.traceability.inventory.VariantStockService(jdbc);
-        if (replacement == null || stock.forVariant(stock.computeAll(), replacement).available() <= 0) {
+        if (!replacementsInStock(jdbc, replacements)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                 REPLACEMENT_OUT_OF_STOCK + ": the replacement is out of stock.");
         }
@@ -507,6 +624,23 @@ public class ReturnRequestService {
                 "SELECT portal_pickup_booking AND portal_exchanges_enabled FROM tenants WHERE id = ?", Boolean.class, tenantId))) {
             bookingScheduler.enqueueAfterCommit(id, tenantId);
         }
+    }
+
+    /**
+     * Merge exchange requests (2026-12-01) — every replacement is in stock for as many units as are sent of it
+     * (VariantStockService, the one stock derivation). False for an empty list or any null replacement. One item:
+     * exactly the old check (available &gt; 0).
+     */
+    public static boolean replacementsInStock(JdbcTemplate jdbc, List<UUID> replacements) {
+        if (replacements == null || replacements.isEmpty() || replacements.contains(null)) return false;
+        Map<UUID, Integer> needed = new java.util.LinkedHashMap<>();
+        for (UUID r : replacements) needed.merge(r, 1, Integer::sum);
+        com.traceability.inventory.VariantStockService stock = new com.traceability.inventory.VariantStockService(jdbc);
+        Map<UUID, com.traceability.inventory.VariantStockService.VariantStock> all = stock.computeAll();
+        for (Map.Entry<UUID, Integer> e : needed.entrySet()) {
+            if (stock.forVariant(all, e.getKey()).available() < e.getValue()) return false;
+        }
+        return true;
     }
 
     /** True when the replacement variant's product is 'active' (draft / archived / unlisted aren't). */

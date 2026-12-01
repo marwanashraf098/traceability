@@ -15,6 +15,7 @@ import OrderDrawer from '../components/OrderDrawer'
 import { formatMoney, shortCustomerName } from './exchangesRefunds/requestFormat'
 import ExchangeRefundDrawer, { ExchangeRefundDrawerRow } from './exchangesRefunds/ExchangeRefundDrawer'
 import ReturnRequestDrawer from './exchangesRefunds/ReturnRequestDrawer'
+import { ApproveTogetherAction, SameOrderBookedChip, SameOrderChip } from './exchangesRefunds/MergeRequests'
 
 /**
  * Returns & exchanges (Step 2) — ONE row per real-world return, on the Step 1 endpoints
@@ -172,6 +173,12 @@ export default function ExchangesRefunds() {
         inspectionState: c.reason?.inspectionState ?? null,
       },
     })
+  }
+
+  // Merge exchange requests: after "Approve together", refresh and open the request that kept every item.
+  async function openSurvivor(id: string) {
+    setDrawer({ kind: 'request', id, parcel: null })
+    await load()
   }
 
   const stages = counts?.stages
@@ -352,7 +359,7 @@ export default function ExchangesRefunds() {
                         )}
                         {shopifyMode
                           ? <ShopifyModeRow c={c} onOpen={() => open(c)} />
-                          : <CaseRow c={c} onOpen={() => open(c)} showSources={showSources} />}
+                          : <CaseRow c={c} onOpen={() => open(c)} showSources={showSources} onMerged={openSurvivor} />}
                       </Fragment>
                     )
                   })
@@ -383,6 +390,7 @@ export default function ExchangesRefunds() {
         initialParcelId={drawer?.kind === 'request' ? drawer.parcel : null}
         onClose={() => setDrawer(null)}
         onChanged={load}
+        onOpenRequest={openSurvivor}
       />
       <ExchangeRefundDrawer
         row={drawer?.kind === 'other' ? drawer.row : null}
@@ -429,7 +437,9 @@ function Tiles({ counts, active, onChoose }: {
   )
 }
 
-function CaseRow({ c, onOpen, showSources = false }: { c: ReturnCase; onOpen: () => void; showSources?: boolean }) {
+function CaseRow({ c, onOpen, showSources = false, onMerged }: {
+  c: ReturnCase; onOpen: () => void; showSources?: boolean; onMerged?: (survivorId: string) => void | Promise<void>
+}) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
   const exchange = c.kind === 'exchange'
@@ -463,6 +473,13 @@ function CaseRow({ c, onOpen, showSources = false }: { c: ReturnCase; onOpen: ()
           ) : (
             <span className="text-[12px] text-[#5B6270]">{t(`returnsExchanges.source.${c.source}`)}</span>
           )}
+          {/* Merge exchange requests: other requests waiting on the same order / one already booked. */}
+          {(c.sameOrderRequests || c.sameOrderBooked) && (
+            <span className="flex gap-1.5 flex-wrap" data-testid="same-order-chips">
+              {c.sameOrderRequests && <SameOrderChip count={c.sameOrderRequests.count} orderNumber={c.orderNumber} />}
+              {c.sameOrderBooked && <SameOrderBookedChip reference={c.sameOrderBooked} />}
+            </span>
+          )}
         </div>
       </td>
       <td className="px-4 py-3 text-[15px] font-semibold text-[#141821]" data-testid="case-customer">
@@ -491,6 +508,10 @@ function CaseRow({ c, onOpen, showSources = false }: { c: ReturnCase; onOpen: ()
             {nextStepLabel(t, c)}
           </span>
           {reason && <span className="text-[12px] text-[#5B6270]" data-testid="case-reason"><bdi>{reason}</bdi></span>}
+          {c.nextStep === 'approve' && c.sameOrderRequests && c.target.requestId && (
+            <ApproveTogetherAction compact requestId={c.target.requestId} same={c.sameOrderRequests}
+              onDone={id => onMerged?.(id)} />
+          )}
         </div>
         )}
       </td>

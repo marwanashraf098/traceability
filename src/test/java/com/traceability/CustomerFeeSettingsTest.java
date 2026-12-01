@@ -362,7 +362,7 @@ class CustomerFeeSettingsTest {
 
         // Never a frozen column, never a DELETE.
         assertThatThrownBy(() -> TenantContext.runAs(a.id(), () -> appTx.execute(s -> appJdbc.update(
-            "UPDATE return_request_amounts SET item_value = 1 WHERE request_id = ?", rr)))).rootCause().hasMessageContaining("permission denied");
+            "UPDATE return_request_amounts SET currency = 'USD' WHERE request_id = ?", rr)))).rootCause().hasMessageContaining("permission denied");
         assertThatThrownBy(() -> TenantContext.runAs(a.id(), () -> appTx.execute(s -> appJdbc.update(
             "DELETE FROM return_request_amounts WHERE request_id = ?", rr)))).rootCause().hasMessageContaining("permission denied");
 

@@ -95,7 +95,8 @@ public class ShopifyReturnSyncService {
     record Ctx(UUID tenantId, UUID requestId, String reference, String status, String type, UUID orderId,
                Instant createdAt, Instant decidedAt, boolean enabled, Instant since,
                String syncStatus, int attempts, Instant attemptedAt, Instant verifiedAt, String returnGid,
-               String syncLines, String orderGid, UUID storeId, String shopDomain, String storeStatus, String scopes) {}
+               String syncLines, String orderGid, UUID storeId, String shopDomain, String storeStatus, String scopes,
+               boolean merged) {}
 
     record Item(UUID id, String itemStatus, boolean graded, String lineGid, String reason) {}
 
@@ -115,7 +116,7 @@ public class ShopifyReturnSyncService {
             "       rr.shopify_sync_status, rr.shopify_sync_attempts, rr.shopify_sync_attempted_at, " +
             "       rr.shopify_sync_verified_at, rr.shopify_return_gid, rr.shopify_sync_lines::text AS sync_lines, " +
             "       mo.external_id AS order_gid, mo.store_id, st.shop_domain, st.status::text AS store_status, " +
-            "       st.access_token_scopes " +
+            "       st.access_token_scopes, (rr.merged_into_request_id IS NOT NULL) AS merged " +
             "FROM return_requests rr JOIN tenants t ON t.id = rr.tenant_id " +
             "LEFT JOIN merchant_orders mo ON mo.id = rr.order_id AND mo.tenant_id = rr.tenant_id " +
             "LEFT JOIN stores st ON st.id = mo.store_id AND st.tenant_id = rr.tenant_id " +
@@ -127,7 +128,8 @@ public class ShopifyReturnSyncService {
                 rs.getInt("shopify_sync_attempts"), instant(rs.getTimestamp("shopify_sync_attempted_at")),
                 instant(rs.getTimestamp("shopify_sync_verified_at")), rs.getString("shopify_return_gid"),
                 rs.getString("sync_lines"), rs.getString("order_gid"), rs.getObject("store_id", UUID.class),
-                rs.getString("shop_domain"), rs.getString("store_status"), rs.getString("access_token_scopes")),
+                rs.getString("shop_domain"), rs.getString("store_status"), rs.getString("access_token_scopes"),
+                rs.getBoolean("merged")),
             requestId, tenantId);
         return rows.isEmpty() ? null : rows.get(0);
     }
@@ -162,7 +164,10 @@ public class ShopifyReturnSyncService {
     static boolean applies(Ctx c) {
         return c != null && c.enabled() && c.since() != null && c.decidedAt() != null
             && !c.decidedAt().isBefore(c.since()) && ShopifyReturnSyncRules.SYNCED_TYPES.contains(c.type())
-            && !Set.of("requested", "rejected", "cancelled").contains(c.status());
+            && !Set.of("requested", "rejected", "cancelled").contains(c.status())
+            // Merge exchange requests (2026-12-01): a request merged into another one never had a Shopify return — its
+            // items now belong to the survivor, which is synced on its own approval.
+            && !c.merged();
     }
 
     // ── entry point ────────────────────────────────────────────────────────────────────────────
@@ -241,7 +246,8 @@ public class ShopifyReturnSyncService {
         if (returnables.truncated()) { skip(c, "too_many_lines"); return; }
         int returnableTotal = returnables.lines().stream().mapToInt(ShopifyReturnsWriteGateway.Returnable::quantity).sum();
         String reasonId = fallbackReturnReason(c, token);
-        String exchangeNote = "exchange".equals(c.type()) ? inTenant(t, () -> exchangeNote(c)) : null;
+        // 2026-12-01: a multi-item exchange gets one note per Shopify line (its own replacements); one item: as before.
+        Map<String, String> exchangeNotes = "exchange".equals(c.type()) ? inTenant(t, () -> exchangeNotes(c, coming)) : null;
 
         // Allocate each wanted LineItem's units over its returnable fulfillment line items, oldest fulfillment first.
         List<ShopifyReturnsWriteGateway.CreateLine> lines = new ArrayList<>();
@@ -249,7 +255,8 @@ public class ShopifyReturnSyncService {
         String marker = ShopifyReturnSyncRules.marker(c.reference());
         for (Map.Entry<String, Integer> w : wanted.entrySet()) {
             int left = w.getValue();
-            String note = exchangeNote != null ? exchangeNote : marker + " · " + String.join(", ", reasons.get(w.getKey()));
+            String note = exchangeNotes != null ? exchangeNotes.get(w.getKey())
+                : marker + " · " + String.join(", ", reasons.get(w.getKey()));
             for (ShopifyReturnsWriteGateway.Returnable r : returnables.lines()) {
                 if (left == 0) break;
                 if (!r.lineItemGid().equals(w.getKey())) continue;
@@ -337,26 +344,61 @@ public class ShopifyReturnSyncService {
             reason, c.requestId(), c.tenantId()));
     }
 
-    /** S5b — the exchange's line note: the replacement (product / variant), the frozen collect, the warning. */
-    private String exchangeNote(Ctx c) {
-        List<Map<String, Object>> rows = jdbc.queryForList(
-            "SELECT p.title AS product, v.title AS variant, rr.booking_status, rr.exchange_kind, " + ExchangeCod.FROZEN_SQL + " AS collect, " +
+    /**
+     * S5b — the exchange's line notes, by Shopify line: the replacement (product / variant), the frozen collect, the
+     * warning. One item (every request before 2026-12-01): exactly the old single note. Several items (merged / multi-
+     * item request): each line names its own replacements ("A / M, B / L × 2"); the money part rides on the FIRST line
+     * only (it is the request's one amount, not per line), the marker and the warning on every line.
+     */
+    private Map<String, String> exchangeNotes(Ctx c, List<Item> coming) {
+        Map<String, Object> money = jdbc.queryForList(
+            "SELECT rr.booking_status, rr.exchange_kind, " + ExchangeCod.FROZEN_SQL + " AS collect, " +
             "       (SELECT a.customer_owed FROM return_request_amounts a WHERE a.request_id = rr.id " +
             "          AND a.tenant_id = rr.tenant_id AND a.fee_kind = 'exchange') AS owed " +
-            "FROM return_requests rr " +
-            "LEFT JOIN return_request_items i ON i.request_id = rr.id AND i.tenant_id = rr.tenant_id " +
-            "     AND i.replacement_variant_id IS NOT NULL " +
-            "LEFT JOIN variants v ON v.id = i.replacement_variant_id AND v.tenant_id = rr.tenant_id " +
-            "LEFT JOIN products p ON p.id = v.product_id AND p.tenant_id = rr.tenant_id " +
-            "WHERE rr.id = ? AND rr.tenant_id = ? ORDER BY i.created_at, i.id LIMIT 1", c.requestId(), c.tenantId());
-        Map<String, Object> r = rows.isEmpty() ? Map.of() : rows.get(0);
-        String product = (String) r.get("product");
-        String variant = (String) r.get("variant");
-        String label = product == null ? variant
+            "FROM return_requests rr WHERE rr.id = ? AND rr.tenant_id = ?", c.requestId(), c.tenantId())
+            .stream().findFirst().orElse(Map.of());
+        Map<UUID, String> labelByItem = new HashMap<>();
+        jdbc.query(
+            "SELECT i.id, p.title AS product, v.title AS variant FROM return_request_items i " +
+            "LEFT JOIN variants v ON v.id = i.replacement_variant_id AND v.tenant_id = i.tenant_id " +
+            "LEFT JOIN products p ON p.id = v.product_id AND p.tenant_id = i.tenant_id " +
+            "WHERE i.request_id = ? AND i.tenant_id = ? AND i.replacement_variant_id IS NOT NULL",
+            (org.springframework.jdbc.core.RowCallbackHandler) rs -> labelByItem.put(rs.getObject("id", UUID.class),
+                label(rs.getString("product"), rs.getString("variant"))),
+            c.requestId(), c.tenantId());
+        boolean manual = "manual".equals(money.get("booking_status"));
+        boolean replacement = ReplacementRule.KIND_REPLACEMENT.equals(money.get("exchange_kind"));
+        java.math.BigDecimal collect = (java.math.BigDecimal) money.get("collect");
+        java.math.BigDecimal owed = (java.math.BigDecimal) money.get("owed");
+        Map<String, List<String>> byLine = new LinkedHashMap<>();
+        for (Item i : coming) {
+            if (i.lineGid() == null) continue;
+            byLine.computeIfAbsent(i.lineGid(), k -> new ArrayList<>()).add(labelByItem.get(i.id()));
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        boolean single = coming.size() == 1;
+        boolean first = true;
+        for (Map.Entry<String, List<String>> e : byLine.entrySet()) {
+            String label = single ? e.getValue().get(0) : grouped(e.getValue());
+            out.put(e.getKey(), ShopifyReturnSyncRules.exchangeNote(c.reference(), label,
+                first ? collect : null, first ? owed : null, manual, replacement));
+            first = false;
+        }
+        return out;
+    }
+
+    private static String label(String product, String variant) {
+        return product == null ? variant
             : (variant == null || variant.isBlank() || "Default Title".equals(variant)) ? product : product + " / " + variant;
-        return ShopifyReturnSyncRules.exchangeNote(c.reference(), label, (java.math.BigDecimal) r.get("collect"),
-            (java.math.BigDecimal) r.get("owed"), "manual".equals(r.get("booking_status")),
-            ReplacementRule.KIND_REPLACEMENT.equals(r.get("exchange_kind")));
+    }
+
+    /** "a, b × 2" — equal labels counted, first-seen order. */
+    private static String grouped(List<String> labels) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (String l : labels) counts.merge(String.valueOf(l), 1, Integer::sum);
+        List<String> out = new ArrayList<>();
+        counts.forEach((l, n) -> out.add(n > 1 ? l + " \u00d7 " + n : l));
+        return String.join(", ", out);
     }
 
     private void markStuckPending(UUID tenantId, UUID requestId) {
@@ -744,6 +786,7 @@ public class ShopifyReturnSyncService {
                 "WHERE rr.tenant_id = ? AND t.shopify_returns_sync_enabled AND t.shopify_returns_sync_since IS NOT NULL " +
                 "  AND rr.type IN " + ShopifyReturnSyncRules.SYNCED_TYPES_SQL + " AND rr.decided_at >= t.shopify_returns_sync_since " +
                 "  AND rr.status::text NOT IN ('requested', 'rejected', 'cancelled') " +
+                "  AND rr.merged_into_request_id IS NULL " +
                 "  AND (rr.shopify_sync_status IS NULL " +
                 "       OR (rr.shopify_sync_status = 'failed' AND rr.shopify_sync_attempts < ?) " +
                 "       OR rr.shopify_sync_status IN ('pending', 'failed_ambiguous') " +

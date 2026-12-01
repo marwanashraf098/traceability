@@ -4,7 +4,7 @@ topic: alerts
 title: Packing alerts
 roles: [owner, manager]
 related: [set-aside, cancelled-after-print, unpack-after-edit, alerts-cancelled-orders]
-alerts: [guided_unpack, pack_set_aside, pack_cancelled_after_print, blocked_customer, shopify_edit_conflict, shipped_outside_traced]
+alerts: [guided_unpack, pack_set_aside, pack_cancelled_after_print, blocked_customer, shopify_edit_conflict, shipped_outside_traced, closed_exchange_replacement_live]
 screens: [/exceptions, /fulfill]
 video:
 ---
@@ -33,3 +33,7 @@ The order's items were changed in Shopify after it entered packing. Open the ord
 ## Shipped Outside Traced
 
 Pieces were scanned for this order in Pick & Pack, but the order was never completed there: it shipped another way (the Bosta app made the waybill and Shopify marked it fulfilled). Traced still holds the pieces, so they are missing from your stock and from the returns portal. Open the order (**Go →**) and choose **Shipped outside Traced**: the pieces are marked as with the courier (or delivered, if the courier says so), like any shipped order. Nothing changes in Shopify. The alert clears once the pieces are moved.
+
+## Closed Exchange — Replacement Still Live
+
+An exchange request was closed (or combined into another request), but its replacement order had already been packed or handed to the courier, so Traced didn't cancel it. If the parcel is still in your warehouse, open the order (**Go →**) and unpack it, then open the request in **Returns & exchanges** and choose **Cancel replacement order**. If the courier already has it, ask the courier to bring it back. The alert clears once the replacement order is cancelled.

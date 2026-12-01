@@ -16,6 +16,7 @@
   "02_lookupInWindow" : {
     "body" : {
       "deliveredAt" : "<v40>",
+      "exchangeMaxItems" : 10,
       "lines" : [ {
         "currentOptions" : [ "Sand", "M" ],
         "deliveredQuantity" : 2,

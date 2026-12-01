@@ -156,7 +156,10 @@
     "cantExchange": "Can't be exchanged",
     "reasonLabel": "Why are you exchanging it?",
     "oneItem": "One item per exchange. To exchange another, send a new request afterwards.",
-    "replaceOnlyReasons": "Only for a damaged or wrong item — the same item again."
+    "replaceOnlyReasons": "Only for a damaged or wrong item — the same item again.",
+    "whichItems": "Which items?",
+    "upTo": "You can exchange up to {{count}} items in one request.",
+    "maxReached": "That's the most items for one exchange."
   },
   "x2": {
     "title": "Choose your new size or colour",
@@ -185,7 +188,10 @@
     "sameItemOutOfStock": "This exact item is out of stock right now. Choose another size or colour, or go back and choose a refund.",
     "sameItemOutOfStockShort": "Out of stock right now",
     "orAnother": "Or choose another size or colour",
-    "replaceTitle": "Get the same item again"
+    "replaceTitle": "Get the same item again",
+    "multiTitle": "Choose the new size or colour for each item",
+    "itemOf": "Item {{n}} of {{total}}",
+    "mixedKinds": "The same item again and another size, colour or product can't be in one request. Send them as separate requests."
   },
   "x3": {
     "exchanging": "Exchanging",
@@ -313,5 +319,22 @@
       "max_difference": "The price difference is more than this store allows. Choose another item.",
       "cod_limit": "The amount to pay is more than a courier can collect. Choose another item."
     }
-  }
+  },
+  "open": {
+    "title": "You already have an exchange request",
+    "body": "Request <x>{{reference}}</x> for this order is waiting for {{store}}:",
+    "question": "Add another item to it? One courier then brings everything in one visit.",
+    "add": "Add to {{reference}}",
+    "new": "Make a new request",
+    "adding": "Adding to <x>{{reference}}</x>",
+    "newInstead": "Make a new request instead",
+    "addInstead": "Add to {{reference}} instead",
+    "send": "Add to {{reference}}",
+    "sending": "Adding…",
+    "decided": "{{store}} already handled <x>{{reference}}</x>, so this is sent as a new request.",
+    "addedTitle": "Added to {{reference}}",
+    "addedLead": "Your exchange now has {{count}} item.",
+    "addedLead_other": "Your exchange now has {{count}} items."
+  },
+  "combined": "Your request <x>{{reference}}</x> was combined with <x>{{combinedWith}}</x>."
 }
