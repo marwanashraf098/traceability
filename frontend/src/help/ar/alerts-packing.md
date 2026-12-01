@@ -4,7 +4,7 @@ topic: alerts
 title: تنبيهات التغليف
 roles: [owner, manager]
 related: [set-aside, cancelled-after-print, unpack-after-edit, alerts-cancelled-orders]
-alerts: [guided_unpack, pack_set_aside, pack_cancelled_after_print, blocked_customer, shopify_edit_conflict, shipped_outside_traced]
+alerts: [guided_unpack, pack_set_aside, pack_cancelled_after_print, blocked_customer, shopify_edit_conflict, repack_needed, shipped_outside_traced]
 screens: [/exceptions, /fulfill]
 video:
 ---
@@ -28,7 +28,11 @@ video:
 
 ## عُدّل في شوبيفاي بعد التغليف
 
-تغيّرت منتجات الطلب في Shopify بعد دخوله التغليف. افتح الطلب وقارن ما غُلّف بما طلبه العميل الآن. إذا كان الطلب مغلّفًا وما زال في مخزنك، يعرض التنبيه زر **فكّ تغليف الطلب** لتعيد تغليفه بشكل صحيح. عالج التنبيه عندما يطابق الطرد الطلب.
+تغيّرت منتجات الطلب في Shopify أثناء وجوده في التجهيز والتغليف، قبل تغليفه. غلّفه حسب ما طلبه العميل الآن. يختفي التنبيه بعد تغليف الطلب (وإذا لم يطابق الصندوق الطلب عندها يظهر تنبيه **يلزم إعادة التغليف** بدلًا منه)، أو عند إلغاء الطلب، أو عندما تعالجه.
+
+## يلزم إعادة التغليف · تغيّر في شوبيفاي
+
+تغيّر الطلب في Shopify بعد تغليفه، ولم يعد ما في الصندوق يطابقه. يعرض التنبيه التغيير، مثل "في الصندوق: Raw Denim - 36 ×1 · الطلب الآن: Raw Denim - 38 ×1". افتح التجهيز والتغليف (**الإجراء**) واختر **فكّ التغليف**، ثم غلّف الطلب من جديد. حتى ذلك الحين لا يمكن أن يخرج: يرفضه مسح الاستلام وجدولة الاستلام وتسليم العميل من المخزن. ليس لهذا التنبيه زر **معالجة**: يختفي وحده عندما يطابق الصندوق الطلب مرة أخرى، أو يُلغى التعديل في Shopify، أو يغادر الطرد.
 
 ## تم الشحن خارج Traced
 

@@ -82,7 +82,7 @@ public class PickupSessionService {
      */
     public enum ScanOutcome { ACCEPTED, DUPLICATE, OTHER_SESSION, NOT_FORWARD_LEG, LEG_ENDED, NOT_PACKED, UNKNOWN_AWB,
                               WRONG_CARRIER, AMBIGUOUS, ALREADY_WITH_COURIER,
-                              ORDER_CANCELLED }
+                              ORDER_CANCELLED, REPACK_NEEDED }
 
     /**
      * A forward leg that must never be handed to a courier: cancelled or terminated in Bosta, or
@@ -108,6 +108,10 @@ public class PickupSessionService {
 
     /** The left-out reason when the order (not the leg) is cancelled. */
     public static final String LEFT_OUT_ORDER_CANCELLED = "order_cancelled";
+
+    /** The left-out reason when the order was edited in Shopify after packing and its box no longer matches
+     *  (ClickUp 123ru7v2cc2, {@link RepackNeeded#needsRepack}) — unpack and repack, don't hand over. */
+    public static final String LEFT_OUT_REPACK_NEEDED = "repack_needed";
 
     /** audit_log action for a scanned shipment left out of a pickup handover at close. */
     public static final String AUDIT_LEG_LEFT_OUT = "pickup_leg_left_out";
@@ -395,6 +399,12 @@ public class PickupSessionService {
                     return new ScanResult(ScanOutcome.ORDER_CANCELLED, null);
                 }
 
+                // 3d. ClickUp 123ru7v2cc2: the order was edited in Shopify after packing and the box no longer
+                //     matches it — unpack and repack, never hand it over. Nothing is recorded.
+                if (RepackNeeded.needsRepack(jdbc, tenantId, shipment.orderId())) {
+                    return new ScanResult(ScanOutcome.REPACK_NEEDED, null);
+                }
+
                 // 4. Check for duplicate in THIS session.
                 boolean inThisSession = Boolean.TRUE.equals(jdbc.queryForObject(
                     "SELECT EXISTS(SELECT 1 FROM pickup_shipments " +
@@ -558,6 +568,14 @@ public class PickupSessionService {
                 if (scanned.isEmpty())
                     throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
                         "Cannot close an empty session — scan at least one shipment");
+
+                // 2a. ClickUp 123ru7v2cc2: a parcel whose order needs a repack since its scan is left out too
+                //     (reason 'repack_needed'). Only checked for a parcel nothing else already leaves out.
+                scanned = scanned.stream().map(sh -> !sh.ended() && sh.orderId() != null
+                        && RepackNeeded.needsRepack(jdbc, tenantId, sh.orderId())
+                    ? new ScannedShipment(sh.shipmentId(), sh.orderId(), sh.trackingNumber(), sh.orderNumber(),
+                                          LEFT_OUT_REPACK_NEEDED, sh.generic(), sh.scanDevice())
+                    : sh).toList();
 
                 List<String> pieceExceptions = new ArrayList<>();
 

@@ -77,7 +77,7 @@ function renderFulfill(path = '/fulfill') {
 }
 
 describe('packed, not picked up', () => {
-  test('waybill page: rows, pickup-session link, edited chip, COD reminder', async () => {
+  test('waybill page: rows, pickup-session link, no edited chip on a matching row, COD reminder', async () => {
     renderFulfill()
     const section = await screen.findByTestId('packed-orders')
     const rows = await within(section).findAllByTestId('packed-row')
@@ -90,7 +90,8 @@ describe('packed, not picked up', () => {
     expect(first).toHaveTextContent('2 pieces')
     expect(first).toHaveTextContent('Packed by Ahmed')
     expect(within(first).getByTestId('packed-status-awaiting_pickup')).toHaveTextContent('Waiting for courier')
-    expect(within(first).getByTestId('packed-edited')).toHaveTextContent('Edited in Shopify')
+    // ClickUp 123ru7v2cc2: edited in Shopify but the box still matches → no chip (nothing to do).
+    expect(within(first).queryByTestId('packed-edited')).toBeNull()
     expect(within(first).getByTestId('packed-in-pickup')).toHaveAttribute('href', '/pickups?session=pu-1')
     expect(within(first).getByTestId('packed-cod'))
       .toHaveTextContent('Bosta still has 1,250 EGP, the order is now 900 EGP — update the COD in Bosta.')

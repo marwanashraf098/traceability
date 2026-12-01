@@ -470,29 +470,53 @@ class UnpackOrderTest {
 
     // ── u9 ────────────────────────────────────────────────────────────────────
 
-    /** The edit-conflict alert offers the unpack only while the order is packed and still here; unpack clears it. */
+    /**
+     * u9a (ClickUp 123ru7v2cc2, approved split of the old u9): an edit on a packed order whose box still matches its
+     * lines raises nothing — neither the old edit-conflict alert nor repack_needed. An order not packed yet keeps the
+     * edit-conflict alert, with no unpack offer.
+     */
     @Test
-    void u9_editConflictAlert_offersUnpackForAPackedOrderOnly_andUnpackClearsIt() {
-        Shop s = new Shop("U9");
-        Order packed = s.order("#U9-P", false);
+    void u9a_editOnPackedOrder_boxStillMatches_noAlert() {
+        Shop s = new Shop("U9A");
+        Order packed = s.order("#U9A-P", false);
         s.pack(packed);
-        Order open = s.order("#U9-N", false);
+        Order open = s.order("#U9A-N", false);
         jdbc.update("UPDATE orders SET shopify_edit_conflict_at = now(), shopify_edit_conflict_diff = '{}' WHERE id IN (?, ?)",
             packed.id(), open.id());
 
         Map<String, Map<String, Object>> alerts = editConflictAlerts(s);
-        assertThat(alerts.get("#U9-P").get("unpackUrl"))
+        assertThat(alerts).as("matching box: no edit-conflict alert").containsOnlyKeys("#U9A-N");
+        assertThat(alerts.get("#U9A-N")).as("not packed: nothing to unpack").doesNotContainKey("unpackUrl");
+        assertThat(alertsOfType(s, "repack_needed")).as("matching box: no repack_needed").isEmpty();
+    }
+
+    /** u9b: a packed order whose box no longer matches its lines → repack_needed with the Unpack link; unpack clears it. */
+    @Test
+    void u9b_packedOrderWithRealMismatch_raisesRepackNeededWithUnpackLink() {
+        Shop s = new Shop("U9B");
+        Order packed = s.order("#U9B-P", false);
+        s.pack(packed);
+        jdbc.update("UPDATE order_items SET quantity = quantity + 1 WHERE order_id = ?", packed.id());
+        jdbc.update("UPDATE orders SET shopify_edit_conflict_at = now(), shopify_edit_conflict_diff = '{}' WHERE id = ?",
+            packed.id());
+
+        Map<String, Map<String, Object>> repack = alertsOfType(s, "repack_needed");
+        assertThat(repack).containsOnlyKeys("#U9B-P");
+        assertThat(repack.get("#U9B-P").get("unpackUrl"))
             .isEqualTo("/fulfill?tab=packed&order=" + packed.id() + "&unpack=1");
-        assertThat(alerts.get("#U9-P")).doesNotContainKey("unpackable");
-        assertThat(alerts.get("#U9-N")).as("not packed: nothing to unpack").doesNotContainKey("unpackUrl");
+        assertThat(editConflictAlerts(s)).as("no double alert").isEmpty();
 
         assertThat(s.unpack(s.managerToken, packed, Map.of()).getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(editConflictAlerts(s)).as("cleared on unpack").containsOnlyKeys("#U9-N");
+        assertThat(alertsOfType(s, "repack_needed")).as("cleared on unpack").isEmpty();
+    }
+
+    private Map<String, Map<String, Object>> editConflictAlerts(Shop s) {
+        return alertsOfType(s, "shopify_edit_conflict");
     }
 
     @SuppressWarnings("unchecked")
-    private Map<String, Map<String, Object>> editConflictAlerts(Shop s) {
-        Map<String, Object> page = call(s.managerToken, HttpMethod.GET, "/api/v1/exceptions?type=shopify_edit_conflict", null).getBody();
+    private Map<String, Map<String, Object>> alertsOfType(Shop s, String type) {
+        Map<String, Object> page = call(s.managerToken, HttpMethod.GET, "/api/v1/exceptions?type=" + type, null).getBody();
         Map<String, Map<String, Object>> byNumber = new java.util.HashMap<>();
         for (Map<String, Object> item : (List<Map<String, Object>>) page.get("items")) {
             byNumber.put((String) item.get("order_number"), item);

@@ -1,5 +1,6 @@
 package com.traceability.integrations.bosta;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.traceability.security.EncryptionService;
@@ -57,15 +58,16 @@ public class BostaPickupService {
      */
     private static final String AWAITING_PICKUP_SQL =
         "SELECT s.id, s.tracking_number, s.cod_amount, " +
-        "       o.number AS order_number " +
+        "       o.number AS order_number, o.id AS order_id, " +
+        // A cancelled order is never booked for collection (ClickUp 123ru7v3m7g): since the cancel fix it keeps
+        // 'awaiting_pickup' with cancel_requested_at until it is unpacked — the pickup scan's own rule. Selected
+        // (not filtered) since ClickUp 123ru7v2cc2 so the answer can name it as skipped (ORDER_CANCELLED).
+        "       " + com.traceability.inventory.PackedOrderService.ORDER_CANCELLED_SQL + " AS order_cancelled " +
         "FROM shipments s " +
         "JOIN warehouse_orders o ON o.id = s.order_id " +
         "WHERE s.tenant_id    = ? " +
         "  AND s.shipment_leg = 'forward' " +
         "  AND o.status       = 'awaiting_pickup'::order_status " +
-        // A cancelled order is never booked for collection (ClickUp 123ru7v3m7g): since the cancel fix it keeps
-        // 'awaiting_pickup' with cancel_requested_at until it is unpacked — the pickup scan's own rule.
-        "  AND NOT " + com.traceability.inventory.PackedOrderService.ORDER_CANCELLED_SQL + " " +
         "  AND " + com.traceability.inventory.OrderLineFreeze.prePickupWaybillSql("s") + " " +
         "  AND NOT EXISTS ( " +
         "      SELECT 1 FROM pickup_shipments ps " +
@@ -96,6 +98,12 @@ public class BostaPickupService {
 
     public record ManifestLine(String trackingNumber, String orderNumber, BigDecimal cod) {}
 
+    /**
+     * {@code skipped} / {@code skippedMessageEn|Ar} (ClickUp 123ru7v2cc2): parcels waiting for pickup that were NOT
+     * booked, each with its own reason — {@link #SKIP_ORDER_CANCELLED} or {@link #SKIP_REPACK_NEEDED} — and, when some
+     * need a repack, the line naming them. Absent from the JSON when nothing was skipped, so the answer is
+     * unchanged for a tenant with nothing to skip.
+     */
     public record PickupManifest(
         UUID     pickupId,
         String   scheduledDate,
@@ -104,8 +112,82 @@ public class BostaPickupService {
         String   alreadyExistsMessage,
         List<ManifestLine> shipments,
         BigDecimal totalCod,
-        int      parcelCount
-    ) {}
+        int      parcelCount,
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Skipped> skipped,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String skippedMessageEn,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String skippedMessageAr
+    ) {
+        public PickupManifest(UUID pickupId, String scheduledDate, String mode, String providerPickupId,
+                              String alreadyExistsMessage, List<ManifestLine> shipments, BigDecimal totalCod,
+                              int parcelCount) {
+            this(pickupId, scheduledDate, mode, providerPickupId, alreadyExistsMessage, shipments, totalCod,
+                 parcelCount, List.of(), null, null);
+        }
+    }
+
+    /** A parcel Schedule pickup left out; {@code packedListUrl} (repack only) opens it in the Packed list with Unpack. */
+    public record Skipped(UUID orderId, String orderNumber, String trackingNumber, String reason,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) String packedListUrl) {}
+
+    public static final String SKIP_ORDER_CANCELLED = "ORDER_CANCELLED";
+    public static final String SKIP_REPACK_NEEDED   = "REPACK_NEEDED";
+
+    /** What Schedule pickup books, and what it leaves out with a reason. */
+    private record Selection(List<Map<String, Object>> rows, List<Skipped> skipped) {
+        String messageEn() {
+            List<String> numbers = repackNumbers();
+            return numbers.isEmpty() ? null : "Not scheduled: " + String.join(", ", numbers) +
+                " — edited in Shopify after packing. Unpack and repack them first.";
+        }
+        String messageAr() {
+            List<String> numbers = repackNumbers();
+            return numbers.isEmpty() ? null : "لم تُجدوَل: " + String.join("، ", numbers) +
+                " — عُدّلت في Shopify بعد التغليف. فُكّها وأعد تغليفها أولاً.";
+        }
+        private List<String> repackNumbers() {
+            return skipped.stream().filter(k -> SKIP_REPACK_NEEDED.equals(k.reason()))
+                .map(Skipped::orderNumber).toList();
+        }
+        PickupManifest withSkips(PickupManifest m) {
+            return new PickupManifest(m.pickupId(), m.scheduledDate(), m.mode(), m.providerPickupId(),
+                m.alreadyExistsMessage(), m.shipments(), m.totalCod(), m.parcelCount(), skipped, messageEn(), messageAr());
+        }
+    }
+
+    /**
+     * The parcels waiting for pickup, split: cancelled orders and orders that need a repack are skipped (each with its
+     * own reason); the rest are booked. When parcels need a repack and NOTHING is left to book, the request fails with
+     * REPACK_NEEDED (409, the skipped parcels in details) before anything is written or sent to Bosta.
+     */
+    private Selection select(UUID tenantId) {
+        return TenantContext.runAs(tenantId, () -> tx.execute(st -> {
+            List<Map<String, Object>> rows = new java.util.ArrayList<>();
+            List<Skipped> skipped = new java.util.ArrayList<>();
+            for (Map<String, Object> r : jdbc.queryForList(AWAITING_PICKUP_SQL, tenantId, tenantId)) {
+                UUID orderId = (UUID) r.get("order_id");
+                String reason = Boolean.TRUE.equals(r.get("order_cancelled")) ? SKIP_ORDER_CANCELLED
+                    : com.traceability.inventory.RepackNeeded.needsRepack(jdbc, tenantId, orderId) ? SKIP_REPACK_NEEDED
+                    : null;
+                if (reason == null) { rows.add(r); continue; }
+                skipped.add(new Skipped(orderId, (String) r.get("order_number"), (String) r.get("tracking_number"), reason,
+                    SKIP_REPACK_NEEDED.equals(reason) ? "/fulfill?tab=packed&order=" + orderId + "&unpack=1" : null));
+            }
+            Selection sel = new Selection(rows, skipped);
+            if (rows.isEmpty() && sel.messageEn() != null) {
+                List<Map<String, Object>> details = skipped.stream().map(k -> {
+                    Map<String, Object> d = new java.util.LinkedHashMap<>();
+                    d.put("orderId", k.orderId());
+                    d.put("orderNumber", k.orderNumber());
+                    d.put("trackingNumber", k.trackingNumber());
+                    d.put("reason", k.reason());
+                    if (k.packedListUrl() != null) d.put("packedListUrl", k.packedListUrl());
+                    return d;
+                }).toList();
+                throw new com.traceability.inventory.RepackNeededException(sel.messageEn(), sel.messageAr(), details);
+            }
+            return sel;
+        }));
+    }
 
     // ── Public API ────────────────────────────────────────────────────────────
 
@@ -167,8 +249,8 @@ public class BostaPickupService {
         // 3. Load awaiting_pickup shipments not already in an active pickup.
         //    "Awaiting pickup" = order.status = 'awaiting_pickup' (order_status enum).
         //    Shipments remain in 'created' internal state until Bosta state 21 fires.
-        List<Map<String, Object>> shipmentRows = TenantContext.runAs(tenantId, () ->
-            tx.execute(s -> jdbc.queryForList(AWAITING_PICKUP_SQL, tenantId, tenantId)));
+        Selection selection = select(tenantId);
+        List<Map<String, Object>> shipmentRows = selection.rows();
 
         // 4. Create pickup record + link shipments (before calling Bosta API, so manifest
         //    exists regardless of TRACED_MANAGED API result)
@@ -265,9 +347,9 @@ public class BostaPickupService {
                 r.get("cod_amount") != null ? (BigDecimal) r.get("cod_amount") : BigDecimal.ZERO))
             .toList();
 
-        return new PickupManifest(
+        return selection.withSkips(new PickupManifest(
             pickupId, dateStr, mode, providerPickupId, alreadyExistsMsg,
-            lines, total, parcelCount);
+            lines, total, parcelCount));
     }
 
     /** Re-fetch a manifest for an already-created pickup (for GET endpoint). */
@@ -278,8 +360,8 @@ public class BostaPickupService {
      * so it can't collide with a real Bosta pickup id). Mode "SIMULATED"; Bosta is never called.
      */
     private PickupManifest scheduleSimulated(UUID tenantId, LocalDate scheduledDate) {
-        List<Map<String, Object>> shipmentRows = TenantContext.runAs(tenantId, () ->
-            tx.execute(s -> jdbc.queryForList(AWAITING_PICKUP_SQL, tenantId, tenantId)));
+        Selection selection = select(tenantId);
+        List<Map<String, Object>> shipmentRows = selection.rows();
 
         record Created(UUID id, String providerId) {}
         Created created = TenantContext.runAs(tenantId, () ->
@@ -307,8 +389,8 @@ public class BostaPickupService {
         BigDecimal total = lines.stream().map(ManifestLine::cod).reduce(BigDecimal.ZERO, BigDecimal::add);
         log.info("Review mode: simulated pickup {} scheduled for tenant {} on {} ({} parcel(s))",
             created.providerId(), tenantId, scheduledDate, lines.size());
-        return new PickupManifest(created.id(), scheduledDate.toString(), "SIMULATED", created.providerId(),
-            null, lines, total, lines.size());
+        return selection.withSkips(new PickupManifest(created.id(), scheduledDate.toString(), "SIMULATED",
+            created.providerId(), null, lines, total, lines.size()));
     }
 
     public PickupManifest getManifest(UUID tenantId, UUID pickupId) {

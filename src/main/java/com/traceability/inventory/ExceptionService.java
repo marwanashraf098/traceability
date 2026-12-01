@@ -232,6 +232,7 @@ public class ExceptionService {
         all.addAll(detectMissingProviderId(tenantId));
         all.addAll(detectHighAttempts(tenantId));
         all.addAll(detectShopifyEditConflict(tenantId));
+        all.addAll(detectRepackNeeded(tenantId));
         all.addAll(detectReturnInTransitStuck(tenantId, returnInTransitStuckDays));
         all.addAll(detectReturnSessionMismatch(tenantId));
         all.addAll(detectReturnNeedsReview(tenantId));
@@ -375,6 +376,7 @@ public class ExceptionService {
         Map.entry("missing_provider_id/shipment",              OrderLink.VIA_SHIPMENT),
         Map.entry("high_attempts/shipment",                    OrderLink.VIA_SHIPMENT),
         Map.entry("shopify_edit_conflict/order",               OrderLink.DIRECT),
+        Map.entry("repack_needed/order",                       OrderLink.DIRECT),
         Map.entry("return_in_transit_stuck/piece",             OrderLink.NONE),
         Map.entry("return_mismatch/piece",                     OrderLink.NONE),
         Map.entry("return_needs_review/piece",                 OrderLink.NONE),           // V247: a piece in a closed session
@@ -438,6 +440,7 @@ public class ExceptionService {
         Map.entry("pack_set_aside",                   "cant_ship"),
         Map.entry("pack_cancelled_after_print",       "cant_ship"),
         Map.entry("guided_unpack",                    "cant_ship"),
+        Map.entry("repack_needed",                    "cant_ship"),
         Map.entry("waybill_deleted_in_bosta",         "cant_ship"),
         Map.entry("missing_provider_id",              "cant_ship"),
         Map.entry("generic_bosta_conflict",           "cant_ship"),
@@ -518,6 +521,9 @@ public class ExceptionService {
     public static final Map<String, String> CONDITION_ONLY = Map.ofEntries(
         Map.entry("cancelled_live_shipment", "BOSTA_LEG_ENDED"),
         Map.entry("guided_unpack",           "ORDER_UNPACKED"),
+        // ClickUp 123ru7v2cc2: clears when the parcel matches the order again (unpack + repack, an edit reverted) or
+        // the parcel left.
+        Map.entry("repack_needed",           "ORDER_REPACKED"),
         Map.entry("exchange_needs_mapping",  "EXCHANGE_MAPPED"),
         Map.entry("exchange_unmapped_state", "BOSTA_STATE_RECOGNISED"),
         Map.entry("warehouse_address_push_failed", "WAREHOUSE_ADDRESS_PUSHED"),
@@ -2210,12 +2216,44 @@ public class ExceptionService {
             "FROM merchant_orders o " +
             "WHERE o.tenant_id = ? " +
             "  AND o.shopify_edit_conflict_at IS NOT NULL " +
+            // ClickUp 123ru7v2cc2 (approved 2026-12-01): only while the order isn't packed yet. The columns stay as
+            // history; the alert clears once the order left custody (frozen) or its pieces are packed here — then the
+            // parcel either matches the order (nothing to do) or repack_needed says so (no double alert).
+            "  AND NOT " + OrderLineFreeze.frozenSql("o.id", "o.tenant_id") + " " +
+            "  AND NOT " + PackedOrderService.PACKED_HERE_SQL + " " +
+            // A cancelled order has nothing left to ship — the edit no longer matters (BRK-48400-EG).
+            "  AND NOT " + PackedOrderService.ORDER_CANCELLED_SQL + " " +
             "  AND NOT EXISTS ( " +
             "      SELECT 1 FROM exception_resolutions er " +
             "      WHERE er.tenant_id = o.tenant_id " +
             "        AND er.exception_type = 'shopify_edit_conflict' " +
             "        AND er.subject_key = 'shopify_edit_conflict:order:' || o.id) ",
             tid);
+    }
+
+    /**
+     * ClickUp 123ru7v2cc2 (approved 2026-12-01) — HIGH repack_needed: a packed order still here whose parcel no longer
+     * matches the order (PackedOrderService.REPACK_NEEDED_SQL, read through RepackNeeded). Condition-only. The subject
+     * key carries the needed-contents signature: one mismatch is emailed once (exception_notifications dedups on it),
+     * a later edit that changes what the order needs is a new alert.
+     */
+    private List<Map<String, Object>> detectRepackNeeded(UUID tid) {
+        List<RepackNeeded.Order> orders = RepackNeeded.list(jdbc, tid);
+        if (orders.isEmpty()) return new ArrayList<>();
+        Map<UUID, RepackNeeded.Order> byId = new LinkedHashMap<>();
+        orders.forEach(o -> byId.put(o.orderId(), o));
+        List<Map<String, Object>> out = jdbc.queryForList(
+            "SELECT 'repack_needed' AS type, 'HIGH' AS severity, 'order' AS subject_type, " +
+            "       o.id AS order_id, o.number AS order_number, o.status::text AS order_status " +
+            "FROM merchant_orders o WHERE o.tenant_id = ? AND o.id = ANY(?::uuid[])",
+            tid, byId.keySet().toArray(new UUID[0]));
+        for (Map<String, Object> m : out) {
+            RepackNeeded.Order o = byId.get((UUID) m.get("order_id"));
+            m.put("occurred_at", o.since() == null ? null : java.sql.Timestamp.from(o.since()));
+            m.put("subject_key", "repack_needed:order:" + o.orderId() + ":" + o.signature());
+            if (o.change() != null) m.put("repackChange", o.change());
+        }
+        return out;
     }
 
     /**
@@ -2934,6 +2972,18 @@ public class ExceptionService {
                 if (Boolean.TRUE.equals(item.remove("unpackable"))) {
                     item.put("unpackUrl", "/fulfill?tab=packed&order=" + item.get("order_id") + "&unpack=1");
                 }
+            }
+            case "repack_needed" -> {
+                String n = str(item, "order_number");
+                Object oid = item.get("order_id");
+                RepackNeeded.Change c = (RepackNeeded.Change) item.get("repackChange");
+                item.put("descriptionEn", "Order " + n + " was changed in Shopify after packing — unpack and repack it" +
+                    (c != null ? ". " + c.textEn() : ""));
+                item.put("descriptionAr", "الطلب " + n + " تغيّر في شوبيفاي بعد التغليف — فُكّه وأعد تغليفه" +
+                    (c != null ? ". " + c.textAr() : ""));
+                item.put("suggestedAction", "repack_order");
+                item.put("actionUrl", ordersUrl(item));
+                if (oid != null) item.put("unpackUrl", "/fulfill?tab=packed&order=" + oid + "&unpack=1");
             }
             case "return_mismatch" -> {
                 String b = str(item, "barcode");

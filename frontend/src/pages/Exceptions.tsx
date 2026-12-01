@@ -120,6 +120,7 @@ const TYPE_LABELS: Record<string, { en: string; ar: string }> = {
   missing_provider_id:      { en: 'Bosta ID Missing',                ar: 'رقم بوسطة الداخلي مفقود' },
   shopify_cancel_vs_inflight: { en: 'Cancelled In Shopify · In Transit', ar: 'أُلغي في شوبيفاي · في الطريق' },
   shopify_edit_conflict:    { en: 'Edited In Shopify After Packing', ar: 'عُدّل في شوبيفاي بعد التغليف' },
+  repack_needed:            { en: 'Repack Needed · Changed In Shopify', ar: 'يلزم إعادة التغليف · تغيّر في شوبيفاي' },
   return_in_transit_stuck:  { en: 'Returned Piece Not Scanned',      ar: 'قطعة مرتجعة لم تُمسح' },
   return_mismatch:          { en: 'Return Mismatch',                 ar: 'مرتجع غير مطابق' },
   return_needs_review:      { en: 'Return Needs Review',             ar: 'مرتجع بحاجة إلى مراجعة' },

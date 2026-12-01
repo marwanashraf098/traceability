@@ -291,12 +291,21 @@ public class OverviewService {
             "  AND s.awb_print_failed_at >= ?",
             TS_MAPPER, tid, lower));
 
-        // shopify_edit_conflict
+        // shopify_edit_conflict — same narrowing as ExceptionService.detectShopifyEditConflict (ClickUp 123ru7v2cc2):
+        // only while the order isn't packed yet and isn't cancelled.
         all.addAll(jdbc.query(
             "SELECT o.shopify_edit_conflict_at FROM merchant_orders o " +
             "WHERE o.tenant_id = ? AND o.shopify_edit_conflict_at IS NOT NULL " +
-            "  AND o.shopify_edit_conflict_at >= ?",
+            "  AND o.shopify_edit_conflict_at >= ? " +
+            "  AND NOT " + com.traceability.inventory.OrderLineFreeze.frozenSql("o.id", "o.tenant_id") + " " +
+            "  AND NOT " + com.traceability.inventory.PackedOrderService.PACKED_HERE_SQL + " " +
+            "  AND NOT " + com.traceability.inventory.PackedOrderService.ORDER_CANCELLED_SQL,
             TS_MAPPER, tid, lower));
+
+        // repack_needed — same rows and start time as ExceptionService.detectRepackNeeded.
+        for (com.traceability.inventory.RepackNeeded.Order o : com.traceability.inventory.RepackNeeded.list(jdbc, tid)) {
+            if (o.since() != null && !o.since().isBefore(lower.toInstant())) all.add(o.since());
+        }
 
         // return_mismatch
         all.addAll(jdbc.query(

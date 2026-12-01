@@ -12,6 +12,7 @@ import {
 import { ShipmentCard } from '../pages/OrderDetail'
 import { Button, CARRIER_STATUS_KEYS, OrderPieceBadge, EmptyState, Modal, OrderStatus, ProductThumb, ShippingBadge, Skeleton, cn } from './ui'
 import { ShopifyReturnCard } from './ShopifyReturnCard'
+import { RepackChangeText } from '../pages/fulfill/RepackBanner'
 
 // ── Relative time — same pattern as Overview.tsx/StockTake.tsx/Transfers.tsx (each
 // page owns a small local formatter); reuses the existing generic overview.time.*
@@ -430,6 +431,22 @@ export default function OrderDrawer({
                       <p className="text-caption text-muted mt-2">{courierGatedReason}</p>
                     )}
                   </div>
+
+                  {/* ClickUp 123ru7v2cc2 — packed, still here, and the box no longer matches the order. */}
+                  {order.repackNeeded && (
+                    <div role="alert" className="rounded-2xl border border-danger/30 bg-danger/[0.08] p-4 space-y-2.5"
+                      data-testid="drawer-repack-needed">
+                      <p className="text-body font-semibold text-danger flex items-start gap-1.5">
+                        <AlertTriangle size={16} strokeWidth={2} className="mt-0.5 flex-shrink-0" />
+                        <span>{t('fulfill.repack.drawerTitle')}</span>
+                      </p>
+                      <p className="text-small text-primary"><RepackChangeText change={order.repackNeeded} /></p>
+                      <a href={`/fulfill?tab=packed&order=${order.id}&unpack=1`}
+                        className="btn rounded-xl transition-colors px-3 py-1.5 text-small gap-1.5 bg-critical hover:bg-[#B91C1C] text-white inline-flex items-center">
+                        {t('fulfill.unpack.button')}
+                      </a>
+                    </div>
+                  )}
 
                   {/* 2026-11-07 — pieces still held in Traced on an order that shipped without Traced's pack flow. */}
                   {order.shippedOutsideTraced && (

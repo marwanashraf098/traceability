@@ -64,8 +64,12 @@ class ShopifyInventoryReadGuardTest {
                     if (Pattern.compile("\\b" + cls + "\\b").matcher(s).find()
                             && !(processor && cls.equals("AnalyticsInventoryWebhookHandler"))) offenders.add(f + " → " + cls);
                 }
+                // ClickUp 123ru7v2cc2: read-only, repack-needed tracked-line check; never writes Shopify inventory —
+                // PackedOrderService.stockedAtTracedLocationSql, variant_shopify_levels only.
+                boolean repackTrackedLine = f.getFileName().toString().equals("PackedOrderService.java");
                 for (String col : List.of("stock_available_shopify", "stock_available_shopify_traced", "variant_shopify_levels", "analytics_inventory_sync",
                                           "cost_source", "shopify_cost_flag", "stock_inventory_item_id")) {
+                    if (repackTrackedLine && col.equals("variant_shopify_levels")) continue;
                     if (Pattern.compile("\\b" + col + "\\b").matcher(s).find()) offenders.add(f + " → " + col);
                 }
             }

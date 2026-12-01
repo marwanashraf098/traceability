@@ -48,7 +48,7 @@ export const ALERT_GROUPS: Record<string, string[]> = {
     'generic_cancelled_live_shipment', 'generic_fulfillment_cancelled',
   ],
   'alerts-packing': [
-    'guided_unpack', 'pack_set_aside', 'pack_cancelled_after_print', 'blocked_customer', 'shopify_edit_conflict',
+    'guided_unpack', 'pack_set_aside', 'pack_cancelled_after_print', 'blocked_customer', 'shopify_edit_conflict', 'repack_needed',
     'shipped_outside_traced',
   ],
   'alerts-returns': [

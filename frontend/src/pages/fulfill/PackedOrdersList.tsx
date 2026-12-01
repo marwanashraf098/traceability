@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, PackageOpen, Truck } from 'lucide-react'
 import { getPackedOrders, getRoleFromToken, PackedOrderRow } from '../../api'
+import { RepackChangeText } from './RepackBanner'
 import { Alert, Button, Skeleton, cn } from '../../components/ui'
 import { UnpackOrderDialog } from './UnpackOrderDialog'
 import type { SectionResult } from './FulfillSearchBox'
@@ -14,6 +15,9 @@ import type { SectionResult } from './FulfillSearchBox'
 // ?order=<id> marks a row (and scrolls to it), ?unpack=1 with it opens that row's dialog (the edit-conflict alert).
 // ClickUp 123ru7v3m7g: a row the server marks with a reason (cancelled / waybill deleted) gets a red badge, its pickup
 // link is hidden and Unpack is the primary action — the parcel must not go to the courier.
+// ClickUp 123ru7v2cc2 (S3): reason 'repack' — a red "Repack needed" badge and the change line ("Box has: … · Order now:
+// …") replace the old yellow "Edited" chip, which is gone everywhere (a box that still matches needs no action); Unpack is primary and workers get it too (the
+// server lets a worker unpack only such an order). ?filter=repack (the Pick & Pack banner) shows those rows only.
 
 const when = (iso: string, lang: string) =>
   new Date(iso).toLocaleString(lang, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
@@ -42,7 +46,9 @@ export function PackedOrdersList({ refreshKey, focusOrderId: focusFromUrl, onUnp
   const [unpacking, setUnpacking] = useState<PackedOrderRow | null>(null)
   const [done, setDone] = useState<string | null>(null)
   const canUnpack = ['owner', 'manager'].includes(getRoleFromToken() ?? '')
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const repackOnly = searchParams.get('filter') === 'repack'
+  const sectionRef = useRef<HTMLElement | null>(null)
   const autoOpen = useRef(searchParams.get('unpack') === '1')
   const focusRef = useRef<HTMLLIElement | null>(null)
   const focusOrderId = focusFromUrl ?? highlightOrderId ?? null
@@ -63,12 +69,17 @@ export function PackedOrdersList({ refreshKey, focusOrderId: focusFromUrl, onUnp
   }, [refreshKey, reload, query])
 
   // The deep link: scroll to the marked row once it's there, and open its dialog when asked (once).
+  // The banner's "Review & repack": bring the (filtered) list into view.
+  useEffect(() => {
+    if (repackOnly && rows) sectionRef.current?.scrollIntoView?.({ block: 'start' })
+  }, [repackOnly, rows])
+
   useEffect(() => {
     if (!rows || !focusOrderId) return
     focusRef.current?.scrollIntoView?.({ block: 'center' })
-    if (autoOpen.current && canUnpack) {
+    const row = rows.find(r => r.orderId === focusOrderId)
+    if (autoOpen.current && (canUnpack || row?.reason === 'repack')) {
       autoOpen.current = false
-      const row = rows.find(r => r.orderId === focusOrderId)
       if (row) setUnpacking(row)
     }
   }, [rows, focusOrderId, canUnpack])
@@ -86,24 +97,40 @@ export function PackedOrdersList({ refreshKey, focusOrderId: focusFromUrl, onUnp
   // S5: while searching, nothing matching here → the section steps aside (the page says what didn't match).
   if (query && rows && rows.length === 0 && !done && !unpacking) return null
 
+  const shown = rows && repackOnly ? rows.filter(r => r.reason === 'repack') : rows
+  const reasonLabel = (r: PackedOrderRow) => r.reason === 'cancelled' ? t('fulfill.packed.reasonCancelled')
+    : r.reason === 'repack' ? t('fulfill.packed.reasonRepack') : t('fulfill.packed.reasonWaybillDeleted')
+  const reasonHint = (r: PackedOrderRow) => r.reason === 'cancelled' ? t('fulfill.packed.cancelledHint')
+    : r.reason === 'repack' ? t('fulfill.packed.repackHint') : t('fulfill.packed.deletedHint')
+
   return (
-    <section className="card p-5 space-y-3" data-testid="packed-orders">
+    <section ref={sectionRef} className="card p-5 space-y-3" data-testid="packed-orders">
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-h3 text-primary">{t('fulfill.packed.title')}</h2>
         {rows && rows.length > 0 && (
           <span className="text-small text-muted">{t('fulfill.packed.count', { count: rows.length })}</span>
         )}
       </div>
+      {repackOnly && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-danger/[0.06] px-3 py-2"
+          data-testid="packed-filter-repack">
+          <span className="text-small font-semibold text-danger">{t('fulfill.repack.filterOn')}</span>
+          <button type="button" className="text-small font-semibold text-trace-blue hover:underline"
+            onClick={() => setSearchParams(prev => { const next = new URLSearchParams(prev); next.delete('filter'); return next })}>
+            {t('fulfill.repack.showAll')}
+          </button>
+        </div>
+      )}
       {done && <Alert tone="success" title={done} dismissible onDismiss={() => setDone(null)} />}
-      {rows === null ? (
+      {shown === null ? (
         <Skeleton className="h-24 rounded-xl" />
-      ) : rows.length === 0 ? (
+      ) : shown.length === 0 ? (
         <p className="text-small text-muted py-6 text-center" data-testid="packed-empty">
-          {t('fulfill.packed.empty')}
+          {repackOnly ? t('fulfill.repack.filterEmpty') : t('fulfill.packed.empty')}
         </p>
       ) : (
         <ul className="divide-y divide-line">
-          {rows.map(r => (
+          {shown.map(r => (
             <li key={r.orderId} data-testid="packed-row" data-order-id={r.orderId}
               ref={focusOrderId === r.orderId ? focusRef : undefined}
               className={cn('py-3 flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-3',
@@ -134,7 +161,7 @@ export function PackedOrdersList({ refreshKey, focusOrderId: focusFromUrl, onUnp
                   {r.reason && (
                     <span className="text-caption font-semibold rounded-full px-2.5 py-0.5 bg-danger/[0.12] text-danger"
                       data-testid={`packed-reason-${r.reason}`}>
-                      {r.reason === 'cancelled' ? t('fulfill.packed.reasonCancelled') : t('fulfill.packed.reasonWaybillDeleted')}
+                      {reasonLabel(r)}
                     </span>
                   )}
                   {r.status !== 'cancelled' && (
@@ -146,12 +173,6 @@ export function PackedOrdersList({ refreshKey, focusOrderId: focusFromUrl, onUnp
                   {r.selfPickup && r.status !== 'self_pickup_pending' && (
                     <span className="text-caption font-semibold rounded-full px-2.5 py-0.5 bg-elevated text-muted">
                       {t('fulfill.packed.selfPickup')}
-                    </span>
-                  )}
-                  {r.editConflict && (
-                    <span className="text-caption font-semibold rounded-full px-2.5 py-0.5 bg-warning/[0.14] text-warning-text"
-                      data-testid="packed-edited">
-                      {t('fulfill.packed.edited')}
                     </span>
                   )}
                   {r.pickupSessionId && !r.reason && (
@@ -166,7 +187,12 @@ export function PackedOrdersList({ refreshKey, focusOrderId: focusFromUrl, onUnp
                 {r.reason && (
                   <p className="text-small text-danger flex items-start gap-1.5" data-testid="packed-reason-hint">
                     <AlertTriangle size={14} strokeWidth={2} className="mt-0.5 flex-shrink-0" />
-                    <span>{r.reason === 'cancelled' ? t('fulfill.packed.cancelledHint') : t('fulfill.packed.deletedHint')}</span>
+                    <span>{reasonHint(r)}</span>
+                  </p>
+                )}
+                {r.reason === 'repack' && r.repackChange && (
+                  <p className="text-small font-semibold text-danger" data-testid="packed-repack-change">
+                    <RepackChangeText change={r.repackChange} />
                   </p>
                 )}
                 {r.codMismatch && !r.reason && (
@@ -176,7 +202,7 @@ export function PackedOrdersList({ refreshKey, focusOrderId: focusFromUrl, onUnp
                   </p>
                 )}
               </div>
-              {canUnpack && (
+              {(canUnpack || r.reason === 'repack') && (
                 <div className="flex-shrink-0">
                   <Button size="sm" variant={r.reason ? 'primary' : 'secondary'} iconStart={PackageOpen}
                     onClick={() => setUnpacking(r)}>

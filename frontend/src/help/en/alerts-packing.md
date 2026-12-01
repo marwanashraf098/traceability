@@ -4,7 +4,7 @@ topic: alerts
 title: Packing alerts
 roles: [owner, manager]
 related: [set-aside, cancelled-after-print, unpack-after-edit, alerts-cancelled-orders]
-alerts: [guided_unpack, pack_set_aside, pack_cancelled_after_print, blocked_customer, shopify_edit_conflict, shipped_outside_traced]
+alerts: [guided_unpack, pack_set_aside, pack_cancelled_after_print, blocked_customer, shopify_edit_conflict, repack_needed, shipped_outside_traced]
 screens: [/exceptions, /fulfill]
 video:
 ---
@@ -28,7 +28,11 @@ The order is on hold because the customer matches your blocklist, the order came
 
 ## Edited In Shopify After Packing
 
-The order's items were changed in Shopify after it entered packing. Open the order and compare what's packed with what the customer now ordered. If the order is packed and still in your warehouse, the alert offers **Unpack order** so you can repack it correctly. Resolve once the parcel matches the order.
+The order's items were changed in Shopify while it was in Pick & Pack, before it was packed. Pack it against what the customer ordered now. The alert clears once the order is packed (if the box then doesn't match the order, **Repack Needed** takes over), when the order is cancelled, or when you resolve it.
+
+## Repack Needed · Changed In Shopify
+
+The order was changed in Shopify after it was packed, and what's in the box no longer matches it. The alert shows the change, for example "Box has: Raw Denim - 36 ×1 · Order now: Raw Denim - 38 ×1". Open Pick & Pack (**Go →**), choose **Unpack**, then pack the order again. Until then it can't leave: the pickup scan, Schedule pickup and the self-pickup counter refuse it. This alert has no **Resolve** button: it clears by itself once the box matches the order again, the edit is undone in Shopify, or the parcel leaves.
 
 ## Shipped Outside Traced
 

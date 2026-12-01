@@ -10,6 +10,7 @@ import Layout from '../components/Layout'
 import PrintWaybillsDialog from './fulfill/PrintWaybillsDialog'
 import PrintForPackingDialog from './fulfill/PrintForPackingDialog'
 import { PackedOrdersList } from './fulfill/PackedOrdersList'
+import { RepackBanner } from './fulfill/RepackBanner'
 import { FulfillSearchBox, SectionResult, searchSummary } from './fulfill/FulfillSearchBox'
 import {
   LineLabelStatus, PackLabelsBar, PrintLabelsDialog, hasLabelFields, lineDisplayName, lineHighlightClass,
@@ -535,13 +536,20 @@ function HandoverScreen({ order, onBack }: { order: QueueOrder; onBack: () => vo
   const [done, setDone] = useState(false)
   const [count, setCount] = useState(0)
   const [deliveredAt, setDeliveredAt] = useState<Date | null>(null)
+  // ClickUp 123ru7v2cc2: the order was edited in Shopify after packing — the server refuses the hand-over.
+  const [refusal, setRefusal] = useState<{ en: string; ar?: string } | null>(null)
   const BackIcon = i18n.language === 'ar' ? ArrowRight : ArrowLeft
 
   async function confirm() {
     if (confirming) return
     setConfirming(true)
     try {
-      const { data } = await api<{ deliveredPieces: number }>(`/fulfill/${order.id}/handover`, { method: 'POST' })
+      const { data, status } = await api<{ deliveredPieces: number }>(`/fulfill/${order.id}/handover`, { method: 'POST' })
+      const refused = data as unknown as { code?: string; message_en?: string; message_ar?: string } | null
+      if (status === 409 && refused?.code === 'REPACK_NEEDED') {
+        setRefusal({ en: refused.message_en ?? t('fulfill.repackNeededHandover'), ar: refused.message_ar })
+        return
+      }
       setCount(data.deliveredPieces)
       setDeliveredAt(new Date())
       setDone(true)
@@ -604,9 +612,15 @@ function HandoverScreen({ order, onBack }: { order: QueueOrder; onBack: () => vo
               Kept as raw <button> so py-5 is not overridden by the Button component's
               size-based padding. btn-brand is a DS class (no hardcoded hex).
             */}
+            {refusal && (
+              <div role="alert" data-testid="handover-repack-needed"
+                   className="rounded-lg border border-danger/30 bg-danger/10 px-4 py-3 text-body font-semibold text-danger">
+                {(i18n.language.startsWith('ar') ? refusal.ar : undefined) || refusal.en}
+              </div>
+            )}
             <button
               onClick={confirm}
-              disabled={confirming}
+              disabled={confirming || refusal !== null}
               className="btn-brand btn text-body w-full py-5"
             >
               {confirming ? '…' : t('fulfill.handoverConfirm')}
@@ -800,6 +814,9 @@ function QueueView({
           </button>
         </div>
       </div>
+
+      {/* ClickUp 123ru7v2cc2: reloads with the queue (page load, back from packing, after an unpack). */}
+      <div className="mb-5 empty:hidden"><RepackBanner refreshKey={queue} /></div>
 
       {onTabChange && (
         <div className="mb-5">

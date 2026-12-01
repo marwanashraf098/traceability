@@ -1216,6 +1216,8 @@ public class FulfillService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                 "Order must be in 'self_pickup_pending' to confirm handover (current: " + status + ")");
         }
+        // ClickUp 123ru7v2cc2: edited in Shopify after packing and the box no longer matches — never hand it over.
+        if (RepackNeeded.needsRepack(jdbc, tenantId, orderId)) throw RepackNeededException.handOver();
 
         List<String> pieceIds = jdbc.queryForList(
             "SELECT a.piece_id FROM allocations a " +
@@ -1500,9 +1502,15 @@ public class FulfillService {
      * One transaction, order row locked first; any refusal is thrown before a write, and a ledger StateConflict
      * rolls the whole order back. No Shopify write (packing never changed Shopify) and no Bosta call (Mode B — the
      * COD stays the merchant's to update in Bosta). Owner / manager only (FulfillController).
+     *
+     * {@code actorIsWorker}: a worker may unpack ONLY an order that needs a repack (ClickUp 123ru7v2cc2, approved
+     * 2026-12-01 — RepackNeeded.needsRepack, checked under the order lock); anything else is 403, nothing changed.
+     * Owner / manager: unchanged. (The 4-argument overload below is the owner / manager call; it sits after this
+     * method so OrderStatusBackwardWriteGuardTest finds the backward write inside the first unpackOrder.)
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public UnpackOrderResult unpackOrder(UUID orderId, UUID actorUserId, String reasonCode, String note) {
+    public UnpackOrderResult unpackOrder(UUID orderId, UUID actorUserId, String reasonCode, String note,
+                                         boolean actorIsWorker) {
         UUID tenantId = TenantContext.require();
         String reason = reasonCode == null || reasonCode.isBlank() ? null : reasonCode.trim();
         String cleanNote = note == null || note.isBlank() ? null : note.strip();
@@ -1528,6 +1536,10 @@ public class FulfillService {
             "FROM warehouse_orders WHERE id = ? AND tenant_id = ? FOR UPDATE",
             orderId, tenantId);
         if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Order not found");
+        if (actorIsWorker && !RepackNeeded.needsRepack(jdbc, tenantId, orderId)) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                "Workers can unpack only an order that was changed in Shopify after packing");
+        }
         Map<String, Object> order = rows.get(0);
         String number = (String) order.get("number");
         String n = number != null ? number : orderId.toString().substring(0, 8);
@@ -1696,6 +1708,12 @@ public class FulfillService {
         auditService.record(actorUserId, "order_unpacked", "order", orderId.toString(), audit);
 
         return new UnpackOrderResult(orderId, number, pieceIds.size(), status, "new", selfPickup);
+    }
+
+    /** Owner / manager unpack — {@link #unpackOrder(UUID, UUID, String, String, boolean)} with actorIsWorker false. */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public UnpackOrderResult unpackOrder(UUID orderId, UUID actorUserId, String reasonCode, String note) {
+        return unpackOrder(orderId, actorUserId, reasonCode, note, false);
     }
 
     private static final Set<String> UNPACKABLE_STATUSES = Set.of("packed", "awaiting_pickup", "self_pickup_pending", "cancelled");
