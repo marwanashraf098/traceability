@@ -58,6 +58,15 @@ public class FulfillmentTrackingCapture {
         this.genericLegs = genericLegs;
     }
 
+    /** S1 (123ru7v34j5): the one-shot Bosta check of a leg whose Shopify fulfillment was cancelled. Absent when built
+     *  by hand (no check). */
+    private com.traceability.integrations.bosta.CancelledFulfillmentLegCheckJob cancelCheck;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setCancelCheck(com.traceability.integrations.bosta.CancelledFulfillmentLegCheckJob cancelCheck) {
+        this.cancelCheck = cancelCheck;
+    }
+
     /**
      * Upserts the payload's tracking rows, then (2026-10-03) enqueues a Bosta link job — after
      * commit, deterministic id — for every 'bosta' row of the order that isn't cancelled, has never
@@ -73,7 +82,9 @@ public class FulfillmentTrackingCapture {
         if (orderId == null) return 0;
         // Non-Bosta couriers G1 (V169): everything generic is behind the per-tenant flag (default off).
         boolean generic = GenericShipments.enabled(jdbc, tenantId);
+        Set<String> cancelledBefore = cancelledBosta(tenantId, orderId);
         int rows = upsert(tenantId, orderId, payload, generic);
+        checkNewlyCancelled(tenantId, orderId, cancelledBefore);
         if (generic) {
             GenericShipments.onFulfillments(jdbc, tenantId, orderId, payload,
                 FulfillmentTrackingCapture::carrierClass, f -> List.copyOf(trackingNumbers(f)));
@@ -93,6 +104,34 @@ public class FulfillmentTrackingCapture {
             String.class, tenantId, orderId);
         for (String tn : toLink) linkService.enqueueAfterCommit(tenantId, orderId, tn);
         return rows;
+    }
+
+    /** The order's Bosta tracking numbers whose fulfillment is already 'cancelled' (before this payload). */
+    private Set<String> cancelledBosta(UUID tenantId, UUID orderId) {
+        return new LinkedHashSet<>(jdbc.queryForList(
+            "SELECT tracking_number FROM order_fulfillment_tracking WHERE tenant_id = ? AND order_id = ? " +
+            "  AND carrier_class = 'bosta' AND lower(coalesce(fulfillment_status, '')) = 'cancelled'",
+            String.class, tenantId, orderId));
+    }
+
+    /**
+     * S1 (ClickUp 123ru7v34j5): a Bosta fulfillment that TURNED cancelled with this payload, whose number is a live
+     * Bosta forward leg of the order (CancelledFulfillmentLegCheckJob.CANDIDATE_LEG_SQL) → one read-only Bosta check,
+     * enqueued after commit. A row already cancelled before (a replayed webhook) never enqueues again.
+     */
+    private void checkNewlyCancelled(UUID tenantId, UUID orderId, Set<String> cancelledBefore) {
+        if (cancelCheck == null) return;
+        List<Map<String, Object>> legs = jdbc.queryForList(
+            "SELECT s.id AS shipment_id, t.tracking_number, t.shopify_fulfillment_id FROM order_fulfillment_tracking t " +
+            "JOIN shipments s ON s.tenant_id = t.tenant_id AND s.order_id = t.order_id AND s.tracking_number = t.tracking_number " +
+            "WHERE t.tenant_id = ? AND t.order_id = ? AND t.carrier_class = 'bosta' " +
+            "  AND lower(coalesce(t.fulfillment_status, '')) = 'cancelled' " +
+            "  AND " + com.traceability.integrations.bosta.CancelledFulfillmentLegCheckJob.CANDIDATE_LEG_SQL,
+            tenantId, orderId);
+        for (Map<String, Object> l : legs) {
+            if (cancelledBefore.contains((String) l.get("tracking_number"))) continue;
+            cancelCheck.enqueueAfterCommit(tenantId, (UUID) l.get("shipment_id"), (String) l.get("shopify_fulfillment_id"));
+        }
     }
 
     /**

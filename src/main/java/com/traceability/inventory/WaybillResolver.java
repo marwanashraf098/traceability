@@ -53,6 +53,9 @@ public class WaybillResolver {
     public enum NotPackable {
         /** The scanned forward leg was confirmed deleted in Bosta (deleted-in-Bosta slice 4). */
         DELETED_IN_BOSTA,
+        /** S1 (123ru7v34j5): Bosta answered "Delivery not found" for the scanned forward leg (suspected, not yet
+         *  confirmed) — never packed until a lookup finds it again. */
+        SUSPECTED_IN_BOSTA,
         /** V202: Shopify replaced this waybill with a new one (a tracking edit) — the new waybill opens the order. */
         REPLACED_IN_SHOPIFY,
         /** The scanned forward leg is terminated / cancelled. */
@@ -79,6 +82,12 @@ public class WaybillResolver {
     public record Resolution(Code code, UUID orderId, String orderNumber, UUID shipmentId,
                              String trackingNumber, String who, Instant at, String detail,
                              String state, String messageEn, String messageAr) {}
+
+    /** S1 (123ru7v34j5): the worker copy for a waybill Bosta may have deleted (suspected) — every pack path uses it. */
+    public static final String SUSPECTED_IN_BOSTA_EN =
+        "Bosta may have deleted this waybill — put it to one side and give it to a manager.";
+    public static final String SUSPECTED_IN_BOSTA_AR =
+        "قد تكون Bosta حذفت هذه البوليصة — ضعها جانباً وسلّمها للمدير.";
 
     private final JdbcTemplate jdbc;
     private final int          lookbackDays;
@@ -123,6 +132,7 @@ public class WaybillResolver {
         List<Map<String, Object>> rows = jdbc.queryForList(
             "SELECT s.id AS shipment_id, s.shipment_leg, s.internal_state::text AS state, s.created_at AS s_created, " +
             "       " + com.traceability.integrations.bosta.BostaDeletionService.deletedSql("s") + " AS deleted_in_bosta, " +
+            "       " + com.traceability.integrations.bosta.BostaDeletionService.suspectedOrDeletedSql("s") + " AS suspected_in_bosta, " +
             "       (SELECT n.tracking_number FROM shipments n WHERE n.id = s.superseded_by_shipment_id) AS replaced_by, " +
             "       o.id AS order_id, o.number, o.status::text AS status, o.cancel_requested_at, " +
             "       o.raw ->> 'cancelled_at' AS shopify_cancelled_at, o.on_hold, o.is_self_pickup, " +
@@ -297,6 +307,12 @@ public class WaybillResolver {
             return np(NotPackable.ALREADY_MOVING, moved, orderId, number, shipmentId, tn,
                 "The shipment for " + label + " has already moved (Bosta: " + moved + "). It can't be packed again.",
                 "شحنة الطلب " + label + " تحركت بالفعل (Bosta: " + moved + "). لا يمكن تغليفها مرة أخرى.");
+        }
+        // S1 (123ru7v34j5): a live-looking ('created', never moved) Bosta waybill that Bosta answered "Delivery not
+        // found" for — suspected, not confirmed. The pickable gate still admits it (state-based, untouched); refused here.
+        if (Boolean.TRUE.equals(r.get("suspected_in_bosta"))) {
+            return np(NotPackable.SUSPECTED_IN_BOSTA, state, orderId, number, shipmentId, tn,
+                SUSPECTED_IN_BOSTA_EN, SUSPECTED_IN_BOSTA_AR);
         }
         // S3c: the queue's set — the gate minus held / ended exchange shadows, or a released shadow at 'confirmed'.
         Boolean gate = jdbc.queryForObject(

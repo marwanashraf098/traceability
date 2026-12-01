@@ -594,6 +594,10 @@ public class BostaFulfillmentLinkService {
             if (old != null) oldState = old.stateCode();
         } catch (DeliveryNotFoundException e) {
             oldState = null;   // not found is not a confirmation (BostaDeletionService needs two, with a positive control)
+            // S1: but it is an observation — the old leg becomes suspected (never packed / handed over / printed) and
+            // the suspect queue confirms it the normal way. observeNotFound's own guard skips a replaced leg.
+            BostaDeletionService deletion = deletionProvider != null ? deletionProvider.getIfAvailable() : null;
+            if (!dryRun && deletion != null) deletion.observeNotFound(tenantId, sup.legId());
         } catch (BostaRateLimitException e) {
             if (!dryRun) markRetry(tenantId, orderId, tn, "rate limited", e.getRetryAfterSeconds(), false);
             return "rate limited by Bosta";
@@ -639,6 +643,15 @@ public class BostaFulfillmentLinkService {
 
     /** Tests only: replace the headroom check. */
     public void setD2Headroom(java.util.function.Predicate<String> headroom) { this.d2Headroom = headroom; }
+
+    /** S1 (123ru7v34j5): D2's "Delivery not found" on the OLD leg is recorded as an observation. Lazy (no cycle);
+     *  absent when built by hand (nothing recorded, as before). */
+    private org.springframework.beans.factory.ObjectProvider<BostaDeletionService> deletionProvider;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setDeletion(org.springframework.beans.factory.ObjectProvider<BostaDeletionService> deletion) {
+        this.deletionProvider = deletion;
+    }
 
     /** Bosta 48 Terminated, 49 Canceled, 104 Archived — the old delivery ended before anyone had it. */
     static final java.util.Set<Integer> ENDED_CODES = java.util.Set.of(48, 49, 104);

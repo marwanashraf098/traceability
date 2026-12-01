@@ -689,6 +689,12 @@ public class FulfillService {
             return ScanResult.rejected("ALREADY_SHIPPED",
                 "This order's shipment has already left 'created' — pick/pack is no longer possible");
         }
+        // 0'. S1 (123ru7v34j5): its Bosta waybill is suspected / confirmed deleted in Bosta — never packed.
+        String inBosta = waybillInBosta(orderId, tenantId);
+        if (inBosta != null) {
+            WaybillInBostaException e = WaybillInBostaException.of(inBosta);
+            return ScanResult.rejectedLocalized(e.errorCode(), e.messageEn(), e.messageAr());
+        }
         // 0a. C2: a Lookup exchange's replacement is never picked — its piece is reserved when the exchange is made
         //     and hands over when the tracking number is entered.
         if (isUnpickableLookupReplacement(orderId, tenantId)) {
@@ -1014,6 +1020,9 @@ public class FulfillService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                 "This order's shipment has already left 'created' — cannot complete picking");
         }
+        // S1 (123ru7v34j5): same refusal as scan() — nothing packs on a suspected / deleted Bosta waybill.
+        String inBosta = waybillInBosta(orderId, tenantId);
+        if (inBosta != null) throw WaybillInBostaException.of(inBosta);
         if (isUnpickableLookupReplacement(orderId, tenantId)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, NOT_PICKABLE_MESSAGE);
         }
@@ -1792,6 +1801,30 @@ public class FulfillService {
 
     private boolean hasEverShippedPastCreated(UUID orderId, UUID tenantId) {
         return OrderLineFreeze.hasShippedPastCreated(jdbc, orderId, tenantId);
+    }
+
+    /**
+     * S1 (ClickUp 123ru7v34j5): the order's newest forward leg (created_at, id only as the tie-break) is a Bosta waybill
+     * confirmed deleted ({@link PackSessionStore#WAYBILL_DELETED_IN_BOSTA}) or suspected deleted
+     * ({@link PackSessionStore#WAYBILL_SUSPECTED_IN_BOSTA}) in Bosta — never packed; else null. A self-pickup order
+     * doesn't ship on a waybill and is never refused here. Reads BostaDeletionService's ONE definitions; the pickable
+     * gate itself is untouched.
+     */
+    private String waybillInBosta(UUID orderId, UUID tenantId) {
+        List<Map<String, Object>> leg = jdbc.queryForList(
+            "SELECT s.provider::text AS provider, " +
+            "       " + com.traceability.integrations.bosta.BostaDeletionService.deletedSql("s") + " AS deleted, " +
+            "       " + com.traceability.integrations.bosta.BostaDeletionService.suspectedOrDeletedSql("s") + " AS suspected " +
+            // shipments only: a self-pickup order never has a forward leg (prod 2026-12-01: 0 with a Bosta one),
+            // so "no Bosta forward leg → null" already leaves it alone
+            "FROM shipments s " +
+            "WHERE s.order_id = ? AND s.tenant_id = ? AND s.shipment_leg = 'forward' " +
+            "ORDER BY s.created_at DESC, s.id DESC LIMIT 1",
+            orderId, tenantId);
+        if (leg.isEmpty() || !"bosta".equals(leg.get(0).get("provider"))) return null;
+        if (Boolean.TRUE.equals(leg.get(0).get("deleted"))) return PackSessionStore.WAYBILL_DELETED_IN_BOSTA;
+        if (Boolean.TRUE.equals(leg.get(0).get("suspected"))) return PackSessionStore.WAYBILL_SUSPECTED_IN_BOSTA;
+        return null;
     }
 
     /**
