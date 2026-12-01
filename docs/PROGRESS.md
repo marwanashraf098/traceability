@@ -7,8 +7,16 @@
 **Damaged pieces on transfers — B1 + B2 + F1 (2026-12-01; branch `feat/transfer-damaged` FROM
 `fix/reconcile-damaged-bucket`, worktree ../traceability-transfer-damaged; MIGRATION V252 (the unpushed
 merge-exchange-requests worktree ALSO uses V252 — whichever merges second renumbers; MigrationVersionGuardTest forbids
-a gap, so V253 with no V252 fails; prod max 251); approved by Marawan 2026-12-01; NOT merged,
-NOT deployed — merge order: fix/reconcile-damaged-bucket first).**
+a gap, so V253 with no V252 fails; prod max 251); approved by Marawan 2026-12-01; MERGED to main 2026-12-01 (after
+fix/reconcile-damaged-bucket), V252 free on main and prod at merge time; NOT deployed. merge-exchange-requests must
+renumber to V253).**
+- **Follow-ups (2026-12-01, before merge):** readers of `transfer_pieces.outcome = 'condemned'` / `qty_condemned`:
+  TransferService scan-back + shortfall balance (outstanding math — still damaged correctly counted), getTransfer lines
+  (`qty_still_damaged` apart), bringBackDamagedForBazar + BazarEndService + BazarService (bazar transfers only — damaged
+  never goes to a bazar, and `= 'condemned'` excludes returned_damaged anyway); no vendor-loss report reads
+  `attributed_to` yet (writers only). The one mislabel was the frontend TransferDetail "Condemned" column — it now shows
+  qty_condemned − qty_still_damaged + "+ N still damaged" (transferDetailDamaged.test.tsx dd1–dd3). DemoSeeder writes
+  condition 'damaged' for damaged pieces (DemoSeederDamagedConditionTest). Reconcile header → "Condemned / lost".
 - **V252:** `transfer_pieces.status_at_send` (CHECK available | damaged, NULL = before V252) + outcome CHECK gains
   `returned_damaged`. No RLS change (table already ENABLE + FORCE, plain grants).
 - **Ledger:** `damaged:out_on_transfer`, one caller `TransferService.claimAndSend` (the full overload, `sentDamaged`),
@@ -35,8 +43,8 @@ NOT deployed — merge order: fix/reconcile-damaged-bucket first).**
   round trip counts in that location's "At location" (it is physically there). One-way refused, so no transferred_out
   damaged piece exists.
 - **Repair script:** `scripts/ops/2026-12-01-damaged-condition-repair.sql` (dry run; `-v apply=yes`). Prod count
-  2026-12-01 (read-only): Nuvira 54, storm-eg 3, marwan 2, Traced Demo Store 2 = 61. NOT run. Note: DemoSeeder.reseed
-  recreates the demo's condemned pieces with condition good (fixture; not changed).
+  2026-12-01 (read-only): Nuvira 54, storm-eg 3, marwan 2, Traced Demo Store 2 = 61. NOT run. DemoSeeder now seeds
+  damaged pieces with condition damaged (follow-up).
 - **Tests:** TransferDamagedTest s1–s12, TransferDamagedGuardTest g1–g3, DamagedConditionRepairScriptTest c1–c2;
   frontend transferDamaged.test.tsx td1–td5, transferDamagedLayout.browser.test.tsx (Chromium + WebKit, EN + AR).
   Existing tests edited: only MigrationSmokeTest (250 → 251) and NotTracedBackfillTest (195 → 196), pre-approved.
