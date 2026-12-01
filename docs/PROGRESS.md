@@ -4,6 +4,26 @@
 
 ## Current state
 
+**PROD INCIDENT fix — every portal exchange refused with the generic 400 (2026-12-01; branch `fix/portal-submit-400` from
+main 174e358b, worktree ../traceability-portal-fix; NO migration; prod rolled back to 0e5b0ed3 with V253 applied; NOT merged,
+NOT deployed).** Root cause: `PortalController.parseSubmitBody` (the hand parser behind /quote, /requests and
+/requests/{reference}/items) built each line with the old 5-arg `SubmitLine` and dropped the line's own
+`replacementVariantId`; PR #11's portal sends the replacement on the line for every Bosta-order exchange → no replacement
+→ InvalidSubmission (quoteInTenant swap == null / validExchanges replacement == null). Refunds and the old single-item
+shape were unaffected. Why it shipped: every PR #11 backend test called PortalService with Java records (never the
+controller parser), MergeExchangeRequestsTest ran with fees off (never /quote), frontend tests mock fetch.
+- **Fix:** the parser reads the per-line replacement. **Reason codes:** every InvalidSubmission carries a code (18:
+  ITEMS_INVALID, ITEM_NOT_AVAILABLE, REPLACEMENT_MISSING / _NOT_ALLOWED / _OUT_OF_STOCK, EXCHANGE_TOO_MANY_ITEMS /
+  _MIXED_KINDS / _NOT_OFFERED / _PRICE_BLOCKED, AREA_INVALID, ADDRESS_INVALID, PHOTOS_INVALID, EMAIL_INVALID,
+  NOTE_TOO_LONG, REFUND_METHOD_INVALID, REFUND_DETAILS_INVALID, ORDER_NOT_ELIGIBLE, REQUEST_UNREADABLE); the token-gated
+  400 body is `{message (unchanged generic), code}`; the portal shows `errors.invalidCode.<code>` (EN + AR), unknown / none
+  → the generic line. The UNAUTHENTICATED lookup is unchanged: every miss is the one generic 404 body, no code.
+- **Tests:** PortalBothCouriersSubmitTest (e1 end to end over HTTP on a both-couriers, fees-on tenant: refund, exchange
+  line / request replacement, 2 items, add-to-open-exchange; e2 codes; e3 lookup misses identical, no code);
+  portalRefusalCode.test.tsx (EN, AR RTL, unknown code, AR copy complete). Reverts red: parser, code in 400, banner.
+  Existing test edited (approved): PortalRequestsTest — the two exact 400-body assertions now include the exact code.
+- **Rule for the future:** a portal endpoint test must go through the controller with the JSON the bundle sends.
+
 **Merge exchange requests S1 + S2 + close fixes A/B/C (ClickUp 123ru7v3ptb / 123ru7v3ptc; 2026-12-01; branch
 `feat/merge-exchange-requests` from origin/main 7ef3bdc7, worktree ../traceability-merge-exchanges; MIGRATION V253 (renumbered from V252 —
 feat/transfer-damaged merged V252 first; prod at V251, the next deploy applies V252 then V253); PR #11, rebased onto

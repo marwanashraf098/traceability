@@ -236,7 +236,9 @@ export type Failure = 'notFound' | 'throttled' | 'unauthorized' | 'invalid' | 'c
   | 'decided'
 
 export type Outcome<T> = { ok: true; data: T }
-  | { ok: false; failure: Failure; status: number; date?: string; retryAfter?: number }
+  | { ok: false; failure: Failure; status: number; date?: string; retryAfter?: number
+      /** A 400's reason (2026-12-01): ITEMS_INVALID, ITEM_NOT_AVAILABLE, REPLACEMENT_MISSING, … — shown per language. */
+      code?: string }
 
 /** P4d — seconds to wait after a BUSY answer when Retry-After is missing or unreadable. */
 export const BUSY_DEFAULT_SECONDS = 60
@@ -262,8 +264,13 @@ export function retryAfterSeconds(header: string | null): number {
   return BUSY_DEFAULT_SECONDS
 }
 
-function fail<T>(failure: Failure, status: number): Outcome<T> {
-  return { ok: false, failure, status }
+function fail<T>(failure: Failure, status: number, code?: string): Outcome<T> {
+  return code ? { ok: false, failure, status, code } : { ok: false, failure, status }
+}
+
+/** The reason code of a 400 body, when the server sent one. */
+function invalidCode(body: unknown): string | undefined {
+  return isObject(body) && typeof body.code === 'string' ? body.code : undefined
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -386,7 +393,7 @@ export async function submit(
     }
     if (status === 401) return fail('unauthorized', status)
     if (status === 409) return fail('conflict', status)
-    if (status === 400) return fail('invalid', status)
+    if (status === 400) return fail('invalid', status, invalidCode(body))
     if (status === 429) return fail('throttled', status)
     return fail('error', status)
   } catch {
@@ -418,7 +425,7 @@ export async function addItems(slug: string, token: string, reference: string, r
     if (status === 409 && isObject(body) && body.code === 'REQUEST_ALREADY_DECIDED') return fail('decided', status)
     if (status === 401) return fail('unauthorized', status)
     if (status === 409) return fail('conflict', status)
-    if (status === 400) return fail('invalid', status)
+    if (status === 400) return fail('invalid', status, invalidCode(body))
     if (status === 429) return fail('throttled', status)
     return fail('error', status)
   } catch {

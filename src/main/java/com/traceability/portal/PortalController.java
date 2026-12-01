@@ -115,8 +115,7 @@ public class PortalController {
                 case CREATED      -> ResponseEntity.status(HttpStatus.CREATED).body(r.body());
                 case UNAUTHORIZED -> ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                                          .body(Map.<String, Object>of("message", UNAUTHORIZED_MESSAGE));
-                case INVALID      -> ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                                         .body(Map.<String, Object>of("message", INVALID_MESSAGE));
+                case INVALID      -> ResponseEntity.status(HttpStatus.BAD_REQUEST).body(invalid(r.body()));
                 case CONFLICT     -> ResponseEntity.status(HttpStatus.CONFLICT)
                                          .body(Map.<String, Object>of("message", CONFLICT_MESSAGE));
             })
@@ -140,8 +139,7 @@ public class PortalController {
                 case OK              -> ResponseEntity.ok(r.body());
                 case UNAUTHORIZED    -> ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                                             .body(Map.<String, Object>of("message", UNAUTHORIZED_MESSAGE));
-                case INVALID         -> ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                                            .body(Map.<String, Object>of("message", INVALID_MESSAGE));
+                case INVALID         -> ResponseEntity.status(HttpStatus.BAD_REQUEST).body(invalid(r.body()));
                 case ALREADY_DECIDED -> ResponseEntity.status(HttpStatus.CONFLICT).body(r.body());
                 case CONFLICT        -> ResponseEntity.status(HttpStatus.CONFLICT)
                                             .body(Map.<String, Object>of("message", CONFLICT_MESSAGE));
@@ -166,8 +164,7 @@ public class PortalController {
                 case OK           -> ResponseEntity.ok(r.body());
                 case UNAUTHORIZED -> ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                                         .body(Map.<String, Object>of("message", UNAUTHORIZED_MESSAGE));
-                case INVALID      -> ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                                        .body(Map.<String, Object>of("message", INVALID_MESSAGE));
+                case INVALID      -> ResponseEntity.status(HttpStatus.BAD_REQUEST).body(invalid(r.body()));
             })
             .orElseGet(() -> ResponseEntity.notFound().build());
     }
@@ -197,8 +194,7 @@ public class PortalController {
                 case OK           -> ResponseEntity.ok(r.body());
                 case UNAUTHORIZED -> ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                                         .body(Map.<String, Object>of("message", UNAUTHORIZED_MESSAGE));
-                case INVALID      -> ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                                        .body(Map.<String, Object>of("message", INVALID_MESSAGE));
+                case INVALID      -> ResponseEntity.status(HttpStatus.BAD_REQUEST).body(invalid(r.body()));
             })
             .orElseGet(() -> ResponseEntity.notFound().build());
     }
@@ -218,8 +214,12 @@ public class PortalController {
                 // P3: the uploaded photos of this line (claimed by the submission).
                 List<UUID> photoIds = new ArrayList<>();
                 for (JsonNode pid : l.path("photoIds")) photoIds.add(UUID.fromString(pid.asText()));
+                // 2026-12-01 (prod incident, main 174e358b): a multi-item exchange line carries its own replacement —
+                // read it here, or every Bosta exchange from the portal arrives without one (generic 400).
+                UUID lineReplacement = l.hasNonNull("replacementVariantId")
+                    ? UUID.fromString(l.get("replacementVariantId").asText()) : null;
                 lines.add(new PortalService.SubmitLine(variantId, quantity, l.path("reasonCode").asText(null), orderItemId,
-                    photoIds));
+                    photoIds, lineReplacement));
             }
             String email = n.hasNonNull("email") ? n.get("email").asText() : null;
             String note  = n.hasNonNull("note")  ? n.get("note").asText()  : null;
@@ -243,6 +243,16 @@ public class PortalController {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /**
+     * The 400 body: the generic message (unchanged) plus, since 2026-12-01, the reason {@code code} the portal shows in
+     * the customer's language (PortalService codes: ITEMS_INVALID, ITEM_NOT_AVAILABLE, REPLACEMENT_MISSING, …).
+     */
+    static Map<String, Object> invalid(Map<String, Object> body) {
+        Object code = body == null ? null : body.get("code");
+        return code == null ? Map.<String, Object>of("message", INVALID_MESSAGE)
+                            : Map.<String, Object>of("message", INVALID_MESSAGE, "code", code);
     }
 
     private static String text(JsonNode n, String field) {
