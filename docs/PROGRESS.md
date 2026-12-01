@@ -265,7 +265,10 @@ don't set pieces.condition. Decisions approved 2026-12-01 → build `feat/transf
 
 **Kashier billing S3 — webhook receiver, RECORDS ONLY (2026-12-01; branch `feat/kashier-s3-webhook` from origin/main
 9f2e53d9; MIGRATION V254 (free on origin/main and every remote branch; prod at V253 per this file — not queried);
-approved by Marawan 2026-12-01; rebased onto 1afc5897 and MERGED (fast-forward) to main 2026-12-01; NOT deployed).**
+approved by Marawan 2026-12-01; rebased onto 1afc5897 and MERGED (fast-forward) to main 2026-12-01 as 2e159a0f;
+**Deployed 2026-12-01** ~17:50 Cairo — prod check clean: V254 applied; billing_webhook_events RLS enabled + forced with
+tenant_isolation; app_user INSERT / SELECT + UPDATE (event, verify_result, verified_at) only; 0 rows; jobs normal;
+billing off).**
 See CLAUDE.md "Billing (Kashier)" S3 paragraph. **Deploy notes:** V254 adds one table (billing_webhook_events); billing
 is off → the endpoint answers 404; no env changes.
 - **New:** `billing.kashier.MerchantOrderIds` (`trc-` + base32 tenant + `-` + base32 attempt, 57 chars, lowercase —
@@ -293,7 +296,10 @@ is off → the endpoint answers 404; no env changes.
   run, only ExchangeBackfillTest red (expected), 0 errors, 4 skipped. After the rebase (main gained Bosta S1 — no
   migration, no SecurityConfig change, so no full rerun): the 21 S3 tests, MigrationSmokeTest, NotTracedBackfillTest,
   RlsCoverageTest, PortalOrderLeakTest, ShadowOrderLeakTest, KashierClientTest — 152 run, all green.
-- **Next up:** deploy (Marawan; billing stays off) → S4.
+- **Open follow-ups:** (a) agreement `numberOfPayments` = 60 — settle it with `KashierContractCheck` and a new TEST
+  key before S4 (and confirm the Kashier-Hash over "999.00"); (b) Kashier pending: live non-3DS enablement, webhook IPs,
+  `session_expired` signing, decline test path.
+- **Next up:** S4 (not started).
 
 **Kashier billing S2 — Kashier client, test mode, no callers (2026-12-01; branch `feat/kashier-s2-client` from
 origin/main e42374f4, worktree ../traceability-kashier-s2; NO migration; approved by Marawan 2026-12-01 with the
