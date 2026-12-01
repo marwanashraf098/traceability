@@ -780,6 +780,10 @@ export interface PieceLookupResult {
   /** Sold pieces only: true when the sale was a Lookup "Sold" (reversible with Not sold) — never for a
    *  transfer's off-book sale. Server-computed; absent on every other status. */
   canUndoSold?: boolean
+  /** B1: out on a transfer it left damaged (present only then). */
+  sentDamaged?: boolean
+  /** B3: damaged at another location, taken there by a one-way move (present only then). */
+  damagedAway?: boolean
   /** C2 — Lookup's Exchange is offered (available piece, store ships with its own courier, no Bosta account). */
   canExchange?: boolean
   /** C2 — the piece is reserved to this Lookup exchange (its return request). */
@@ -1683,6 +1687,8 @@ export interface InventoryLocationStock {
   /** null for a location other than the main warehouse (onHand = pieces physically there). */
   available: number | null
   onHand: number
+  /** B3: damaged pieces there (a non-main location; absent when none) — never in onHand. */
+  damaged?: number
 }
 
 export interface InventoryVariantMovement {
@@ -3310,6 +3316,8 @@ export interface TransferScanResult {
   variantId: string | null
   lineId: string | null
   qtyOut: number
+  /** B1: the piece left damaged (present only then). */
+  sentDamaged?: boolean
 }
 
 export function scanOutTransferPiece(transferId: string, barcode: string, relayEventId?: string) {
@@ -3335,6 +3343,8 @@ export interface ReturnablePiece {
   sku: string | null
   variant_title: string
   product_title: string
+  /** B3: a damaged piece a one-way move took there (present only then). */
+  damaged?: boolean
 }
 
 /** transferred_out pieces sitting at the given (non-fulfillment) location — the Return
@@ -3352,6 +3362,8 @@ export interface TransferScanBackResult {
   barcode: string | null
   variantId: string | null
   outcome: string | null
+  /** B2: the piece had left damaged — returned_good reads "Back good", returned_damaged "Still damaged". */
+  sentDamaged?: boolean
 }
 
 export function scanBackTransferPiece(transferId: string, barcode: string, condition: TransferCondition, relayEventId?: string) {
@@ -3396,6 +3408,10 @@ export interface TransferLine {
   qty_condemned: number
   qty_sold: number
   qty_lost: number
+  /** B1/B2: pieces of this line that left damaged; of them, still outstanding; back still damaged (inside qty_condemned). */
+  qty_sent_damaged?: number
+  outstanding_sent_damaged?: number
+  qty_still_damaged?: number
   /** Q1b: this line's scans (out and back) that came from a paired phone. */
   phone_scans?: number
 }
@@ -3820,6 +3836,20 @@ export interface ReturnCase {
   duplicate?: boolean
   /** S2: S rows only — the read-only Shopify block. */
   shopify?: ShopifyReturnView
+  /** Merge exchange requests (2026-12-01) — a requested request whose order has 2+ requested requests. Absent otherwise. */
+  sameOrderRequests?: SameOrderRequests
+  /** Merge exchange requests — another exchange of the same order is already approved / booked (its reference). */
+  sameOrderBooked?: string
+}
+
+/** Merge exchange requests — the requested requests of one order and whether they can be approved as one. */
+export interface SameOrderRequests {
+  count: number
+  requestIds: string[]
+  references: string[]
+  canApproveTogether: boolean
+  /** A MERGE_* code — present only when canApproveTogether is false. */
+  blockedReason?: string
 }
 
 export interface ReturnCasePage { items: ReturnCase[]; nextCursor: string | null }
@@ -3869,6 +3899,8 @@ export type ReturnRequestStatus =
 
 /** Step 4d-1 — why a request was closed without a refund. */
 export type ReturnRequestCloseReason = 'no_refund' | 'rest_not_coming' | 'other' | 'exchange_failed' | 'nothing_owed'
+  /** Merge exchange requests — combined into another request (never a rejection). */
+  | 'merged'
 
 /** Step 4c-3 — the Bosta return pickup booking (null = never attempted). */
 export type BookingStatus = 'pending' | 'booked' | 'failed' | 'failed_ambiguous' | 'needs_review'
@@ -4131,6 +4163,39 @@ export interface ReturnRequestDetail {
   bookNowAvailable?: boolean
   /** Shopify-native returns S5a — the request's Shopify return. Absent when the feature doesn't apply. */
   shopifySync?: ShopifySyncState
+  /** Merge exchange requests (2026-12-01) — every key below is absent when it doesn't apply. */
+  sameOrderRequests?: SameOrderRequests
+  sameOrderBooked?: string
+  /** This request was combined into another one (closeReason 'merged'). */
+  mergedInto?: { id: string; reference: string }
+  /** References of the requests combined into this one. */
+  mergedFrom?: string[]
+  /** The ended exchange's replacement order that couldn't be cancelled (already packed / with the courier). */
+  replacementToCancel?: { orderId: string; number: string }
+  /** A Bosta waybill the merchant must cancel in Bosta (Traced can't). */
+  bostaWaybillToCancel?: string
+}
+
+/** Merge exchange requests — GET /return-requests/{id}/approve-together (the confirm dialog). */
+export interface ApproveTogetherPreview extends SameOrderRequests {
+  requests: Array<{ id: string; reference: string; type: string; items: number; createdAt: string }>
+  survivorReference: string
+  amounts?: { currency: string; fee: string; priceDifference: string; collect: string; customerOwed: string }
+}
+
+export function getApproveTogether(id: string) {
+  return transferCommandRequest<ApproveTogetherPreview>(`/return-requests/${id}/approve-together`, { method: 'GET' })
+}
+
+/** Approve the order's requested exchanges as ONE (the oldest survives with every item). */
+export function approveTogether(id: string, requestIds: string[]) {
+  return transferCommandRequest<{ requestId: string; reference: string; mergedReferences: string[] }>(
+    `/return-requests/${id}/approve-together`, { method: 'POST', body: JSON.stringify({ requestIds }) })
+}
+
+/** An ended exchange's replacement order, once unpacked → cancel it (409 REPLACEMENT_LEFT while it isn't). */
+export function cancelReplacementOrder(id: string) {
+  return transferCommandRequest<void>(`/return-requests/${id}/cancel-replacement`, { method: 'POST' })
 }
 
 /** S5a — ShopifyReturnSyncService.detailBlock. */

@@ -179,20 +179,22 @@ class PortalRequestsTest {
         jdbc.update("UPDATE variants SET non_returnable = true WHERE id = ?", a.variant2());
         Order other = deliveredOrder(a, "#4002", "01044440002", 1, 0, a.variant2());
 
-        List<ResponseEntity<Map>> failures = List.of(
-            submit("snouts-4b", token, lines(a.variant(), 2, "wrong_size"), null, null),       // above returnable
-            submit("snouts-4b", tokens.issue(a.id(), other.id()), lines(a.variant2(), 1, "damaged"), null, null), // non_returnable
-            submit("snouts-4b", token, lines(unknownVariant, 1, "damaged"), null, null),        // unknown variant
-            submit("snouts-4b", token, lines(a.variant2(), 1, "damaged"), null, null),          // variant not on this order
-            submit("snouts-4b", token, lines(a.variant(), 0, "damaged"), null, null),           // quantity 0
-            submit("snouts-4b", token, lines(a.variant(), 1, "not_a_reason"), null, null),      // bad reason
-            submit("snouts-4b", token, lines(a.variant(), 1, "damaged"), "not-an-email", null), // bad email
-            submit("snouts-4b", token, lines(a.variant(), 1, "damaged"), null, "x".repeat(301)),// note too long
-            submitRaw("snouts-4b", token, "{\"lines\":[{\"variantId\":\"not-a-uuid\",\"quantity\":1}]}"),
-            submitRaw("snouts-4b", token, "{not json"));
-        for (ResponseEntity<Map> r : failures) {
-            assertThat(r.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-            assertThat(r.getBody()).isEqualTo(Map.of("message", INVALID));
+        // 2026-12-01: the generic message stays; each refusal also says why (token-gated — the lookup stays generic).
+        List<Map.Entry<ResponseEntity<Map>, String>> failures = new ArrayList<>();
+        failures.add(Map.entry(submit("snouts-4b", token, lines(a.variant(), 2, "wrong_size"), null, null), "ITEM_NOT_AVAILABLE"));       // above returnable
+        failures.add(Map.entry(submit("snouts-4b", tokens.issue(a.id(), other.id()), lines(a.variant2(), 1, "damaged"), null, null), "ITEM_NOT_AVAILABLE")); // non_returnable
+        failures.add(Map.entry(submit("snouts-4b", token, lines(unknownVariant, 1, "damaged"), null, null), "ITEM_NOT_AVAILABLE"));        // unknown variant
+        failures.add(Map.entry(submit("snouts-4b", token, lines(a.variant2(), 1, "damaged"), null, null), "ITEM_NOT_AVAILABLE"));          // variant not on this order
+        failures.add(Map.entry(submit("snouts-4b", token, lines(a.variant(), 0, "damaged"), null, null), "ITEMS_INVALID"));                // quantity 0
+        failures.add(Map.entry(submit("snouts-4b", token, lines(a.variant(), 1, "not_a_reason"), null, null), "ITEMS_INVALID"));          // bad reason
+        failures.add(Map.entry(submit("snouts-4b", token, lines(a.variant(), 1, "damaged"), "not-an-email", null), "EMAIL_INVALID"));      // bad email
+        failures.add(Map.entry(submit("snouts-4b", token, lines(a.variant(), 1, "damaged"), null, "x".repeat(301)), "NOTE_TOO_LONG"));     // note too long
+        failures.add(Map.entry(submitRaw("snouts-4b", token, "{\"lines\":[{\"variantId\":\"not-a-uuid\",\"quantity\":1}]}"), "REQUEST_UNREADABLE"));
+        failures.add(Map.entry(submitRaw("snouts-4b", token, "{not json"), "REQUEST_UNREADABLE"));
+        assertThat(failures).hasSize(10);
+        for (Map.Entry<ResponseEntity<Map>, String> f : failures) {
+            assertThat(f.getKey().getStatusCode()).as(f.getValue()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(f.getKey().getBody()).as(f.getValue()).isEqualTo(Map.of("message", INVALID, "code", f.getValue()));
         }
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM return_requests WHERE tenant_id = ?", Integer.class, a.id())).isZero();
     }
@@ -250,7 +252,7 @@ class PortalRequestsTest {
         jdbc.update("UPDATE shipments SET delivered_at = now() - interval '45 days' WHERE order_id = ?", o.id());
         ResponseEntity<Map> r = submit("snouts-4b", token, lines(a.variant(), 1, "damaged"), null, null);
         assertThat(r.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(r.getBody()).isEqualTo(Map.of("message", INVALID));
+        assertThat(r.getBody()).isEqualTo(Map.of("message", INVALID, "code", "ORDER_NOT_ELIGIBLE"));
     }
 
     // ── Merchant: approve / reject ─────────────────────────────────────────────

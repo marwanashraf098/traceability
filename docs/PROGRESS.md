@@ -4,6 +4,279 @@
 
 ## Current state
 
+**Open follow-ups (logged in ClickUp, 2026-12-01):**
+- **URGENT:** Bosta state 41 unmapped for EXCHANGE (type 30).
+- Reconcile custody query takes up to 75 s.
+- Portal serves a stale bundle after a deploy.
+- Area guess can pick a district from the wrong city.
+- A single-item exchange writes no `exchange_items`.
+- `PortalOnDemandLookupTest.e1` red on main (whole class; known flake).
+- Frontend `bazarC1` flake (intermittent).
+
+**CLOSED — Damaged pieces on transfers (B1–B3) + Main reconcile damaged-bucket fix: deployed 2026-12-01, live-tested at The Snouts.** Merges fcd9d14e, 19dc81f6, a313444b. Repair script applied (61 rows). Storm's 5 pieces in DAMAGED left as is. Accepted gaps: Shopify damaged bucket on damaged→lost and while damaged away from Main. Branches fix/reconcile-damaged-bucket, feat/transfer-damaged, feat/transfer-damaged-oneway and their worktrees removed.
+
+**PROD INCIDENT fix — every portal exchange refused with the generic 400 (2026-12-01; branch `fix/portal-submit-400` from
+main 174e358b; NO migration; PR #12 MERGED to main 2026-12-01 as a98e893d; DEPLOYED and live-verified 2026-12-01 ~11:45).**
+**Incident window:** prod portal exchanges refused 2026-12-01 10:24 (deploy of 174e358b) → ~11:45 (deploy of a98e893d);
+prod was rolled back to 0e5b0ed3 meanwhile with V253 applied. **Live check (The Snouts):** RR-T9UN77 1-item exchange,
+waybill 6567016883; RR-PPKJQH 2-item exchange, waybill 6643385921 — one EXC order with 2 lines, COD 360 = 350 price
+difference + one 10 fee (fee charged once per request). Worktree ../traceability-portal-fix and branch removed. Root cause: `PortalController.parseSubmitBody` (the hand parser behind /quote, /requests and
+/requests/{reference}/items) built each line with the old 5-arg `SubmitLine` and dropped the line's own
+`replacementVariantId`; PR #11's portal sends the replacement on the line for every Bosta-order exchange → no replacement
+→ InvalidSubmission (quoteInTenant swap == null / validExchanges replacement == null). Refunds and the old single-item
+shape were unaffected. Why it shipped: every PR #11 backend test called PortalService with Java records (never the
+controller parser), MergeExchangeRequestsTest ran with fees off (never /quote), frontend tests mock fetch.
+- **Fix:** the parser reads the per-line replacement. **Reason codes:** every InvalidSubmission carries a code (18:
+  ITEMS_INVALID, ITEM_NOT_AVAILABLE, REPLACEMENT_MISSING / _NOT_ALLOWED / _OUT_OF_STOCK, EXCHANGE_TOO_MANY_ITEMS /
+  _MIXED_KINDS / _NOT_OFFERED / _PRICE_BLOCKED, AREA_INVALID, ADDRESS_INVALID, PHOTOS_INVALID, EMAIL_INVALID,
+  NOTE_TOO_LONG, REFUND_METHOD_INVALID, REFUND_DETAILS_INVALID, ORDER_NOT_ELIGIBLE, REQUEST_UNREADABLE); the token-gated
+  400 body is `{message (unchanged generic), code}`; the portal shows `errors.invalidCode.<code>` (EN + AR), unknown / none
+  → the generic line. The UNAUTHENTICATED lookup is unchanged: every miss is the one generic 404 body, no code.
+- **Tests:** PortalBothCouriersSubmitTest (e1 end to end over HTTP on a both-couriers, fees-on tenant: refund, exchange
+  line / request replacement, 2 items, add-to-open-exchange; e2 codes; e3 lookup misses identical, no code);
+  portalRefusalCode.test.tsx (EN, AR RTL, unknown code, AR copy complete). Reverts red: parser, code in 400, banner.
+  Existing test edited (approved): PortalRequestsTest — the two exact 400-body assertions now include the exact code.
+- **Rule for the future:** a portal endpoint test must go through the controller with the JSON the bundle sends.
+
+**Damaged pieces on one-way moves — B3 (2026-12-01; branch `feat/transfer-damaged-oneway` from origin/main 174e358b,
+worktree ../traceability-transfer-oneway; NO migration (uses V252's status_at_send); approved by Marawan 2026-12-01;
+MERGED to main 2026-12-01, NOT deployed).**
+- **Send:** a one-way move (relocate_out) takes a damaged piece like B1 (claimAndSend, status_at_send 'damaged', out of the
+  −N as `sent_damaged`, out of away_counted). A bazar still refuses. A bring-back's send-out scan path (scanOut on a
+  relocate_return) refuses a damaged piece ("can't be added to this transfer") — bring-backs go through returnScanOut.
+- **Close:** `closeOneWay` → pieces that left damaged go out_on_transfer → damaged AT THE DESTINATION (event
+  `moved_damaged` — new name, no existing event fit: `condemned_at_vendor` carries vendor blame, `transfer_returned_damaged`
+  means "back at Main"; metadata transfer_id + from_location_id + to_location_id; no attributed_to; condition damaged;
+  outcome 'relocated'). Good pieces unchanged. No Shopify write (accepted v1 gap: Main's damaged bucket keeps the unit).
+- **One rule:** `TransferService.movedDamagedHereSql` — bring-back scan + picker (`damaged` key), Lookup `damagedAway`
+  ("Damaged · location"), Back to good's refusal there (409 — not asked for in the brief: Back to good at another location
+  would make it available somewhere nothing picks from; bring it back first).
+- **Bring back:** `returnScanOut` is the edge's second named caller (damaged → out_on_transfer, status_at_send 'damaged'),
+  so its reconcile is B2's unchanged (Back good → claimPieceRestore; Still damaged → damaged at Main, no write).
+- **Stock by location:** `InventoryStockController.atLocationPredicate` — a piece out on a trip it left damaged (B1 round
+  trip too) is never "At location" good stock; breakdown `damaged` (present when > 0) counts it + the damaged pieces there.
+- **Main reconcile:** target unchanged and correct (a damaged piece elsewhere is neither custody nor away). Report-only
+  side effect: `traced_damaged` counts damaged at Main only, so the variant reads `damaged_only` (Shopify's bucket 1,
+  Traced 0) while the unit is away — the accepted gap, no write. Same during a B1 round trip of a damaged piece.
+- **Tests:** TransferDamagedOneWayTest o1–o8 (8 backend reverts: 7 red as intended; dropping transfer_id from
+  moved_damaged stays green — the close lands on 'damaged', which the departure walk passes through anyway; the send
+  leg's transfer_id is the load-bearing one, B2-tested). Edited: TransferDamagedGuardTest g2 / g3 (two callers / writers),
+  TransferDamagedTest s3 (refusal → takes it). Frontend transferDamagedOneWay.test.tsx ow1–ow7 (4 UI reverts red),
+  browser layout test (Chromium + WebKit, EN + AR).
+- **damaged_only is internal:** only `main_reconcile_diffs` / `main_reconcile_runs.damaged_mismatches` and the two
+  ops SQL scripts read it — no alert, exception, digest email or UI. Left as is (approved).
+- **Second full suite (no other session running, 2026-12-01 11:37–12:03):** 5,355 tests, only ExchangeBackfillTest red.
+  The first run's DemoAdminControllerTest / AnalyticsRemainingBugsTest reds were another worktree's suite running
+  at the same time (they pass alone and in the quiet run).
+- **Storm Denim (storm-eg) — 5 pieces moved one-way GOOD to "DAMAGED" before B3** (transferred_out, remove mode, the
+  move's claim pushed with each piece → Shopify Main −1 applied): in-app correction = Bring back from DAMAGED, mark
+  sent (claim skipped not_from_main_warehouse), reconcile with Condition "Condemned", close → damaged at Main, no
+  Shopify write. Caveats: the event says condemned_at_vendor (attributed_to vendor — no reader today); a later Back to
+  good of such a piece is "not reached" (transfer departure) → no +1 although Shopify's −1 applied; Main reconcile
+  (storm-eg is write-enabled) heals that +1. Optional: a B3 one-way move back to DAMAGED records them damaged there,
+  no Shopify write. Not run — the merchant's call.
+
+**Merge exchange requests S1 + S2 + close fixes A/B/C (ClickUp 123ru7v3ptb / 123ru7v3ptc; 2026-12-01; branch
+`feat/merge-exchange-requests` from origin/main 7ef3bdc7; MIGRATION V253 (renumbered from V252 —
+feat/transfer-damaged merged V252 first; prod at V251, the next deploy applies V252 then V253); PR #11, rebased onto
+0e5b0ed3 and merged to main 2026-12-01 as 174e358b; DEPLOYED with the PR #12 fix 2026-12-01 ~11:45).**
+**Status:** S1 (Approve together) deployed — live check PENDING. S2 (portal multi-item + add-to-existing) DONE — live-verified
+2026-12-01 (see the incident entry above). S3 PARKED pending the Bosta terminate test + MODE B Amendment #4. Worktree
+../traceability-merge-exchanges and branch removed. Approved by Marawan 2026-12-01 (decisions 1–9 + corrections
++ additions A/B/C).
+- **V253:** close_reason + 'merged'; `return_requests.merged_into_request_id` (composite FK on the new UNIQUE (id, tenant_id),
+  CHECK merged ⇔ close_reason 'merged', never self); app_user may UPDATE item_value / original_unit_price /
+  original_price_source on return_request_amounts (V210 trigger still: only while 'requested'). MigrationSmokeTest 250 → 251,
+  NotTracedBackfillTest 195 → 196.
+- **Amendment #3 wording (approved):** one type-30 per approved request, up to 10 items each way
+  (`BostaV2Client.EXCHANGE_MAX_ITEMS`; 0 / >10 → NOT_CREATED before HTTP); read-back expects N. Descriptions: one item exactly
+  as before; several → "RR-…: A / M, B / L × 2". CLAUDE.md updated.
+- **S1:** `portal.RequestMerge` (ONE merge writer + ONE rule), `POST/GET /return-requests/{id}/approve-together`; survivor =
+  oldest, updated first, others closed 'merged' via `ReturnRequestLifecycle.closeMerged` (no decided_at, no notification);
+  amounts: Σ differences, fee once = max frozen fee. Guards → coded 409 `MERGE_*` (EN + AR). List / drawer keys
+  `sameOrderRequests` / `sameOrderBooked` / `mergedInto` / `mergedFrom` — absent otherwise. `attachForRequest` N items → the
+  S3a multi-line commit + exchange_items both ways (mapped_by NULL = system). Per-variant stock (`replacementsInStock`). S5b
+  skips merged (`applies` + sweep SQL); Shopify line notes per line (money on the first only).
+- **S2:** portal exchange 1..10 lines (Bosta-exchanged orders; generic stays 1), each qty 1 with `lines[].replacementVariantId`;
+  multi-line pricing = per-line differences combined (`Difference.combine`), fee once; per-line detail in amounts.lines.
+  Lookup keys `exchangeMaxItems` / `openExchange` / `combinedRequests` (absent otherwise). `POST /portal/{slug}/requests/{ref}/items`
+  (requested + unbooked only, else 409 REQUEST_ALREADY_DECIDED; amounts recalculated; `item_added`).
+- **A:** `portal.ExchangeReplacementClose` — every end path (close any reason, rest-not-coming, reject, merge) cancels the EXC
+  order when nothing left the warehouse (reserved pieces released via the ledger); packed → not cancelled + HIGH
+  `closed_exchange_replacement_live` + drawer "Cancel replacement order" (`POST …/cancel-replacement`); shipped → event only.
+  Repair (not run): `scripts/ops/2026-12-01-closed-exchange-replacements.sql`.
+- **B:** `ShopifyReturnsView.DEAD_REQUEST_STATUSES` += 'closed' (a closed request is never a Duplicate).
+- **C:** drawer `bostaWaybillToCancel` ("Cancel waybill … in Bosta"); still no Bosta write.
+- **Tests:** MergeExchangeRequestsTest (12) + portal/MergedRequestShopifySyncSkipTest (2), all green; 16 revert-to-confirm
+  checks all red (the badge gate needs both of its redundant gates reverted). Existing tests edited: MigrationSmokeTest,
+  NotTracedBackfillTest (counts), PortalExchangeBookingTest.p2 (itemsCount 1 + N), CustomerFeeSettingsTest.d2 (frozen-column
+  probe item_value → currency: V253 grants item_value), PortalOrderLeakTest / ShadowOrderLeakTest / RlsCoverageTest (3 new
+  endpoints), goldens g4a-bosta-isolation-off/on.json + g4b-fix-bosta-settings.json (+ `exchangeMaxItems` only — diffed).
+  Full backend suite 2026-12-01: 5,322 run, 7 red — ExchangeBackfillTest (expected) + the 6 above, fixed and rerun green
+  (full suite not rerun after the fix). Frontend: vitest 299 files / 2,523 green, tsc clean, build OK, browser 467 green;
+  screenshots EN/AR × Chromium/WebKit.
+- **Review checks (2026-12-01):** + MergeExchangeRequestsTest.l4 (generic-courier order: no `exchangeMaxItems` /
+  `openExchange`, 2 lines INVALID, 1 line CREATED) and .b2 (after a close, a piece back in the warehouse —
+  return_pending_inspection / available — is never offered or bound; the delivered sibling is) — 3 reverts all red.
+- **Prod repair decision (2026-12-01):** the read-only check found ONE row — RR-3QN9QW (Nuvira), EXC-1105682874
+  awaiting_pickup (packed). No SQL repair: the merchant unpacks it, then "Cancel replacement order". Ops script stays read-only.
+- **Root cause of RR-3QN9QW:** no close path cancelled a Bosta exchange's EXC order (only Lookup's cancel-exchange did, for its
+  own orders); RR-UZQA73 / RR-VJA94N's orders were cancelled some other way (not verified — prod not queried this session).
+
+**Damaged pieces on transfers — B1 + B2 + F1 (2026-12-01; branch `feat/transfer-damaged` FROM
+`fix/reconcile-damaged-bucket`, worktree ../traceability-transfer-damaged; MIGRATION V252 (the unpushed
+merge-exchange-requests worktree ALSO uses V252 — whichever merges second renumbers; MigrationVersionGuardTest forbids
+a gap, so V253 with no V252 fails; prod max 251); approved by Marawan 2026-12-01; MERGED to main 2026-12-01 (after
+fix/reconcile-damaged-bucket), V252 free on main and prod at merge time; NOT deployed. merge-exchange-requests must
+renumber to V253).**
+- **Follow-ups (2026-12-01, before merge):** readers of `transfer_pieces.outcome = 'condemned'` / `qty_condemned`:
+  TransferService scan-back + shortfall balance (outstanding math — still damaged correctly counted), getTransfer lines
+  (`qty_still_damaged` apart), bringBackDamagedForBazar + BazarEndService + BazarService (bazar transfers only — damaged
+  never goes to a bazar, and `= 'condemned'` excludes returned_damaged anyway); no vendor-loss report reads
+  `attributed_to` yet (writers only). The one mislabel was the frontend TransferDetail "Condemned" column — it now shows
+  qty_condemned − qty_still_damaged + "+ N still damaged" (transferDetailDamaged.test.tsx dd1–dd3). DemoSeeder writes
+  condition 'damaged' for damaged pieces (DemoSeederDamagedConditionTest). Reconcile header → "Condemned / lost".
+- **V252:** `transfer_pieces.status_at_send` (CHECK available | damaged, NULL = before V252) + outcome CHECK gains
+  `returned_damaged`. No RLS change (table already ENABLE + FORCE, plain grants).
+- **Ledger:** `damaged:out_on_transfer`, one caller `TransferService.claimAndSend` (the full overload, `sentDamaged`),
+  which writes status_at_send. Still 2 definitions + 1 delegation + 4 calls (BazarSetupSendTest.g2 unchanged).
+- **Scan-out:** `resolveSendPiece(…, damagedRefusal)` — round_trip takes it (`ScanOutResult.sentDamaged`, NON_DEFAULT);
+  bazar (scan, top-up list) and one-way refuse `PIECE_DAMAGED` (EN + AR); the top-up SEND names pieces damaged since listing.
+  Count / receipt sends unchanged (available-only SQL).
+- **Shopify send:** `TransferShopifySync.claim` leaves sent-damaged pieces out (payload.excluded `sent_damaged`; all
+  damaged → skipped `sent_damaged`). Leave mode unchanged (nothing).
+- **Reconcile:** Good → `backFromDamagedTrip` (location to Main first, `claimPieceRestore(piece, transferId)`, ledger →
+  available, condition good, reason "Returned good from transfer to <destination> (<id8>)"), never onTransferReturn.
+  Damaged → `returned_damaged` / `transfer_returned_damaged`, no attributed_to, qty_condemned +1. Normal condemned (scan
+  and shortfall) now sets condition damaged. Shortfall: Sold / Condemned refused (`SHORTFALL_SENT_DAMAGED`) beyond the
+  good pieces; Lost takes damaged first; order sold → lost → condemned kept (a line with no damaged piece resolves the
+  same pieces as before).
+- **Rules:** `PieceShopifyRules.departure()` skips the two legs of a trip whose row says damaged; `reach()` treats a piece
+  out on such a trip as damaged (latest transfer row — the reconcile resolves the row just before asking).
+  `MainReconcileRules` away_p excludes them; `StockAnalyticsService` damaged line includes them; Lookup `sentDamaged`
+  + phrase `transfer_returned_damaged`; detail lines `qty_sent_damaged` / `outstanding_sent_damaged` / `qty_still_damaged`.
+- **F1:** scan-out Damaged badge (via useScanner's existing `data`, the hook untouched); reconcile badge "N sent
+  damaged", hint, toggle Good / Damaged when any line was sent damaged, Lost-only cells when every outstanding piece of
+  a line left damaged, scan labels Back good / Still damaged; Lookup "Out on Transfer · sent damaged". EN + AR.
+- **InventoryStockController:** unchanged — available at a non-main location is already null; a damaged piece out on a
+  round trip counts in that location's "At location" (it is physically there). One-way refused, so no transferred_out
+  damaged piece exists.
+- **Repair script:** `scripts/ops/2026-12-01-damaged-condition-repair.sql` (dry run; `-v apply=yes`). Prod count
+  2026-12-01 (read-only): Nuvira 54, storm-eg 3, marwan 2, Traced Demo Store 2 = 61. NOT run. DemoSeeder now seeds
+  damaged pieces with condition damaged (follow-up).
+- **Tests:** TransferDamagedTest s1–s12, TransferDamagedGuardTest g1–g3, DamagedConditionRepairScriptTest c1–c2;
+  frontend transferDamaged.test.tsx td1–td5, transferDamagedLayout.browser.test.tsx (Chromium + WebKit, EN + AR).
+  Existing tests edited: only MigrationSmokeTest (250 → 251) and NotTracedBackfillTest (195 → 196), pre-approved.
+- **Follow-up:** the reconcile table's "Condemned (not returned)" column HEADER stays (cells read "Sent damaged — Lost
+  only"); B3 (one-way moves of damaged pieces) not started.
+
+**Main reconcile — Shopify's damaged bucket (2026-12-01; branch `fix/reconcile-damaged-bucket` from origin/main
+7ef3bdc7, worktree ../traceability-reconcile-damaged; NO migration; approved by Marawan 2026-12-01; NOT merged, NOT
+deployed — merges BEFORE feat/transfer-damaged).**
+- **Bug:** the target never counts damaged pieces but was compared with Shopify's on_hand, which includes its damaged
+  bucket → a Lookup damage move at a write store made reconcile write −1 to AVAILABLE. Prod storm-eg 2026-11-21 (variant
+  127cf03b): damage move 18:01 → confirmed −1 applied 18:16 → Back to good 18:46 → +1 echo applied 19:51. Healed.
+- **Fix:** `MainReconcileRules.comparedOnHand` = on_hand − damaged is THE base: delta (`MainReconcileService`), the
+  brake's on_hand (sweep total too; the brake email line shows the base), the writer's stale check (`Candidate` carries
+  `shopifyDamaged`, `base()`). The report columns keep the raw on_hand (`shopify_on_hand` in diffs / writes). No new
+  Shopify write. CLAUDE.md: one line before "Main reconcile locking".
+- **A1 (read-only):** reconcile reads on_hand / available / committed / damaged only; quality_control / safety_stock /
+  reserved are inside on_hand and compared like damaged was. In every stored diff row (17,470, since 2026-11-17)
+  on_hand − available − committed − damaged = 0 → none in use. Left unchanged (decision: damaged only).
+- **A2 (read-only):** writes with Shopify damaged > 0 at read — diff rows (since 11-17) and, for the 420 earlier writes
+  without a diff row, Traced's applied damage_move / damage_restore history: exactly ONE, storm-eg above, healed.
+  Nothing missing from available today. Limitation: a merchant's own Shopify-admin move to damaged before 11-17 isn't
+  visible.
+- **Tests:** MainReconcileDamagedTest d1–d6 (real PieceAdjustService damage move / Back to good, real reconcile as
+  app_user). Revert checks: base = raw on_hand → d1–d4 red (d5 / d6 green); writer check alone → d4 red; brake base
+  alone → d2 red. No existing test edited (none used a damaged level).
+
+**Damaged pieces on transfers — STEP 0 diagnosis (2026-12-01; moved here from feat/repack-needed's working tree).**
+Rejection: TransferService.resolveSendPiece:375 (`WRONG_STATUS`, every non-available status; shared by scanOut / bazar
+scan / bazar batch scan; count + receipt sends filter `status='available'` in SQL; batch send re-checks at :1056). No
+ledger edge `damaged:out_on_transfer`. Findings: (1) pushTransferOut adjusts "available" — a damaged piece in 'remove'
+mode would be taken out of available a second time. (2) PieceShopifyRules.departure() stops at out_on_transfer (not in
+BAD) — after a damaged round trip Back to good would never send the damage_restore move. (3) closeOneWay →
+transferred_out erases "damaged". (4) Bazar sell guard only checks out_on_transfer + open transfer piece — a damaged
+piece on a bazar transfer would be sellable. (5) the Main reconcile damaged bug above. (6) transfer condemned paths
+don't set pieces.condition. Decisions approved 2026-12-01 → build `feat/transfer-damaged` (from this branch).
+
+**Kashier billing S2 — Kashier client, test mode, no callers (2026-12-01; branch `feat/kashier-s2-client` from
+origin/main e42374f4, worktree ../traceability-kashier-s2; NO migration; approved by Marawan 2026-12-01 with the
+real-shapes fix; merged to main 7ef3bdc7; **Deployed 2026-12-01** ~02:30 Cairo — post-deploy DB check clean: Flyway
+still V251 (no migration), 0 subscriptions, jobs normal, billing off).** New package
+`billing.kashier` + config guard + tests. No endpoint, job, UI or caller from existing code; no Spring bean (S3 wires it).
+- **Config:** `KashierMode` (hosts from the mode only), `KashierConfig` (+ `problems()`), `KashierConfigPostProcessor`
+  (spring.factories, after TracedEnvironmentPostProcessor). application.yml `traced.billing.kashier.*`, .env.example
+  "Billing (Kashier)" section (also documents TRACED_BILLING_ENABLED / _TENANTS, which it lacked).
+- **Crypto / money / sanitizer:** `KashierSignatures`, `KashierAmount`, `KashierSanitizer`, `KashierException`.
+  Kashier's two documented examples reproduce exactly (order hash `606a8a13…` for `/?payment=mid-0-1.99.20.EGP` key
+  11111; webhook `9610477b…` incl. "online | e-commerce" → `online%20%7C%20e-commerce`) — checked against
+  developers.kashier.io (docs/direct-api/hashing, docs/webhooks) and an independent Python HMAC.
+- **Client:** `KashierClient` — createSession, getSessionPayment, payWithToken, getOrderByReference, refund,
+  deleteToken (see CLAUDE.md "Billing (Kashier)" S2 paragraph). JDK HttpClient, one attempt, no transaction allowed.
+- **Real shapes (approved with one fix, 2026-12-01):** fixtures built from the spike's recordings
+  (~/kashier-spike/runs + /webhooks, REPORT.md) into `src/test/resources/kashier/*.json` (23 files: session create 200 +
+  customer-missing 400, session payment PAID + failed-save PENDING, pay CONTAUTH success + RECURRING failures (missing
+  days, failed order) + already-paid + replayed failure + amount-too-small + deleted token, order search paid / failed /
+  partial match / empty, refund 500 + success, delete token, webhooks pay SUCCESS / FAILURE / refund / session_expired,
+  redirect query). Every token, agreement id, key, email, phone, card number, holder name and IP replaced by an obvious
+  fake (`fake-card-token-N`, `fake-agreement-N`, `FAKE-PAYMENT-API-KEY-IN-RESPONSE`, `owner@example.com`,
+  `400000******0002`, …); webhook / redirect signatures recomputed in Python with the test key
+  `test-payment-api-key-fixture`; the generator (scratchpad, not committed — it reads the unscrubbed spike files) fails
+  on any original value left. Loader: `KashierFixtures`.
+- **Shape changes vs the first S2 build:**
+  1. **Pay / refund success:** `response.status` is `CAPTURED` / `REFUNDED` (not SUCCESS); success = 2xx +
+     `response.result` SUCCESS + that status + `response.transactionResponseCode` 00 (was: status SUCCESS + 00 —
+     every real success would have come back AMBIGUOUS).
+  2. **400 "Session already paid"** (a re-sent paid reference) → AMBIGUOUS, code `already_paid` (was DECLINED — it
+     would have said "not charged").
+  3. **Error codes:** 4xx bodies carry `error.cause` / `messages`, no code — mapped to fixed slugs (`invalid_card`,
+     `amount_too_small`, `agreement_incomplete`, `already_paid`, `server_error`, `customer_required`,
+     `not_authorized`, else `other`); never free text.
+  4. **Kashier order id:** `response.orderId` (pay / refund), `data.orderId` (session lookup), `data[].orderId` (search);
+     the `_id` fallback is GONE — on orders `_id` is a different (Mongo) id.
+  5. **Session lookup:** transaction id = `data.targetTransactionId` (there is no `transactionId`); masked card at
+     `sourceOfFunds.maskedCard`; amount is a whole-EGP number; credentials only when `status` = PAID (a failed save
+     still issues a useless token + agreement id, spike E5).
+  6. **Order search:** `totalCapturedAmount` added to `OrderInfo` (`capturedMinor`); statuses CAPTURED / FAILED.
+  7. **Session create request** now mirrors the spike's accepted save-card request field for field: + `merchantOrderId`,
+     `display` en, `failureRedirect` true, `retrieveSavedCard` false, `customer.email` (optional — new
+     `SessionRequest.customerEmail`), the full agreement (`amountVariability` VARIABLE, `expiryDate` 31 Dec in 5 years,
+     `minimumDaysBetweenPayments` 1, `maximumAmountPerPayment` = the cap in EGP, `numberOfPayments` 60);
+     `defaultMethod` dropped (the spike never sent it).
+  8. **Pay request:** + `reconciliation {webhookUrl, redirect:false}` and `serverWebhook` (the spike sent both and the
+     renewal webhooks arrived). Kashier-Hash only, no Authorization — unchanged, now asserted.
+  9. **Sanitizer:** also removes card holder names (`cardHolderName`, `nameOnCard`, `fullName`), any `*email*` /
+     `*phone*` field and `ip` / `ipAddress`, and masks every masked-card-shaped value (`extendedMaskedCard`,
+     `card.number`) to the last 4 — the real responses carry all of these.
+  Unchanged and confirmed: session create top-level `_id` + `sessionUrl`; session lookup
+  `data.sourceOfFunds.cardDataToken` + `.agreement.id`; webhook `data.kashierOrderId`; search
+  `{status, message, data, pagination}` + `transactions[]`; delete token = Authorization + token hash; the webhook and
+  redirect recipes (both verify on the recorded structures).
+- **Tests (51, all green):** KashierSignaturesTest 16 (+ w7 recorded pay SUCCESS / FAILURE / refund webhooks, w8
+  recorded session_expired, r3 recorded redirect), KashierAmountTest 4, KashierSanitizerTest 6 (every recorded body),
+  KashierConfigGuardTest 11, KashierClientTest 14 (request key sets / value types compared with the spike's requests).
+  **Revert-to-confirm (re-run on the new tests):** R1 sanitizer call removed from the debug log → k13 (leak) RED; R2
+  one retry added in `send` → k5 / k6 / k8 / k9 RED; R3 `MessageDigest.isEqual` → `String.equals` → c1 RED.
+  Restored → green.
+  **Full suite 2026-12-01 (after the fix, 23:54 min):** 5,308 run, 1 failure = ExchangeBackfillTest (expected),
+  0 errors, 4 skipped — same as the S1 baseline. (The first S2 build's run: 5,301, same single failure.)
+- **Manual contract check:** `src/test/.../billing/kashier/KashierContractCheck` (main class, not run by Surefire, TEST
+  keys only, prints outcomes only). NOT run (no test secret key right now).
+- **Still unverified (no recording):** amounts go out as "999.00" (Kashier's own pattern `^\d+(\.\d{1,2})?$` accepts
+  it) but the spike only ever sent "50" / "10.05"-style amounts — the Kashier-Hash over "999.00" is the first thing to
+  confirm (the session response's `paymentParams.hash` echoes Kashier's own); `limit=50` on the order search; renewal
+  declines / timeouts (not reproducible on the hosted page — ask Kashier).
+- **Deviations (reported):** the startup guard also runs when only TRACED_BILLING_TENANTS is set (billing can be on
+  for those tenants); added KASHIER_SERVER_WEBHOOK_URL / KASHIER_MERCHANT_REDIRECT_URL (defaults from
+  SHOPIFY_WEBHOOK_BASE_URL + /api/v1/billing/kashier/webhook and SHOPIFY_APP_URL + /billing/return — S3 must serve that
+  webhook path) and KASHIER_CONNECT_TIMEOUT / KASHIER_READ_TIMEOUT.
+- **Open follow-ups:** (a) agreement `numberOfPayments` = 60 → change to Kashier's max or omit (being done in S3);
+  (b) run `KashierContractCheck` with a new TEST secret key before S4 (confirm the Kashier-Hash over "999.00");
+  (c) Kashier pending: live non-3DS enablement, webhook IPs, `session_expired` signing, decline test path.
+- **Next up:** S3.
+
 **Kashier billing S1 — billing schema (2026-11-30; branch `feat/kashier-s1-billing-schema` from origin/main 80fe5f1b,
 worktree ../traceability-kashier-s1; MIGRATION V251; approved by Marawan 2026-11-30 with two changes; merged to main, NOT deployed).** Schema + RLS +
 privileges + plan catalog + flag + tests only — no endpoint, Kashier client, job or UI.

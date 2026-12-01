@@ -349,6 +349,21 @@ class PortalExchangeBookingTest {
         assertThat(exc.path("type").asInt()).isEqualTo(30);
         assertThat(exc.path("specs").path("packageDetails").path("itemsCount").asInt()).isEqualTo(1);
         assertThat(exc.path("returnSpecs").path("packageDetails").path("itemsCount").asInt()).isEqualTo(1);
+        // Amendment #3 as amended 2026-12-01: N items each way (1..10) — 1 stays exactly as above.
+        for (int n : new int[]{1, 3, BostaV2Client.EXCHANGE_MAX_ITEMS}) {
+            ObjectNode multi = BostaV2Client.exchangePayload(M, new BostaV2Client.Exchange("u", "#1", "loc", "12 Street, Block", null,
+                null, null, null, "Cairo", NASR, "Mona", null, "01000000001", "out", "back", "n", java.math.BigDecimal.ZERO, n));
+            assertThat(multi.path("type").asInt()).isEqualTo(30);
+            assertThat(multi.path("specs").path("packageDetails").path("itemsCount").asInt()).as("out, n=" + n).isEqualTo(n);
+            assertThat(multi.path("returnSpecs").path("packageDetails").path("itemsCount").asInt()).as("back, n=" + n).isEqualTo(n);
+        }
+        // Outside 1..10: refused before any HTTP call.
+        for (int n : new int[]{0, BostaV2Client.EXCHANGE_MAX_ITEMS + 1}) {
+            BostaV2Client.CreateResult r = bostaV2.createExchange("k", new BostaV2Client.Exchange("u", "#1", "loc", "12 Street, Block",
+                null, null, null, null, "Cairo", NASR, "Mona", null, "01000000001", "out", "back", "n", java.math.BigDecimal.ZERO, n));
+            assertThat(r.outcome()).as("n=" + n).isEqualTo(BostaV2Client.CreateOutcome.NOT_CREATED);
+        }
+        assertThat(POSTS).as("no POST for an out-of-range itemsCount").isEmpty();
     }
 
     // ── K: CREATED → the exchange exists in Traced ───────────────────────────

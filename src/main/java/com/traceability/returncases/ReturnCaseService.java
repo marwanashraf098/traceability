@@ -334,6 +334,7 @@ public class ReturnCaseService {
         for (Map<String, Object> r : rows) items.add(toItem(r));
         addManualCarriers(tenantId, items);
         addReplacementKind(tenantId, items);
+        addSameOrder(tenantId, items);
         addShopifyReturns(items);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("items", items);
@@ -481,6 +482,29 @@ public class ReturnCaseService {
             if ("A".equals(m.get("caseType")) && replacements.contains((String) m.get("id"))) {
                 m.put("exchangeKind", com.traceability.portal.ReplacementRule.KIND_REPLACEMENT);
             }
+        }
+    }
+
+    /**
+     * Merge exchange requests S1 (2026-12-01) — on a still-requested request (A, status 'requested'):
+     * {@code sameOrderRequests} when its order has two or more requested requests ("2 requests on #3613", Approve
+     * together or why not), and {@code sameOrderBooked} (a reference) when another exchange of the order is already
+     * approved / booked. Both keys absent otherwise — every other row is unchanged. RequestMerge is the one rule.
+     */
+    private void addSameOrder(UUID tenantId, List<Map<String, Object>> items) {
+        List<UUID> ids = new ArrayList<>();
+        for (Map<String, Object> m : items) {
+            if ("A".equals(m.get("caseType")) && "requested".equals(m.get("status"))) ids.add(UUID.fromString((String) m.get("id")));
+        }
+        if (ids.isEmpty()) return;
+        Map<UUID, com.traceability.portal.RequestMerge.SameOrder> same =
+            new com.traceability.portal.RequestMerge(jdbc).sameOrder(tenantId, ids);
+        for (Map<String, Object> m : items) {
+            if (!"A".equals(m.get("caseType"))) continue;
+            com.traceability.portal.RequestMerge.SameOrder so = same.get(UUID.fromString((String) m.get("id")));
+            if (so == null) continue;
+            if (so.requests().size() >= 2) m.put("sameOrderRequests", so.toJson());
+            if (so.bookedReference() != null) m.put("sameOrderBooked", so.bookedReference());
         }
     }
 

@@ -280,6 +280,8 @@ public class ExceptionService {
         if (!simulated) all.addAll(detectDeliveredNotFulfilledInShopify(tenantId));
         // 2026-11-07: pieces still held in Traced on an order shipped outside its pack / pickup flow.
         if (!simulated) all.addAll(detectShippedOutsideTraced(tenantId));
+        // 2026-12-01 (RR-3QN9QW): an ended exchange whose replacement order couldn't be cancelled (packed / shipped).
+        all.addAll(detectClosedExchangeReplacementLive(tenantId));
         // Non-Bosta couriers G1 (V169) — only for a tenant switched on, or one that still has generic legs.
         if (Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT generic_courier_enabled OR EXISTS (SELECT 1 FROM shipments WHERE tenant_id = ? AND provider = 'generic') " +
@@ -420,7 +422,8 @@ public class ExceptionService {
         Map.entry("superseded_waybill_moving/shipment",        OrderLink.VIA_SHIPMENT),
         Map.entry("shipped_without_scan/shipment",             OrderLink.VIA_SHIPMENT),
         Map.entry("delivered_not_fulfilled_in_shopify/order",  OrderLink.DIRECT),
-        Map.entry("shipped_outside_traced/order",              OrderLink.DIRECT));
+        Map.entry("shipped_outside_traced/order",              OrderLink.DIRECT),
+        Map.entry("closed_exchange_replacement_live/order",    OrderLink.DIRECT));        // order_id = the replacement order
 
     /**
      * Orders "Needs attention" reason groups (2026-10-30): what the merchant has to do, in display priority — an
@@ -478,6 +481,7 @@ public class ExceptionService {
         Map.entry("shipped_without_scan",             "other"),
         Map.entry("delivered_not_fulfilled_in_shopify", "other"),
         Map.entry("shipped_outside_traced",           "other"),
+        Map.entry("closed_exchange_replacement_live", "other"),
         Map.entry("shopify_exchange_shipped_in_shopify", "other"),
         Map.entry("shopify_exchange_still_waiting",      "other"));
 
@@ -2002,6 +2006,32 @@ public class ExceptionService {
                 .addValue("order", null).addValue("days", shippedOutsideDays)));
     }
 
+    /**
+     * HIGH — an exchange request ended (closed / rejected / cancelled) while its replacement order is still live: the
+     * close couldn't cancel it because the replacement was already packed or handed over
+     * (com.traceability.portal.ExchangeReplacementClose — the one rule). One alert per replacement order; condition-only:
+     * clears once the order is cancelled (the drawer's "Cancel replacement order" after unpacking), delivered or
+     * returned; hidden once resolved.
+     */
+    private List<Map<String, Object>> detectClosedExchangeReplacementLive(UUID tid) {
+        return new ArrayList<>(jdbc.queryForList(
+            "SELECT 'closed_exchange_replacement_live' AS type, 'HIGH' AS severity, 'order' AS subject_type, " +
+            "       o.id AS order_id, o.number AS order_number, rr.id AS request_id, rr.reference, o.status::text AS order_status, " +
+            "       COALESCE(rr.closed_at, rr.decided_at, rr.created_at) AS occurred_at, " +
+            "       'closed_exchange_replacement_live:' || o.id AS subject_key " +
+            "FROM return_requests rr " +
+            "JOIN merchant_orders o ON o.tenant_id = rr.tenant_id AND o.external_id LIKE 'internal:exchange:%' " +
+            "     AND o.status::text NOT IN ('cancelled', 'delivered', 'returned') " +
+            "     AND (o.id IN (SELECT e.outbound_order_id FROM exchanges e WHERE e.tenant_id = rr.tenant_id " +
+            "                   AND e.return_request_id = rr.id) OR o.id = rr.replacement_order_id) " +
+            "     AND NOT " + com.traceability.portal.ExchangeReplacementClose.leftWarehouseSql("o.id") + " " +
+            "WHERE rr.tenant_id = ? AND " + com.traceability.portal.ExchangeReplacementClose.ENDED_WITH_LIVE_REPLACEMENT_SQL +
+            "  AND NOT EXISTS (SELECT 1 FROM exception_resolutions er WHERE er.tenant_id = rr.tenant_id " +
+            "        AND er.exception_type = 'closed_exchange_replacement_live' " +
+            "        AND er.subject_key = 'closed_exchange_replacement_live:' || o.id) " +
+            "ORDER BY occurred_at, o.id", tid));
+    }
+
     private int shippedOutsideDays = 7;
 
     /** shipped_outside_traced: Shopify fulfilled the order at least this many days ago. */
@@ -3230,6 +3260,18 @@ public class ExceptionService {
                         + "تنتظر وتُرسل بمجرد تفعيله من جديد.");
                 item.put("suggestedAction", deleted ? "recreate_shopify_location" : "reactivate_shopify_location");
                 item.put("actionUrl", "/settings?tab=connections");
+            }
+            case "closed_exchange_replacement_live" -> {
+                String n = str(item, "order_number");
+                String ref = str(item, "reference");
+                item.put("descriptionEn", "Exchange " + ref + " was closed, but its replacement order " + n
+                    + " was already packed or handed to the courier, so Traced didn't cancel it. Unpack it (or get it back "
+                    + "from the courier), then open the request and choose \"Cancel replacement order\".");
+                item.put("descriptionAr", "تم إغلاق الاستبدال " + ref + "، لكن طلب البديل " + n
+                    + " كان قد تم تغليفه أو تسليمه لشركة الشحن، لذلك لم يلغه Traced. فك تغليفه (أو استرجعه من شركة الشحن)، "
+                    + "ثم افتح الطلب واختر \"إلغاء طلب البديل\".");
+                item.put("suggestedAction", "cancel_replacement_order");
+                item.put("actionUrl", "/exchanges?tab=requests&request=" + item.get("request_id"));
             }
             case "shipped_outside_traced" -> {
                 String n = str(item, "order_number");

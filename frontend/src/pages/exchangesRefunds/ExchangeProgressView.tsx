@@ -122,6 +122,15 @@ export default function ExchangeProgressView({
               </bdi>
             </p>
             <ItemPhotos requestId={detail.id} item={item} />
+            {/* 2026-12-01: an exchange with several items (multi-item / combined requests) lists each one. */}
+            {detail.items.slice(1).map(it => (
+              <p key={it.id} className="text-body font-semibold text-primary" data-testid="exchange-summary-extra">
+                <bdi>{it.productTitle}</bdi>
+                {it.variantTitle && <> · <bdi>{it.variantTitle}</bdi></>}
+                {' '}<span aria-hidden="true" className="inline-block rtl:rotate-180">→</span>{' '}
+                <bdi>{it.replacementProductTitle != null ? replacementLabel(it) : it.replacementVariantTitle}</bdi>
+              </p>
+            ))}
             {generic && ex?.orderNumber && (
               <p className="text-small text-secondary" data-testid="exchange-trip-line">
                 {t('exchangesRefunds.requests.exchange.progress.order')}{' '}

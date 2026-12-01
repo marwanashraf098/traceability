@@ -1,5 +1,5 @@
 import { FormEvent, ReactNode, useEffect, useId, useState } from 'react'
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 import ItemPhotos from './ItemPhotos'
 import { AlertCircle, Check, Info } from 'lucide-react'
 import {
@@ -480,6 +480,8 @@ const TIMELINE_EVENTS = new Set([
   'requested', 'approved', 'rejected', 'pickup_booked', 'leg_linked', 'received', 'refund_pending',
   'refund_recorded', 'refund_voided', 'refunded', 'rest_not_coming', 'closed', 'item_substituted',
   'unexpected_item_received', 'outgoing_piece_returned',
+  // Merge exchange requests (2026-12-01)
+  'merged_from', 'merged_into', 'item_added', 'replacement_cancelled', 'replacement_not_cancelled',
 ])
 
 function eventTitle(t: ReturnType<typeof useTranslation>['t'], e: ReturnRequestEvent): ReactNode {
@@ -498,6 +500,14 @@ function eventTitle(t: ReturnType<typeof useTranslation>['t'], e: ReturnRequestE
       return <>{t(k)} · <span dir="ltr">{formatMoney(m.amount as string, (m.currency as string) ?? 'EGP')}</span></>
     case 'closed':
       return m.reason ? `${t(k)} · ${t(`exchangesRefunds.requests.closeReasonsShort.${m.reason}`)}` : t(k)
+    case 'merged_from': {
+      const refs = (e.metadata as { references?: unknown } | null)?.references
+      return t(k, { references: Array.isArray(refs) ? refs.join(', ') : '' })
+    }
+    case 'merged_into':
+      return t(k, { reference: m.reference ?? '' })
+    case 'item_added':
+      return t(k, { count: Number(m.items ?? 1) })
     case 'amounts_overridden': {
       // F2: the fee before → after (metadata.from / .to: { fee, waived }).
       const meta = (e.metadata ?? {}) as Record<string, { fee?: string; waived?: boolean } | undefined>
@@ -544,8 +554,22 @@ export function HistoryTimeline({ detail }: { detail: ReturnRequestDetail }) {
   )
 }
 
-/** Shared dialog shell for R4 / R5. */
-function Dialog({ labelledBy, onClose, children, width }: { labelledBy: string; onClose: () => void; children: ReactNode; width: string }) {
+/** Merge exchange requests — "Cancel waybill {AWB} in Bosta — Traced can't cancel it." (Traced never cancels a Bosta waybill.) */
+export function BostaWaybillNotice({ awb }: { awb: string }) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex gap-2.5 rounded-lg px-3.5 py-3 border border-warning/30 bg-warning/[0.08]" data-testid="bosta-waybill-to-cancel">
+      <AlertCircle size={18} strokeWidth={2} className="flex-shrink-0 mt-0.5 text-warning-text" aria-hidden />
+      <p className="text-body text-primary">
+        <Trans t={t} i18nKey="exchangesRefunds.requests.merge.bostaWaybill" values={{ awb }}
+          components={{ x: <bdi className="font-mono font-semibold" dir="ltr" /> }} />
+      </p>
+    </div>
+  )
+}
+
+/** Shared dialog shell for R4 / R5 (and the merge dialogs). */
+export function Dialog({ labelledBy, onClose, children, width }: { labelledBy: string; onClose: () => void; children: ReactNode; width: string }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
     document.addEventListener('keydown', onKey)
@@ -615,6 +639,10 @@ export function CloseDialog({ detail, onClose, onDone }: { detail: ReturnRequest
           </h2>
           <p className="text-body text-secondary">{t(exchange ? 'exchangesRefunds.requests.close.bodyExchange' : 'exchangesRefunds.requests.close.body')}</p>
         </div>
+        {/* Merge exchange requests: Traced never cancels a Bosta waybill — the merchant does, in Bosta. */}
+        {exchange && detail.bookingStatus === 'booked' && detail.bostaTrackingNumber && (
+          <BostaWaybillNotice awb={detail.bostaTrackingNumber} />
+        )}
         <fieldset className="space-y-2">
           <legend className="text-body font-semibold text-primary mb-2">{t('exchangesRefunds.requests.close.reason')}</legend>
           {nothingOwed && (

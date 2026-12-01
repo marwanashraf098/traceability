@@ -93,6 +93,13 @@ public class InventoryLedger {
         // out_on_transfer:lost are additions to an already-open graph, not the
         // first opening of a terminal.
         "available:out_on_transfer",     // send-out scan
+        // Damaged pieces on transfers (B1, approved by Marawan 2026-12-01): a damaged piece sent on a
+        // "send out and back" transfer (to the factory for repair, …). TransferService.claimAndSend is its
+        // ONLY caller — it records transfer_pieces.status_at_send = 'damaged' in the same transaction,
+        // which every later rule reads (no Shopify −N at send, reconcile Back good / Still damaged / Lost,
+        // PieceShopifyRules sees through the trip). Bazar and one-way moves refuse damaged pieces before
+        // this. TransferDamagedGuardTest keeps the edge's caller inside claimAndSend.
+        "damaged:out_on_transfer",
         // reconcile-only: legal only via TransferService, which updates
         // transfer_pieces.outcome in the same tx. Any other caller moving a piece out of
         // out_on_transfer orphans the transfer row — guard your path. (See

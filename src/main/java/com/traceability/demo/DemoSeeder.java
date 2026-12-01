@@ -1143,14 +1143,20 @@ public class DemoSeeder {
 
     // ---- raw piece / piece_event writers (deliberate InventoryLedger carve-out) ----
 
+    /**
+     * B1 decision 7 (2026-12-01): a demo piece seeded as damaged (condemned at the vendor, damaged at inspection) gets
+     * condition 'damaged', as every app path into damaged does — so a reseed never undoes the condition repair.
+     */
+    static final String CONDITION_FOR_STATUS = "CASE WHEN ? = 'damaged' THEN 'damaged' ELSE 'good' END";
+
     private void insertPiece(JdbcTemplate ojdbc, UUID tenantId, String pieceId, UUID variantId,
                               String status, UUID locationId, UUID orderId, int shortCodeSeq) {
         ojdbc.update(
                 "INSERT INTO pieces (id, tenant_id, variant_id, barcode, short_code, status, " +
-                "                    current_location_id, current_order_id, last_event_at) " +
-                "VALUES (?, ?, ?, ?, ?, ?::piece_status, ?, ?, now())",
+                "                    current_location_id, current_order_id, last_event_at, condition) " +
+                "VALUES (?, ?, ?, ?, ?, ?::piece_status, ?, ?, now(), " + CONDITION_FOR_STATUS + ")",
                 pieceId, tenantId, variantId, "PC-" + pieceId,
-                "P" + String.format("%06d", shortCodeSeq), status, locationId, orderId);
+                "P" + String.format("%06d", shortCodeSeq), status, locationId, orderId, status);
     }
 
     /**
@@ -1164,10 +1170,10 @@ public class DemoSeeder {
                                          UUID receiptId, String status, UUID locationId, int shortCodeSeq) {
         ojdbc.update(
                 "INSERT INTO pieces (id, tenant_id, variant_id, receipt_id, barcode, short_code, status, " +
-                "                    current_location_id, last_event_at) " +
-                "VALUES (?, ?, ?, ?, ?, ?, ?::piece_status, ?, now())",
+                "                    current_location_id, last_event_at, condition) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?::piece_status, ?, now(), " + CONDITION_FOR_STATUS + ")",
                 pieceId, tenantId, variantId, receiptId, "PC-" + pieceId,
-                "P" + String.format("%06d", shortCodeSeq), status, locationId);
+                "P" + String.format("%06d", shortCodeSeq), status, locationId, status);
     }
 
     private void insertPieceEvent(JdbcTemplate ojdbc, UUID tenantId, String pieceId, String eventType,

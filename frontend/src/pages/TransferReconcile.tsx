@@ -86,6 +86,11 @@ export default function TransferReconcile() {
         : await scanBackTransferPiece(id, barcode, condition)
       if (result.success) {
         await load()
+        // B2: a piece that left damaged reads "Back good" / "Still damaged" — never "Condemned".
+        if (result.sentDamaged) {
+          return { success: true, label: t(result.outcome === 'returned_damaged'
+            ? 'transfers.reconcile.stillDamaged' : 'transfers.reconcile.backGood') }
+        }
         return { success: true, label: t(`transfers.reconcile.${condition}`) }
       }
       const message = isAr ? result.message_ar : result.message_en
@@ -198,6 +203,8 @@ export default function TransferReconcile() {
   }
 
   const allBalanced = transfer.outstandingCount === 0
+  // B1/B2: pieces of this transfer that left damaged — the toggle reads Good / Damaged, never "Condemned".
+  const anySentDamaged = transfer.lines.some(l => (l.qty_sent_damaged ?? 0) > 0)
 
   return (
     <div className="space-y-4">
@@ -249,10 +256,13 @@ export default function TransferReconcile() {
                 condition === 'condemned' ? 'bg-danger text-white border-danger' : 'border-line text-muted hover:border-danger'
               }`}
             >
-              {t('transfers.reconcile.condemned')}
+              {t(anySentDamaged ? 'transfers.reconcile.damaged' : 'transfers.reconcile.condemned')}
             </button>
           </div>
         </div>
+        {anySentDamaged && (
+          <p className="text-small text-muted" data-testid="sent-damaged-hint">{t('transfers.reconcile.sentDamagedHint')}</p>
+        )}
 
         <ScanShell scanner={scanner} placeholder={t('transfers.reconcile.placeholder')} />
         {scanner.recentScans[0] && (
@@ -310,11 +320,19 @@ export default function TransferReconcile() {
                   + (parseInt(inputs.lost, 10) || 0)
                   + (parseInt(inputs.condemnedNotReturned, 10) || 0)
                 const canSubmit = requested > 0 && requested <= outstanding
+                const sentDamaged = line.qty_sent_damaged ?? 0
+                // Every outstanding piece of the line left damaged: only Lost applies (no Sold, no Condemned).
+                const lostOnly = outstanding > 0 && (line.outstanding_sent_damaged ?? 0) === outstanding
                 return (
                   <tr key={line.id} className="tbl-row align-top">
                     <td className="tbl-cell text-primary">
                       {line.product_title} · {line.variant_title}
                       {line.sku && <span className="font-mono text-caption text-muted ms-2">{line.sku}</span>}
+                      {sentDamaged > 0 && (
+                        <span className="block mt-1" data-testid={`sent-damaged-${line.id}`}>
+                          <Badge tone="critical" label={t('transfers.reconcile.sentDamagedBadge', { count: sentDamaged })} />
+                        </span>
+                      )}
                     </td>
                     <td className="tbl-cell text-primary">{line.qty_out}</td>
                     <td className="tbl-cell text-muted">{accounted}</td>
@@ -325,6 +343,11 @@ export default function TransferReconcile() {
                     </td>
                     {(['sold', 'lost', 'condemnedNotReturned'] as const).map(field => (
                       <td key={field} className="tbl-cell">
+                        {lostOnly && field !== 'lost' ? (
+                          <span className="text-caption text-muted" data-testid={`lost-only-${field}-${line.id}`}>
+                            {t('transfers.reconcile.sentDamagedLostOnly')}
+                          </span>
+                        ) : (
                         <Input
                           data-testid={`shortfall-${field}-${line.id}`}
                           type="number"
@@ -342,6 +365,7 @@ export default function TransferReconcile() {
                           }}
                           className="w-16"
                         />
+                        )}
                       </td>
                     ))}
                     <td className="tbl-cell">

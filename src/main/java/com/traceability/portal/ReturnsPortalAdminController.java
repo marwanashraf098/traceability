@@ -144,6 +144,34 @@ public class ReturnsPortalAdminController {
         requests.approve(id, principal.userId());
     }
 
+    public record ApproveTogetherRequest(List<UUID> requestIds) {}
+
+    /**
+     * Merge exchange requests S1 (2026-12-01): approve several requested exchanges of one order as ONE — the oldest
+     * survives with every item (one Bosta trip, one replacement order, one COD); the others close as 'merged'.
+     */
+    @PostMapping("/return-requests/{id}/approve-together")
+    @PreAuthorize("hasAnyRole('OWNER','MANAGER')")
+    public Map<String, Object> approveTogether(@PathVariable UUID id, @RequestBody(required = false) ApproveTogetherRequest body,
+                                               @AuthenticationPrincipal CustomUserDetails principal) {
+        return requests.approveTogether(id, body == null ? null : body.requestIds(), principal.userId());
+    }
+
+    /** 2026-12-01: an ended exchange's replacement order, once unpacked (alert closed_exchange_replacement_live). */
+    @PostMapping("/return-requests/{id}/cancel-replacement")
+    @PreAuthorize("hasAnyRole('OWNER','MANAGER')")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void cancelReplacement(@PathVariable UUID id, @AuthenticationPrincipal CustomUserDetails principal) {
+        requests.cancelReplacement(id, principal.userId());
+    }
+
+    /** What "Approve together" would do for this request's order (the confirm dialog): requests, amounts, or why not. */
+    @GetMapping("/return-requests/{id}/approve-together")
+    @PreAuthorize("hasAnyRole('OWNER','MANAGER')")
+    public Map<String, Object> approveTogetherPreview(@PathVariable UUID id) {
+        return requests.approveTogetherPreview(id);
+    }
+
     /** Step 5b (X6): exchange → refund (customer agreed), then approve. */
     @PostMapping("/return-requests/{id}/switch-to-refund")
     @PreAuthorize("hasAnyRole('OWNER','MANAGER')")

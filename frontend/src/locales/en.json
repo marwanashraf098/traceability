@@ -223,6 +223,7 @@
       "colLocation": "Location",
       "colAvailable": "Avail.",
       "colOnHand": "On hand",
+      "damagedHere": "{{count}} damaged",
       "total": "Total",
       "recentMovements": "Recent movements",
       "noMovements": "No recent movements for this variant"
@@ -542,6 +543,7 @@
       "superseded_waybill_moving": "Old waybill still moving at Bosta",
       "shipped_without_scan": "Shipped without a Traced scan — check stock",
       "shipped_outside_traced": "Shipped outside Traced, pieces still held",
+      "closed_exchange_replacement_live": "Closed exchange — replacement still live",
       "shopify_exchange_still_waiting": "Shopify exchange still waiting",
       "shopify_return_open_after_intake": "Received in Traced, return still open in Shopify",
       "shopify_return_ended_after_intake": "Return declined or cancelled in Shopify after arrival"
@@ -1530,6 +1532,7 @@
     }
   },
   "lookup": {
+    "sentDamaged": "sent damaged",
     "internalCode": "Internal code",
     "reprint": {
       "button": "Reprint label",
@@ -1621,7 +1624,9 @@
       "place_moved": "Moved from {{fromPlace}} to {{toPlace}}",
       "place_cleared": "Place cleared (was {{fromPlace}})",
       "box_moved": "Box {{box}} moved from {{fromPlace}} to {{toPlace}}",
-      "unpacked_order": "Unpacked from order {{orderNumber}} to pack again — {{reason}}"
+      "unpacked_order": "Unpacked from order {{orderNumber}} to pack again — {{reason}}",
+      "transfer_returned_damaged": "Back from transfer — still damaged",
+      "moved_damaged": "Moved one-way while damaged — stays damaged there"
     },
     "pieceStatus": {
       "available": "Available",
@@ -2113,7 +2118,8 @@
         "rest_not_coming": "Nothing came back",
         "other": "Other",
         "exchange_failed": "Exchange failed",
-        "nothing_owed": "Closed — nothing owed"
+        "nothing_owed": "Closed — nothing owed",
+        "merged": "Combined into another request"
       },
       "reasons": {
         "wrong_size": "Wrong size",
@@ -2294,7 +2300,8 @@
         "rest_not_coming": "nothing came back",
         "other": "other",
         "exchange_failed": "exchange failed",
-        "nothing_owed": "nothing owed"
+        "nothing_owed": "nothing owed",
+        "merged": "combined"
       },
       "awaitingRefundBadge": "{{count}} awaiting refund",
       "awaitingRefundBadge_other": "{{count}} awaiting refund",
@@ -2354,6 +2361,46 @@
         "markRefunded": "Mark as refunded",
         "markedRefunded": "Marked as refunded."
       },
+      "merge": {
+        "chip": "{{count}} requests on <x>{{order}}</x>",
+        "bookedChip": "Same order — already booked (<x>{{reference}}</x>)",
+        "approveTogether": "Approve together",
+        "blocked": {
+          "MERGE_MIXED_TYPES": "A return and an exchange can't be approved together",
+          "MERGE_OTHER_COURIER": "Shipped with another courier — approve one by one",
+          "MERGE_DIFFERENT_ADDRESS": "Different pickup addresses",
+          "MERGE_REFUND_DETAILS": "A request holds refund details — approve one by one",
+          "MERGE_TOO_MANY_ITEMS": "More than 10 items",
+          "MERGE_COD_LIMIT": "More than the courier can collect (EGP 30,000)",
+          "MERGE_DIFFERENT_KIND": "A defect replacement and a swap can't be combined",
+          "MERGE_NOT_EXCHANGE": "Only exchanges can be approved together",
+          "MERGE_NOT_REQUESTED": "One of these requests was already decided",
+          "MERGE_NOT_SAME_ORDER": "These requests aren't on the same order",
+          "MERGE_TOO_FEW": "There's only one request waiting on this order now",
+          "generic": "These requests can't be approved together — approve them one by one"
+        },
+        "dialogTitle": "Approve {{count}} requests together",
+        "dialogBody": "They go out as one exchange: one courier trip and one replacement order for every item.",
+        "itemsCount": "{{count}} item",
+        "itemsCount_other": "{{count}} items",
+        "survivor": "<x>{{reference}}</x> keeps all items; the others are closed as combined.",
+        "collect": "Bosta will collect {{amount}}",
+        "owed": "Customer is owed {{amount}}",
+        "loading": "Checking the requests…",
+        "loadError": "Couldn't load these requests. Try again.",
+        "confirm": "Approve together",
+        "done": "Approved together as {{reference}}",
+        "soloTitle": "Approve this request only?",
+        "soloWarning": "This order has {{count}} requests waiting. Approving this one alone books a separate courier trip — use Approve together to send one.",
+        "soloConfirm": "Approve this one only",
+        "mergedInto": "Combined with",
+        "mergedIntoHint": "Its items are handled on that request.",
+        "mergedFrom": "Includes <x>{{references}}</x> (combined)",
+        "replacementToCancel": "The replacement order <x>{{number}}</x> wasn't cancelled because it was already packed or handed to the courier. Unpack it first, then cancel it.",
+        "cancelReplacement": "Cancel replacement order",
+        "cancelReplacementDone": "Replacement order cancelled",
+        "bostaWaybill": "Cancel waybill <x>{{awb}}</x> in Bosta — Traced can't cancel it."
+      },
       "history": {
         "title": "History",
         "requested": "Requested",
@@ -2377,7 +2424,13 @@
         "automatically": "approved automatically",
         "itemsDecided": "the item decided",
         "itemsDecided_other": "{{count}} items decided",
-        "amounts_overridden": "Fee changed"
+        "amounts_overridden": "Fee changed",
+        "merged_from": "Combined with {{references}}",
+        "merged_into": "Combined into {{reference}}",
+        "item_added": "Customer added {{count}} item",
+        "item_added_other": "Customer added {{count}} items",
+        "replacement_cancelled": "Replacement order cancelled",
+        "replacement_not_cancelled": "Replacement order not cancelled — already packed"
       },
       "close": {
         "title": "Close",
@@ -4222,7 +4275,8 @@
       "progress": "Send-out progress",
       "recent": "Recent scans",
       "noScansYet": "No scans yet",
-      "done": "Done — View Transfer"
+      "done": "Done — View Transfer",
+      "damagedBadge": "Damaged"
     },
     "detail": {
       "bazarLocked": "This transfer belongs to the bazar \"{{name}}\". It's managed from the bazar, so it's read-only here.",
@@ -4260,6 +4314,8 @@
         "lost": "Lost",
         "outstanding": "Outstanding"
       },
+      "stillDamagedCount": "+ {{count}} still damaged",
+      "movedDamaged": "{{count}} moved as damaged",
       "markSent": "Mark as sent",
       "markSentDisabledTooltip": "Scan at least one piece first",
       "markSentDone": "Marked as sent",
@@ -4290,7 +4346,7 @@
         "outstanding": "Outstanding",
         "sold": "Sold",
         "lost": "Lost",
-        "condemnedNotReturned": "Condemned (not returned)"
+        "condemnedNotReturned": "Condemned / lost"
       },
       "balanced": "Balanced",
       "classify": "Classify shortfall",
@@ -4300,7 +4356,13 @@
       "closeConfirmTitle": "Close this transfer?",
       "closeConfirmBody": "This transfer will move to closed and can no longer be reconciled.",
       "closeConfirmButton": "Confirm Close",
-      "closedRedirect": "Transfer closed"
+      "closedRedirect": "Transfer closed",
+      "backGood": "Back good",
+      "stillDamaged": "Still damaged",
+      "damaged": "Damaged",
+      "sentDamagedBadge": "{{count}} sent damaged",
+      "sentDamagedHint": "Some pieces were sent damaged. Scan them back as Good (Back good) or Damaged (Still damaged). One that doesn't come back can only be Lost.",
+      "sentDamagedLostOnly": "Sent damaged — Lost only"
     },
     "chooser": {
       "title": "What do you want to do?",

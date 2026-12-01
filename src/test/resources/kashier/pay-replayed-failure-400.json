@@ -1,0 +1,131 @@
+{
+ "_source": "kashier-spike 2026-11-30, scrubbed",
+ "request": {
+  "method": "POST",
+  "path": "/v3/orders/",
+  "query": "",
+  "headerNames": [
+   "Kashier-Hash"
+  ],
+  "body": {
+   "apiOperation": "PAY",
+   "paymentMethod": {
+    "type": "CARD",
+    "card": {
+     "cardToken": "fake-card-token-3",
+     "enable3DS": false,
+     "agreement": {
+      "id": "fake-agreement-3"
+     }
+    }
+   },
+   "order": {
+    "reference": "spike-e3-recurring-2",
+    "amount": "50",
+    "currency": "EGP",
+    "description": "spike renewal spike-e3-recurring-2"
+   },
+   "customer": {
+    "reference": "spike-cust-1"
+   },
+   "interactionSource": "CONTAUTH",
+   "reconciliation": {
+    "webhookUrl": "https://api.traced.example/api/v1/billing/kashier/webhook",
+    "redirect": false
+   },
+   "serverWebhook": "https://api.traced.example/api/v1/billing/kashier/webhook",
+   "merchantId": "MID-12345-67"
+  }
+ },
+ "httpStatus": 400,
+ "body": {
+  "response": {
+   "apiOperation": "PAY",
+   "operation": "pay",
+   "currency": "EGP",
+   "result": "FAILURE",
+   "status": "FAILURE",
+   "authorizationNumber": "",
+   "authentication": {},
+   "paymentMethod": {
+    "type": "CARD",
+    "card": {
+     "cardBrand": "Visa",
+     "agreement": {
+      "id": "fake-agreement-3",
+      "type": "RECURRING",
+      "amountVariability": "VARIABLE",
+      "paymentFrequency": "MONTHLY",
+      "expiryDate": "2028-12-31T00:00:00.000Z",
+      "minimumDaysBetweenPayments": 1,
+      "maximumAmountPerPayment": 10000,
+      "numberOfPayments": 24
+     },
+     "number": "400000******0002",
+     "nameOnCard": "Test Holder",
+     "expiry": {
+      "month": "06",
+      "year": "27"
+     }
+    }
+   },
+   "metaData": {
+    "termsAndConditions": {
+     "ip": "192.0.2.1"
+    },
+    "redirect": false
+   },
+   "customer": {
+    "reference": "spike-cust-1"
+   },
+   "branch": {
+    "name": "Branch Name",
+    "address": {
+     "street": "street",
+     "city": "branch city",
+     "country": "branch country",
+     "address": "Branch Address"
+    }
+   },
+   "reconciliation": {
+    "webhookUrl": "https://api.traced.example/api/v1/billing/kashier/webhook",
+    "redirect": false
+   },
+   "merchantId": "MID-12345-67",
+   "order": {
+    "amount": 50,
+    "currency": "EGP",
+    "systemOrderId": "a7061d61-908c-4f9c-acd8-3ffac41c3559",
+    "reference": "spike-e3-recurring-2"
+   },
+   "amount": 50,
+   "totalRefundedAmount": 0,
+   "totalCapturedAmount": 0,
+   "totalAuthorizedAmount": 0,
+   "apiKeyId": "fake-api-key-id",
+   "method": "card",
+   "creationDate": "2026-11-30T14:57:22.193Z",
+   "orderId": "a7061d61-908c-4f9c-acd8-3ffac41c3559",
+   "provider": "mpgs",
+   "merchantOrderId": "spike-e3-recurring-2",
+   "orderReference": "TEST-ORD-193556545",
+   "interactionSource": "ECOMMERCE",
+   "device": {
+    "ipAddress": "192.0.2.1"
+   },
+   "transactionId": "TX-498701310",
+   "sessionId": "6b0d72b20ebf5a3ca46821a0",
+   "transactionResponseCode": "INVALID_REQUEST",
+   "transactionResponseMessage": {
+    "en": "Value 'INTERNET' is invalid. Field transaction.source must be set to MERCHANT for a subsequent payment in a series of payments (i.e. payments with the same agreement.id).",
+    "ar": "Value 'INTERNET' is invalid. Field transaction.source must be set to MERCHANT for a subsequent payment in a series of payments (i.e. payments with the same agreement.id)."
+   }
+  },
+  "messages": {
+   "en": "Value 'INTERNET' is invalid. Field transaction.source must be set to MERCHANT for a subsequent payment in a series of payments (i.e. payments with the same agreement.id).",
+   "ar": "Value 'INTERNET' is invalid. Field transaction.source must be set to MERCHANT for a subsequent payment in a series of payments (i.e. payments with the same agreement.id)."
+  },
+  "status": "FAILURE",
+  "showCaptcha": false
+ }
+}

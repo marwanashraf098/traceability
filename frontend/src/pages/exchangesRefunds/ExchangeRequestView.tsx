@@ -10,6 +10,7 @@ import { PieceCode } from './RequestLifecycle'
 import CustomAddressBlock, { PiiRemovedNote } from './CustomAddressBlock'
 import CustomerRefundChoice from './CustomerRefundChoice'
 import { replacementImage, replacementLabel } from './replacementLabel'
+import { ApproveAloneDialog, ApproveTogetherAction, ApproveTogetherDialog } from './MergeRequests'
 
 /**
  * Step 5b — the request drawer for an exchange (mockups X4 / X6): what comes back → what goes
@@ -25,17 +26,25 @@ import { replacementImage, replacementLabel } from './replacementLabel'
  * decided first) — the drawer reloads and shows whichever state is now true.
  */
 export default function ExchangeRequestView({
-  detail, onReload, onReject, footerExtra,
+  detail, onReload, onReject, footerExtra, onMerged,
 }: {
   detail: ReturnRequestDetail
   onReload: () => Promise<void>
   onReject: () => void
   footerExtra?: ReactNode
+  /** Merge exchange requests — after "Approve together": the surviving request's id. */
+  onMerged?: (survivorId: string) => void | Promise<void>
 }) {
   const { t, i18n } = useTranslation()
   const { toast } = useToast()
   const [busy, setBusy] = useState<'approve' | 'switch' | null>(null)
-  const item = detail.items[0]
+  // Merge exchange requests: plain Approve while other requests of the order wait → a soft warning first.
+  const [confirmAlone, setConfirmAlone] = useState(false)
+  const [together, setTogether] = useState(false)
+  // 2026-12-01: an exchange may hold several items (multi-item portal exchange / combined requests) — one swap card
+  // each; the sold-out warning names the first item whose replacement is out of stock.
+  const items = detail.items
+  const item = items.find(i => i.replacementInStock === false) ?? items[0]
   const requested = detail.status === 'requested'
   const inStock = item?.replacementInStock !== false
   const soldOut = requested && !inStock
@@ -44,6 +53,7 @@ export default function ExchangeRequestView({
     : [detail.pickupCity, detail.pickupZone].filter(Boolean).join(' · ')
 
   async function approve() {
+    setConfirmAlone(false)
     setBusy('approve')
     try {
       await approveReturnRequest(detail.id)
@@ -94,25 +104,26 @@ export default function ExchangeRequestView({
           </dl>
         )}
 
-        <section className="rounded-xl border border-line p-4 space-y-3" data-testid="exchange-swap">
+        {items.map(it => { const itIn = it.replacementInStock !== false; return (
+        <section key={it.id} className="rounded-xl border border-line p-4 space-y-3" data-testid="exchange-swap">
           <p className="text-body font-semibold text-primary">
-            <bdi>{item.productTitle}</bdi> · {reasonLabel(t, item.reasonCode)}
+            <bdi>{it.productTitle}</bdi> · {reasonLabel(t, it.reasonCode)}
           </p>
-          <ItemPhotos requestId={detail.id} item={item} />
+          <ItemPhotos requestId={detail.id} item={it} />
           <div className="flex items-stretch gap-3">
             <div className="flex-1 rounded-lg bg-elevated px-3 py-2.5" data-testid="exchange-coming-back">
               <p className="text-caption text-muted">{t('exchangesRefunds.requests.exchange.comingBack')}</p>
-              <p className="text-body font-semibold text-primary"><bdi>{item.variantTitle}</bdi></p>
-              {!soldOut && <p className="text-small text-muted"><PieceCode item={item} /></p>}
+              <p className="text-body font-semibold text-primary"><bdi>{it.variantTitle}</bdi></p>
+              {!soldOut && <p className="text-small text-muted"><PieceCode item={it} /></p>}
             </div>
             <div className="flex items-center text-muted" aria-hidden="true">
               <ArrowRight size={18} className="rtl:rotate-180" />
             </div>
             <div
-              className={cn('flex-1 rounded-lg px-3 py-2.5', inStock ? 'bg-info/[0.10]' : 'bg-critical/[0.10]')}
+              className={cn('flex-1 rounded-lg px-3 py-2.5', itIn ? 'bg-info/[0.10]' : 'bg-critical/[0.10]')}
               data-testid="exchange-going-out"
             >
-              <p className={cn('text-caption', inStock ? 'text-muted' : 'text-critical-text')}>
+              <p className={cn('text-caption', itIn ? 'text-muted' : 'text-critical-text')}>
                 {t('exchangesRefunds.requests.exchange.goingOut')}
                 {detail.exchangeKind === 'replacement' && (
                   <> · <span data-testid="exchange-same-item">{t('exchangesRefunds.requests.exchange.sameItem')}</span></>
@@ -120,27 +131,28 @@ export default function ExchangeRequestView({
               </p>
               {/* 2026-11-13: always the replacement's product + variant (another product's own name, image, SKU). */}
               <div className="flex items-start gap-2.5">
-                <ProductThumb src={replacementImage(item)} alt={replacementLabel(item)} size={40} />
+                <ProductThumb src={replacementImage(it)} alt={replacementLabel(it)} size={40} />
                 <div className="min-w-0">
                   <p className="text-body font-semibold text-primary" data-testid="exchange-going-out-name">
-                    <bdi>{replacementLabel(item)}</bdi>
+                    <bdi>{replacementLabel(it)}</bdi>
                   </p>
-                  {item.replacementSku && (
+                  {it.replacementSku && (
                     <p className="text-small text-muted" data-testid="exchange-going-out-sku">
-                      {t('exchangesRefunds.requests.exchange.sku')}{' '}<bdi className="font-mono" dir="ltr">{item.replacementSku}</bdi>
+                      {t('exchangesRefunds.requests.exchange.sku')}{' '}<bdi className="font-mono" dir="ltr">{it.replacementSku}</bdi>
                     </p>
                   )}
                 </div>
               </div>
-              <p className={cn('text-small', inStock ? 'text-success-text' : 'text-critical-text font-semibold')}
+              <p className={cn('text-small', itIn ? 'text-success-text' : 'text-critical-text font-semibold')}
                 data-testid="exchange-stock">
-                {inStock
-                  ? t('exchangesRefunds.requests.exchange.inStock', { count: item.replacementAvailable ?? 0 })
+                {itIn
+                  ? t('exchangesRefunds.requests.exchange.inStock', { count: it.replacementAvailable ?? 0 })
                   : t('exchangesRefunds.requests.exchange.outOfStock')}
               </p>
             </div>
           </div>
         </section>
+        )})}
 
         {soldOut && (
           <div className="flex gap-3 rounded-lg px-4 py-3.5 border border-warning/30 bg-warning/[0.08]" data-testid="exchange-sold-out">
@@ -198,8 +210,13 @@ export default function ExchangeRequestView({
               disabled={busy != null} onClick={onReject}>
               {t('exchangesRefunds.requests.drawer.reject')}
             </Button>
+            {!soldOut && detail.sameOrderRequests && (
+              <ApproveTogetherAction requestId={detail.id} same={detail.sameOrderRequests}
+                onDone={async id => { await onMerged?.(id) }} disabled={busy != null} />
+            )}
             {!soldOut && (
-              <Button className="flex-1" loading={busy === 'approve'} disabled={busy != null} onClick={approve}>
+              <Button className="flex-1" loading={busy === 'approve'} disabled={busy != null}
+                onClick={detail.sameOrderRequests ? () => setConfirmAlone(true) : approve}>
                 {t('exchangesRefunds.requests.exchange.approve')}
               </Button>
             )}
@@ -212,6 +229,15 @@ export default function ExchangeRequestView({
         </div>
       )}
       {footerExtra}
+      {confirmAlone && detail.sameOrderRequests && (
+        <ApproveAloneDialog count={detail.sameOrderRequests.count} busy={busy === 'approve'} onApprove={approve}
+          canTogether={detail.sameOrderRequests.canApproveTogether}
+          onTogether={() => { setConfirmAlone(false); setTogether(true) }} onClose={() => setConfirmAlone(false)} />
+      )}
+      {together && (
+        <ApproveTogetherDialog requestId={detail.id} onClose={() => setTogether(false)}
+          onDone={async id => { setTogether(false); await onMerged?.(id) }} />
+      )}
     </>
   )
 }

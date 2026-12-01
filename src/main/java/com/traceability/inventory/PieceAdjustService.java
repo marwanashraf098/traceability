@@ -499,6 +499,15 @@ public class PieceAdjustService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                 "Only a damaged piece can go back to good (current: " + current.db + ")");
         }
+        // B3 (2026-12-01): a damaged piece a one-way move took to another location goes back to good only at the main
+        // warehouse — through Bring back (whose reconcile makes Back to good's decision). Here it would become
+        // 'available' at a location nothing picks from.
+        if (Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT " + TransferService.movedDamagedHereSql("p") + " FROM pieces p WHERE p.id = ? AND p.tenant_id = ?",
+                Boolean.class, pieceId, tenantId))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "This damaged piece is at another location — bring it back to your main warehouse first (Transfers → Bring back).");
+        }
 
         String restoreEventId = UUID.randomUUID().toString();
         Long claimId = shopifyInventory.claimPieceRestore(tenantId, pieceId, restoreEventId);

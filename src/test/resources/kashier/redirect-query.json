@@ -1,0 +1,17 @@
+{
+ "_source": "kashier-spike 2026-11-30 redirect (webhooks #3), scrubbed; signature recomputed with the test key",
+ "params": {
+  "paymentStatus": "SUCCESS",
+  "cardDataToken": "fake-card-token-4",
+  "maskedCard": "400000******0002",
+  "merchantOrderId": "spike-e1-004",
+  "orderId": "4df78f0d-0045-4395-8d16-b045dec699ef",
+  "cardBrand": "Visa",
+  "orderReference": "TEST-ORD-193556541",
+  "transactionId": "TX-498701304",
+  "amount": "999",
+  "currency": "EGP",
+  "mode": "test",
+  "signature": "2284dc1eed50b9a416857f06e7cc94f543dd094eaaf1b2ddfc7724cd678b7681"
+ }
+}

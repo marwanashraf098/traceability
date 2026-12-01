@@ -510,3 +510,10 @@ img.pp-thumb--muted { opacity: 0.6; }
 .pp-fee__total { font-weight: 600; border-top: 1px solid #E4E7EC; margin-top: 4px; padding-top: 8px; }
 /* Returns portal fees F3 — "Or choose a different product". */
 .pp-search { margin: 4px 0 8px; }
+/* Merge exchange requests (2026-12-01) — the open exchange offer, combined-request notes, one block per item. */
+.pp-mono { font-variant-numeric: tabular-nums; font-weight: var(--pp-w600, 600); unicode-bidi: isolate; }
+.pp-openitems { margin: 0; padding-inline-start: 20px; display: flex; flex-direction: column; gap: 4px; }
+.pp-openactions { display: flex; flex-direction: column; gap: 10px; }
+.pp-multiitem { display: flex; flex-direction: column; gap: 12px; padding-bottom: 16px; border-bottom: 1px solid #E3E6EB; }
+.pp-multiitem:last-of-type { border-bottom: 0; }
+.pp-note__stack { display: flex; flex-direction: column; gap: 6px; }

@@ -7,7 +7,11 @@ import java.util.List;
  * as SQL, for what Shopify's Traced Main Warehouse should hold for a variant, why a variant is not checked this run,
  * and Part 1 (fulfillments shipped from another Shopify location). Never re-derive these anywhere else.
  *
- * <h3>Target (per variant, at the tenant's main warehouse — compared with Shopify ON-HAND, never available)</h3>
+ * <h3>Target (per variant, at the tenant's main warehouse — compared with Shopify ON-HAND MINUS DAMAGED, never available)</h3>
+ * Shopify's on_hand includes its damaged bucket, which the target never counts (damaged is compared separately,
+ * report-only), so the base is {@link #comparedOnHand}: on_hand − damaged (2026-12-01, prod storm-eg 2026-11-21 — a
+ * Lookup damage move made the old on_hand comparison write −1 to available). Other unavailable states (quality_control,
+ * safety_stock, reserved) are not read and stay inside on_hand, unchanged.
  * <pre>
  *   target = MAX(0, custody_at_main + away_counted − fulfilled_from_main − fulfilled_unpicked + part1_owed
  *                   + unfulfilled_shipped)
@@ -19,7 +23,8 @@ import java.util.List;
  *       (compared separately, report-only), return_pending_inspection (the +1 comes at restock) and everything that
  *       left custody are not in it. Internal exchange / Lookup replacement orders never exist in Shopify: their reserved
  *       piece stays in the target (Shopify still holds it) until it leaves, when the exchange-dispatch −1 applies.</li>
- *   <li><b>away_counted</b>: a piece away from the main warehouse (out_on_transfer, or in custody at another location)
+ *   <li><b>away_counted</b>: a piece away from the main warehouse (out_on_transfer, or in custody at another location;
+ *       never one out on a transfer it LEFT DAMAGED — transfer_pieces.status_at_send, B1 2026-12-01)
  *       still counts at Main while the departure that took it from Main did not leave Shopify's count —
  *       NOT {@link TransferShopifySync#RETURN_COUNTED_SQL} (the one rule for "did this departure leave Shopify"): 'leave'
  *       mode, a skipped / exhausted / pre-V157 send, or a piece the send left out. Same verdicts as
@@ -162,6 +167,15 @@ public final class MainReconcileRules {
     public static final String P1_IN_FLIGHT_STATUSES_SQL = "('queued', 'pending', 'failed', 'failed_ambiguous')";
 
     static final String CUSTODY_SQL = "('available', 'reserved', 'packed', 'awaiting_pickup')";
+
+    /**
+     * THE base the target is compared with (2026-12-01): Shopify's on_hand at Main minus its damaged quantity. The
+     * delta, the big-change brake's on_hand and the writer's "has Shopify changed since the read" check all use it —
+     * never the raw on_hand. Damaged only: the other unavailable states stay inside on_hand.
+     */
+    static int comparedOnHand(int onHand, int damaged) {
+        return onHand - damaged;
+    }
 
     /** The order's stored fulfillments as an array (anything else → empty). */
     static String fulfillmentsSql(String orderAlias) {
@@ -309,6 +323,10 @@ public final class MainReconcileRules {
         "  WHERE p.tenant_id = :t " +
         "    AND (p.status = 'out_on_transfer' " +
         "         OR (p.status::text IN " + CUSTODY_SQL + " AND p.current_location_id IS DISTINCT FROM :main)) " +
+        // B1 (2026-12-01): a piece out on a transfer it LEFT DAMAGED is never in the target — damaged at Main isn't
+        // either (Shopify holds it in its damaged bucket, which the compared base already subtracts, or never counted it).
+        "    AND NOT EXISTS (SELECT 1 FROM transfer_pieces tpd WHERE tpd.piece_id = p.id AND tpd.tenant_id = p.tenant_id " +
+        "                    AND tpd.outcome IS NULL AND tpd.status_at_send = 'damaged') " +
         "), away AS ( " +
         "  SELECT variant_id, COUNT(*) FILTER (WHERE counted AND NOT in_flight) AS away_counted, bool_or(in_flight) AS in_flight " +
         "  FROM away_p GROUP BY variant_id " +

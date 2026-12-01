@@ -112,6 +112,8 @@ const TYPE_LABELS: Record<string, { en: string; ar: string }> = {
   superseded_waybill_moving:      { en: 'Old Waybill Still Moving At Bosta', ar: 'البوليصة القديمة ما زالت تتحرك في Bosta' },
   shipped_without_scan:           { en: 'Shipped Without A Traced Scan', ar: 'خرج دون مسح في Traced' },
   shipped_outside_traced:         { en: 'Shipped Outside Traced', ar: 'تم الشحن خارج Traced' },
+  // Merge exchange requests (2026-12-01)
+  closed_exchange_replacement_live: { en: 'Closed Exchange — Replacement Still Live', ar: 'استبدال مغلق والطلب البديل ما زال نشطًا' },
   // Main reconcile R2 (V203)
   delivered_not_fulfilled_in_shopify: { en: 'Delivered But Not Fulfilled In Shopify', ar: 'تم التوصيل لكنه غير منفّذ في شوبيفاي' },
   // O6-fixes — every type the backend raises has a label (guard: alertLabels.test.tsx reads ExceptionService.java)

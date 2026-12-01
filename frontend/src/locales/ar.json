@@ -223,6 +223,7 @@
       "colLocation": "الموقع",
       "colAvailable": "متاح",
       "colOnHand": "متوفر",
+      "damagedHere": "{{count}} تالفة",
       "total": "الإجمالي",
       "recentMovements": "آخر الحركات",
       "noMovements": "لا توجد حركات حديثة لهذا الخيار"
@@ -538,6 +539,7 @@
       "superseded_waybill_moving": "البوليصة القديمة ما زالت تتحرك في Bosta",
       "shipped_without_scan": "خرج دون مسح في Traced — راجع المخزون",
       "shipped_outside_traced": "تم الشحن خارج Traced والقطع ما زالت محجوزة",
+      "closed_exchange_replacement_live": "استبدال مغلق — الطلب البديل ما زال نشطًا",
       "shopify_exchange_still_waiting": "استبدال في شوبيفاي ما زال في الانتظار",
       "shopify_return_open_after_intake": "استُلم في Traced والمرتجع ما زال مفتوحاً في شوبيفاي",
       "shopify_return_ended_after_intake": "رُفض المرتجع أو أُلغي في شوبيفاي بعد الوصول"
@@ -1621,6 +1623,7 @@
     }
   },
   "lookup": {
+    "sentDamaged": "أُرسلت تالفة",
     "internalCode": "الرمز الداخلي",
     "reprint": {
       "button": "إعادة طباعة الملصق",
@@ -1712,7 +1715,9 @@
       "place_moved": "نُقلت من {{fromPlace}} إلى {{toPlace}}",
       "place_cleared": "أُزيل المكان (كانت في {{fromPlace}})",
       "box_moved": "نُقل الصندوق {{box}} من {{fromPlace}} إلى {{toPlace}}",
-      "unpacked_order": "فُكّ من الطلب {{orderNumber}} لإعادة التغليف — {{reason}}"
+      "unpacked_order": "فُكّ من الطلب {{orderNumber}} لإعادة التغليف — {{reason}}",
+      "transfer_returned_damaged": "عادت من النقل — لا تزال تالفة",
+      "moved_damaged": "نُقلت نقلًا نهائيًا وهي تالفة — تبقى تالفة هناك"
     },
     "pieceStatus": {
       "available": "متاح",
@@ -2227,7 +2232,8 @@
         "rest_not_coming": "لم يصل أي شيء",
         "other": "سبب آخر",
         "exchange_failed": "فشل الاستبدال",
-        "nothing_owed": "أُغلق — لا يوجد مبلغ مستحق"
+        "nothing_owed": "أُغلق — لا يوجد مبلغ مستحق",
+        "merged": "دُمج في طلب آخر"
       },
       "reasons": {
         "wrong_size": "مقاس غير مناسب",
@@ -2408,7 +2414,8 @@
         "rest_not_coming": "لم يصل شيء",
         "other": "سبب آخر",
         "exchange_failed": "فشل الاستبدال",
-        "nothing_owed": "لا يوجد مبلغ مستحق"
+        "nothing_owed": "لا يوجد مبلغ مستحق",
+        "merged": "مدمج"
       },
       "awaitingRefundBadge": "{{count}} بانتظار الاسترداد",
       "awaitingRefundBadge_other": "{{count}} بانتظار الاسترداد",
@@ -2468,6 +2475,46 @@
         "markRefunded": "تحديد كمُسترد",
         "markedRefunded": "تم التحديد كمُسترد."
       },
+      "merge": {
+        "chip": "{{count}} طلبات على <x>{{order}}</x>",
+        "bookedChip": "نفس الطلب — تم حجزه بالفعل (<x>{{reference}}</x>)",
+        "approveTogether": "الموافقة معًا",
+        "blocked": {
+          "MERGE_MIXED_TYPES": "لا يمكن الموافقة على إرجاع واستبدال معًا",
+          "MERGE_OTHER_COURIER": "شُحن مع شركة شحن أخرى — وافق على كل طلب وحده",
+          "MERGE_DIFFERENT_ADDRESS": "عناوين استلام مختلفة",
+          "MERGE_REFUND_DETAILS": "أحد الطلبات يحتوي على بيانات استرداد — وافق على كل طلب وحده",
+          "MERGE_TOO_MANY_ITEMS": "أكثر من 10 منتجات",
+          "MERGE_COD_LIMIT": "أكثر مما يمكن لشركة الشحن تحصيله (30,000 ج.م)",
+          "MERGE_DIFFERENT_KIND": "لا يمكن الجمع بين استبدال منتج تالف بنفس المنتج واستبدال بمقاس أو لون آخر",
+          "MERGE_NOT_EXCHANGE": "يمكن الموافقة معًا على طلبات الاستبدال فقط",
+          "MERGE_NOT_REQUESTED": "تم البت في أحد هذه الطلبات بالفعل",
+          "MERGE_NOT_SAME_ORDER": "هذه الطلبات ليست على نفس الطلب",
+          "MERGE_TOO_FEW": "يوجد طلب واحد فقط في الانتظار على هذا الطلب الآن",
+          "generic": "لا يمكن الموافقة على هذه الطلبات معًا — وافق على كل طلب وحده"
+        },
+        "dialogTitle": "الموافقة على {{count}} طلبات معًا",
+        "dialogBody": "تُرسل كاستبدال واحد: رحلة شحن واحدة وطلب بديل واحد لكل المنتجات.",
+        "itemsCount": "{{count}} منتج",
+        "itemsCount_other": "{{count}} منتجات",
+        "survivor": "يحتفظ <x>{{reference}}</x> بكل المنتجات، وتُغلق الطلبات الأخرى كطلبات مدمجة.",
+        "collect": "ستحصّل بوسطة {{amount}}",
+        "owed": "مستحق للعميل {{amount}}",
+        "loading": "جارٍ فحص الطلبات…",
+        "loadError": "تعذّر تحميل هذه الطلبات. حاول مرة أخرى.",
+        "confirm": "الموافقة معًا",
+        "done": "تمت الموافقة معًا في {{reference}}",
+        "soloTitle": "الموافقة على هذا الطلب وحده؟",
+        "soloWarning": "يوجد {{count}} طلبات في الانتظار على هذا الطلب. الموافقة على هذا الطلب وحده تحجز رحلة شحن منفصلة — استخدم «الموافقة معًا» لإرسال رحلة واحدة.",
+        "soloConfirm": "الموافقة على هذا الطلب فقط",
+        "mergedInto": "دُمج مع",
+        "mergedIntoHint": "تتم معالجة منتجاته في ذلك الطلب.",
+        "mergedFrom": "يشمل <x>{{references}}</x> (مدمجة)",
+        "replacementToCancel": "لم يُلغَ الطلب البديل <x>{{number}}</x> لأنه كان مغلّفًا بالفعل أو سُلّم لشركة الشحن. فكّ تغليفه أولًا ثم ألغِه.",
+        "cancelReplacement": "إلغاء الطلب البديل",
+        "cancelReplacementDone": "تم إلغاء الطلب البديل",
+        "bostaWaybill": "ألغِ البوليصة <x>{{awb}}</x> في بوسطة — لا يستطيع Traced إلغاءها."
+      },
       "history": {
         "title": "السجل",
         "requested": "تم الطلب",
@@ -2491,7 +2538,13 @@
         "automatically": "موافقة تلقائية",
         "itemsDecided": "تم البت في المنتج",
         "itemsDecided_other": "تم البت في {{count}} منتجات",
-        "amounts_overridden": "تم تغيير الرسوم"
+        "amounts_overridden": "تم تغيير الرسوم",
+        "merged_from": "دُمج مع {{references}}",
+        "merged_into": "دُمج في {{reference}}",
+        "item_added": "أضاف العميل {{count}} منتج",
+        "item_added_other": "أضاف العميل {{count}} منتجات",
+        "replacement_cancelled": "تم إلغاء الطلب البديل",
+        "replacement_not_cancelled": "لم يُلغَ الطلب البديل — مغلّف بالفعل"
       },
       "close": {
         "title": "إغلاق",
@@ -4364,7 +4417,8 @@
       "progress": "تقدم الإرسال",
       "recent": "آخر عمليات المسح",
       "noScansYet": "لا توجد عمليات مسح بعد",
-      "done": "تم — عرض عملية النقل"
+      "done": "تم — عرض عملية النقل",
+      "damagedBadge": "تالفة"
     },
     "detail": {
       "bazarLocked": "عملية النقل هذه تابعة للبازار \"{{name}}\". تُدار من شاشة البازار، لذلك هي للعرض فقط هنا.",
@@ -4402,6 +4456,8 @@
         "lost": "مفقود",
         "outstanding": "معلّق"
       },
+      "stillDamagedCount": "+ {{count}} لا تزال تالفة",
+      "movedDamaged": "{{count}} نُقلت تالفة",
       "markSent": "تأكيد الإرسال",
       "markSentDisabledTooltip": "امسح قطعة واحدة على الأقل أولاً",
       "markSentDone": "تم تأكيد الإرسال",
@@ -4432,7 +4488,7 @@
         "outstanding": "معلّق",
         "sold": "مباع",
         "lost": "مفقود",
-        "condemnedNotReturned": "تالف (لم يُعد)"
+        "condemnedNotReturned": "تالف / مفقود"
       },
       "balanced": "متوازن",
       "classify": "تصنيف العجز",
@@ -4442,7 +4498,13 @@
       "closeConfirmTitle": "هل تريد إغلاق عملية النقل هذه؟",
       "closeConfirmBody": "ستنتقل عملية النقل هذه إلى الحالة المغلقة ولن يمكن مطابقتها بعد ذلك.",
       "closeConfirmButton": "تأكيد الإغلاق",
-      "closedRedirect": "تم إغلاق عملية النقل"
+      "closedRedirect": "تم إغلاق عملية النقل",
+      "backGood": "عادت سليمة",
+      "stillDamaged": "لا تزال تالفة",
+      "damaged": "تالفة",
+      "sentDamagedBadge": "{{count}} أُرسلت تالفة",
+      "sentDamagedHint": "بعض القطع أُرسلت تالفة. امسحها عند عودتها «سليمة» (عادت سليمة) أو «تالفة» (لا تزال تالفة). القطعة التي لا تعود يمكن تسجيلها «مفقودة» فقط.",
+      "sentDamagedLostOnly": "أُرسلت تالفة — «مفقودة» فقط"
     },
     "chooser": {
       "title": "ماذا تريد أن تفعل؟",

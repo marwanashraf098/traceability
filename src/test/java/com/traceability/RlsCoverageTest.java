@@ -402,6 +402,10 @@ class RlsCoverageTest {
                     "OrderStatusListDetailParityTest's real app_user same-tenant positive " +
                     "control + cross-tenant negative control (stronger than this class's " +
                     "own BYPASSRLS pattern for a genuinely RLS-sensitive read)"),
+            entry("/api/v1/return-requests/{id}/approve-together",
+                    "merge exchange requests S1 (2026-12-01); ReturnRequestService @Transactional(readOnly) + " +
+                    "TenantContext.require(); RLS-covered by MergeExchangeRequestsTest.x1's real app_user cross-tenant " +
+                    "negative control (another tenant's request never in the same-order facts) + same-tenant positive control"),
             entry("/api/v1/orders/{orderId}/untracked-arrivals",
                     "Bug 2 (2026-11-16); UntrackedArrivalUndoService @Transactional + TenantContext.require(); empty valid " +
                     "for new tenant; RLS-covered by UntrackedArrivalUndoTest's real app_user same-tenant positive control + " +

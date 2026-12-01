@@ -130,6 +130,21 @@ export interface LookupResult {
    * other products is offered; freeVariantSwaps false = a same-product swap also pays / gets back the difference.
    */
   exchangePricing?: { anyProduct: boolean; freeVariantSwaps: boolean }
+  /**
+   * Merge exchange requests (2026-12-01) — present only when this order may have a multi-item exchange: the most items
+   * one exchange may hold. Each exchange line then carries its own replacementVariantId.
+   */
+  exchangeMaxItems?: number
+  /** The order's exchange the customer can still add to (requested, not booked). Absent otherwise. */
+  openExchange?: OpenExchange
+  /** Requests of this order the store combined into another one. Absent when none. */
+  combinedRequests?: Array<{ reference: string; combinedWith: string }>
+}
+
+export interface OpenExchange {
+  reference: string
+  items: Array<{ productTitle: string; variantTitle: string | null; replacementProductTitle: string | null; replacementVariantTitle: string | null }>
+  exchangeKind?: 'replacement'
 }
 
 /** F3 — one product the customer can exchange for, with its in-stock variants (GET /catalogue). */
@@ -201,6 +216,8 @@ export interface SubmitLine {
   orderItemId?: string
   quantity: number
   reasonCode: string
+  /** Merge exchange requests — a multi-item exchange: this line's own replacement. */
+  replacementVariantId?: string
 }
 
 export interface SubmitResult {
@@ -215,9 +232,13 @@ export interface SubmitResult {
  */
 export type Failure = 'notFound' | 'throttled' | 'unauthorized' | 'invalid' | 'conflict' | 'error'
   | 'tooOld' | 'unavailable' | 'busy'
+  /** Merge exchange requests — the store already decided / booked the request being added to (409 REQUEST_ALREADY_DECIDED). */
+  | 'decided'
 
 export type Outcome<T> = { ok: true; data: T }
-  | { ok: false; failure: Failure; status: number; date?: string; retryAfter?: number }
+  | { ok: false; failure: Failure; status: number; date?: string; retryAfter?: number
+      /** A 400's reason (2026-12-01): ITEMS_INVALID, ITEM_NOT_AVAILABLE, REPLACEMENT_MISSING, … — shown per language. */
+      code?: string }
 
 /** P4d — seconds to wait after a BUSY answer when Retry-After is missing or unreadable. */
 export const BUSY_DEFAULT_SECONDS = 60
@@ -243,8 +264,13 @@ export function retryAfterSeconds(header: string | null): number {
   return BUSY_DEFAULT_SECONDS
 }
 
-function fail<T>(failure: Failure, status: number): Outcome<T> {
-  return { ok: false, failure, status }
+function fail<T>(failure: Failure, status: number, code?: string): Outcome<T> {
+  return code ? { ok: false, failure, status, code } : { ok: false, failure, status }
+}
+
+/** The reason code of a 400 body, when the server sent one. */
+function invalidCode(body: unknown): string | undefined {
+  return isObject(body) && typeof body.code === 'string' ? body.code : undefined
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -367,7 +393,39 @@ export async function submit(
     }
     if (status === 401) return fail('unauthorized', status)
     if (status === 409) return fail('conflict', status)
-    if (status === 400) return fail('invalid', status)
+    if (status === 400) return fail('invalid', status, invalidCode(body))
+    if (status === 429) return fail('throttled', status)
+    return fail('error', status)
+  } catch {
+    return fail('error', 0)
+  }
+}
+
+export interface AddItemsResult {
+  reference: string
+  status: string
+  itemsCount: number
+}
+
+/**
+ * Merge exchange requests (2026-12-01) — another item (or several) for the customer's open exchange instead of a new
+ * request: POST /{slug}/requests/{reference}/items, the same lines body as submit, the lookup token as a Bearer header.
+ * 409 REQUEST_ALREADY_DECIDED → 'decided' (the portal then sends a new request).
+ */
+export async function addItems(slug: string, token: string, reference: string, request: SubmitBody): Promise<Outcome<AddItemsResult>> {
+  try {
+    const { status, body } = await call(`/${encodeURIComponent(slug)}/requests/${encodeURIComponent(reference)}/items`, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(request),
+    })
+    if (status === 200 && isObject(body) && typeof body.reference === 'string') {
+      return { ok: true, data: body as unknown as AddItemsResult }
+    }
+    if (status === 409 && isObject(body) && body.code === 'REQUEST_ALREADY_DECIDED') return fail('decided', status)
+    if (status === 401) return fail('unauthorized', status)
+    if (status === 409) return fail('conflict', status)
+    if (status === 400) return fail('invalid', status, invalidCode(body))
     if (status === 429) return fail('throttled', status)
     return fail('error', status)
   } catch {
