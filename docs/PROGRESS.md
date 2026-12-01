@@ -4,6 +4,37 @@
 
 ## Current state
 
+**Main reconcile — Shopify's damaged bucket (2026-12-01; branch `fix/reconcile-damaged-bucket` from origin/main
+7ef3bdc7, worktree ../traceability-reconcile-damaged; NO migration; approved by Marawan 2026-12-01; NOT merged, NOT
+deployed — merges BEFORE feat/transfer-damaged).**
+- **Bug:** the target never counts damaged pieces but was compared with Shopify's on_hand, which includes its damaged
+  bucket → a Lookup damage move at a write store made reconcile write −1 to AVAILABLE. Prod storm-eg 2026-11-21 (variant
+  127cf03b): damage move 18:01 → confirmed −1 applied 18:16 → Back to good 18:46 → +1 echo applied 19:51. Healed.
+- **Fix:** `MainReconcileRules.comparedOnHand` = on_hand − damaged is THE base: delta (`MainReconcileService`), the
+  brake's on_hand (sweep total too; the brake email line shows the base), the writer's stale check (`Candidate` carries
+  `shopifyDamaged`, `base()`). The report columns keep the raw on_hand (`shopify_on_hand` in diffs / writes). No new
+  Shopify write. CLAUDE.md: one line before "Main reconcile locking".
+- **A1 (read-only):** reconcile reads on_hand / available / committed / damaged only; quality_control / safety_stock /
+  reserved are inside on_hand and compared like damaged was. In every stored diff row (17,470, since 2026-11-17)
+  on_hand − available − committed − damaged = 0 → none in use. Left unchanged (decision: damaged only).
+- **A2 (read-only):** writes with Shopify damaged > 0 at read — diff rows (since 11-17) and, for the 420 earlier writes
+  without a diff row, Traced's applied damage_move / damage_restore history: exactly ONE, storm-eg above, healed.
+  Nothing missing from available today. Limitation: a merchant's own Shopify-admin move to damaged before 11-17 isn't
+  visible.
+- **Tests:** MainReconcileDamagedTest d1–d6 (real PieceAdjustService damage move / Back to good, real reconcile as
+  app_user). Revert checks: base = raw on_hand → d1–d4 red (d5 / d6 green); writer check alone → d4 red; brake base
+  alone → d2 red. No existing test edited (none used a damaged level).
+
+**Damaged pieces on transfers — STEP 0 diagnosis (2026-12-01; moved here from feat/repack-needed's working tree).**
+Rejection: TransferService.resolveSendPiece:375 (`WRONG_STATUS`, every non-available status; shared by scanOut / bazar
+scan / bazar batch scan; count + receipt sends filter `status='available'` in SQL; batch send re-checks at :1056). No
+ledger edge `damaged:out_on_transfer`. Findings: (1) pushTransferOut adjusts "available" — a damaged piece in 'remove'
+mode would be taken out of available a second time. (2) PieceShopifyRules.departure() stops at out_on_transfer (not in
+BAD) — after a damaged round trip Back to good would never send the damage_restore move. (3) closeOneWay →
+transferred_out erases "damaged". (4) Bazar sell guard only checks out_on_transfer + open transfer piece — a damaged
+piece on a bazar transfer would be sellable. (5) the Main reconcile damaged bug above. (6) transfer condemned paths
+don't set pieces.condition. Decisions approved 2026-12-01 → build `feat/transfer-damaged` (from this branch).
+
 **Kashier billing S2 — Kashier client, test mode, no callers (2026-12-01; branch `feat/kashier-s2-client` from
 origin/main e42374f4, worktree ../traceability-kashier-s2; NO migration; approved by Marawan 2026-12-01 with the
 real-shapes fix; merged to main, NOT deployed).** New package

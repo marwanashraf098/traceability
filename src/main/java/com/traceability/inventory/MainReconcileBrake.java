@@ -116,7 +116,7 @@ final class MainReconcileBrake {
 
             List<Item> items = new ArrayList<>();
             for (MainReconcileWriter.Candidate c : candidates) {
-                items.add(new Item(c.variantId(), c.delta(), c.shopifyOnHand(), c.target()));
+                items.add(new Item(c.variantId(), c.delta(), c.base(), c.target()));
             }
             int onHand;
             if (sweep) {

@@ -490,7 +490,7 @@ public class MainReconcileService {
             if (write && !exchangeHold) {
                 // The big-change brake: weighed after the compute committed, before any write.
                 int ownOnHand = 0;
-                for (Level l : levels.values()) ownOnHand += Math.max(0, l.onHand());
+                for (Level l : levels.values()) ownOnHand += Math.max(0, MainReconcileRules.comparedOnHand(l.onHand(), l.damaged()));
                 MainReconcileBrake.Decision brake = new MainReconcileBrake(jdbc, tx, brakeUnits, brakePercent,
                     brakeRealertHours, confirmAfterMinutes).evaluate(tenantId, runId, "sweep".equals(kind), candidates, ownOnHand, readAt);
                 if (brake.held()) {
@@ -805,7 +805,9 @@ public class MainReconcileService {
                         : null;
 
                     Integer onHand = lv == null || MainReconcileRules.SHOPIFY_UNREAD.equals(skip) ? null : lv.onHand();
-                    Integer delta = onHand == null ? null : target - onHand;
+                    // The base is on_hand − damaged (MainReconcileRules.comparedOnHand); the report keeps the raw on_hand.
+                    Integer base = onHand == null ? null : MainReconcileRules.comparedOnHand(onHand, lv.damaged());
+                    Integer delta = base == null ? null : target - base;
                     if (skip == null && exchangeHold && delta != null && delta != 0) {
                         skip = MainReconcileRules.SHOPIFY_EXCHANGE_IN_CUSTODY;   // recorded, never confirmed or written
                     }
@@ -844,7 +846,7 @@ public class MainReconcileService {
                                 : note + "," + MainReconcileRules.NOTE_KEEP_BAZAR_FAST;
                             if (toWrite > 0) up += toWrite; else down += -toWrite;
                             if (write) candidates.add(new MainReconcileWriter.Candidate(variantId, item, onHand,
-                                onHand + toWrite, custody, away, fulfilled, unpicked, owed, unfulfilled, toWrite,
+                                lv.damaged(), base + toWrite, custody, away, fulfilled, unpicked, owed, unfulfilled, toWrite,
                                 longs(r.get("settle_claims")), uuids(r.get("settle_part1")), uuids(r.get("settle_writes")),
                                 toWrite != delta));
                         } else {

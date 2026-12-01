@@ -31,18 +31,23 @@ final class MainReconcileWriter {
     static final int PART1_MAX_ATTEMPTS = 5;
 
     /** One confirmed difference to write. */
-    record Candidate(UUID variantId, String item, int shopifyOnHand, int target, int custody, int away, int fulfilled,
-                     int unpicked, int owed, int unfulfilled, int delta, List<Long> settleClaims, List<UUID> settlePart1,
-                     List<UUID> settleWrites, boolean keepChain) {
+    record Candidate(UUID variantId, String item, int shopifyOnHand, int shopifyDamaged, int target, int custody,
+                     int away, int fulfilled, int unpicked, int owed, int unfulfilled, int delta, List<Long> settleClaims,
+                     List<UUID> settlePart1, List<UUID> settleWrites, boolean keepChain) {
         /**
          * {@code keepChain} (U1a): only the Keep-bazar-explained part of a difference is written; the unexplained
          * remainder's two-run chain must survive the write, so an applied write doesn't clear it.
          */
-        Candidate(UUID variantId, String item, int shopifyOnHand, int target, int custody, int away, int fulfilled,
-                  int unpicked, int owed, int unfulfilled, int delta, List<Long> settleClaims, List<UUID> settlePart1,
-                  List<UUID> settleWrites) {
-            this(variantId, item, shopifyOnHand, target, custody, away, fulfilled, unpicked, owed, unfulfilled, delta,
-                settleClaims, settlePart1, settleWrites, false);
+        Candidate(UUID variantId, String item, int shopifyOnHand, int shopifyDamaged, int target, int custody, int away,
+                  int fulfilled, int unpicked, int owed, int unfulfilled, int delta, List<Long> settleClaims,
+                  List<UUID> settlePart1, List<UUID> settleWrites) {
+            this(variantId, item, shopifyOnHand, shopifyDamaged, target, custody, away, fulfilled, unpicked, owed,
+                unfulfilled, delta, settleClaims, settlePart1, settleWrites, false);
+        }
+
+        /** The confirmed read's base: on_hand − damaged (MainReconcileRules.comparedOnHand). */
+        int base() {
+            return MainReconcileRules.comparedOnHand(shopifyOnHand, shopifyDamaged);
         }
     }
 
@@ -180,8 +185,10 @@ final class MainReconcileWriter {
             logWrite(shop, c, writeId, null, "failed");
             return false;
         }
-        if (fresh == null || !fresh.stocked() || fresh.onHand() != c.shopifyOnHand()) {
-            // Shopify moved since the confirmed read: nothing sent; the next run decides again.
+        if (fresh == null || !fresh.stocked()
+                || MainReconcileRules.comparedOnHand(fresh.onHand(), fresh.damaged()) != c.base()) {
+            // Shopify moved since the confirmed read (on the same base as the delta — on_hand − damaged): nothing
+            // sent; the next run decides again.
             finishWrite(tenantId, writeId, "changed_before_write", fresh == null ? null : fresh.onHand(),
                 null, null, null);
             queueVariant(tenantId, c.variantId(), "recheck");
