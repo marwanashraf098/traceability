@@ -778,6 +778,8 @@ export interface PieceLookupResult {
   /** Sold pieces only: true when the sale was a Lookup "Sold" (reversible with Not sold) — never for a
    *  transfer's off-book sale. Server-computed; absent on every other status. */
   canUndoSold?: boolean
+  /** B1: out on a transfer it left damaged (present only then). */
+  sentDamaged?: boolean
   /** C2 — Lookup's Exchange is offered (available piece, store ships with its own courier, no Bosta account). */
   canExchange?: boolean
   /** C2 — the piece is reserved to this Lookup exchange (its return request). */
@@ -3288,6 +3290,8 @@ export interface TransferScanResult {
   variantId: string | null
   lineId: string | null
   qtyOut: number
+  /** B1: the piece left damaged (present only then). */
+  sentDamaged?: boolean
 }
 
 export function scanOutTransferPiece(transferId: string, barcode: string, relayEventId?: string) {
@@ -3330,6 +3334,8 @@ export interface TransferScanBackResult {
   barcode: string | null
   variantId: string | null
   outcome: string | null
+  /** B2: the piece had left damaged — returned_good reads "Back good", returned_damaged "Still damaged". */
+  sentDamaged?: boolean
 }
 
 export function scanBackTransferPiece(transferId: string, barcode: string, condition: TransferCondition, relayEventId?: string) {
@@ -3374,6 +3380,10 @@ export interface TransferLine {
   qty_condemned: number
   qty_sold: number
   qty_lost: number
+  /** B1/B2: pieces of this line that left damaged; of them, still outstanding; back still damaged (inside qty_condemned). */
+  qty_sent_damaged?: number
+  outstanding_sent_damaged?: number
+  qty_still_damaged?: number
   /** Q1b: this line's scans (out and back) that came from a paired phone. */
   phone_scans?: number
 }

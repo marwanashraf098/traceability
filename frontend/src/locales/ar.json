@@ -1601,6 +1601,7 @@
     }
   },
   "lookup": {
+    "sentDamaged": "أُرسلت تالفة",
     "internalCode": "الرمز الداخلي",
     "reprint": {
       "button": "إعادة طباعة الملصق",
@@ -1692,7 +1693,8 @@
       "place_moved": "نُقلت من {{fromPlace}} إلى {{toPlace}}",
       "place_cleared": "أُزيل المكان (كانت في {{fromPlace}})",
       "box_moved": "نُقل الصندوق {{box}} من {{fromPlace}} إلى {{toPlace}}",
-      "unpacked_order": "فُكّ من الطلب {{orderNumber}} لإعادة التغليف — {{reason}}"
+      "unpacked_order": "فُكّ من الطلب {{orderNumber}} لإعادة التغليف — {{reason}}",
+      "transfer_returned_damaged": "عادت من النقل — لا تزال تالفة"
     },
     "pieceStatus": {
       "available": "متاح",
@@ -4342,7 +4344,8 @@
       "progress": "تقدم الإرسال",
       "recent": "آخر عمليات المسح",
       "noScansYet": "لا توجد عمليات مسح بعد",
-      "done": "تم — عرض عملية النقل"
+      "done": "تم — عرض عملية النقل",
+      "damagedBadge": "تالفة"
     },
     "detail": {
       "bazarLocked": "عملية النقل هذه تابعة للبازار \"{{name}}\". تُدار من شاشة البازار، لذلك هي للعرض فقط هنا.",
@@ -4420,7 +4423,13 @@
       "closeConfirmTitle": "هل تريد إغلاق عملية النقل هذه؟",
       "closeConfirmBody": "ستنتقل عملية النقل هذه إلى الحالة المغلقة ولن يمكن مطابقتها بعد ذلك.",
       "closeConfirmButton": "تأكيد الإغلاق",
-      "closedRedirect": "تم إغلاق عملية النقل"
+      "closedRedirect": "تم إغلاق عملية النقل",
+      "backGood": "عادت سليمة",
+      "stillDamaged": "لا تزال تالفة",
+      "damaged": "تالفة",
+      "sentDamagedBadge": "{{count}} أُرسلت تالفة",
+      "sentDamagedHint": "بعض القطع أُرسلت تالفة. امسحها عند عودتها «سليمة» (عادت سليمة) أو «تالفة» (لا تزال تالفة). القطعة التي لا تعود يمكن تسجيلها «مفقودة» فقط.",
+      "sentDamagedLostOnly": "أُرسلت تالفة — «مفقودة» فقط"
     },
     "chooser": {
       "title": "ماذا تريد أن تفعل؟",

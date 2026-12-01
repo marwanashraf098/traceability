@@ -282,7 +282,15 @@ function PieceView({ result, onRefresh }: { result: PieceLookupResult; onRefresh
               </button>
             )}
           </div>
-          <Badge status={result.status} className="flex-shrink-0 mt-1" />
+          {result.sentDamaged ? (
+            // B1: out on a transfer it left damaged — "Out on transfer · sent damaged".
+            <span className="flex-shrink-0 mt-1 flex items-center gap-1.5" data-testid="piece-sent-damaged">
+              <Badge status={result.status} />
+              <span className="text-small font-semibold text-danger">· {t('lookup.sentDamaged')}</span>
+            </span>
+          ) : (
+            <Badge status={result.status} className="flex-shrink-0 mt-1" />
+          )}
         </div>
 
         {/* Meta grid — bordered cells per mockup */}
