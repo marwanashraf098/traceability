@@ -5,8 +5,9 @@
 ## Current state
 
 **PROD INCIDENT fix — every portal exchange refused with the generic 400 (2026-12-01; branch `fix/portal-submit-400` from
-main 174e358b, worktree ../traceability-portal-fix; NO migration; prod rolled back to 0e5b0ed3 with V253 applied; NOT merged,
-NOT deployed).** Root cause: `PortalController.parseSubmitBody` (the hand parser behind /quote, /requests and
+main 174e358b, worktree ../traceability-portal-fix; NO migration; PR #12 MERGED to main 2026-12-01 as a98e893d; NOT deployed).**
+**Incident window:** prod portal exchanges refused from 2026-12-01 10:24 (deploy of 174e358b) until the deploy of a98e893d
+(time to be recorded at deploy); prod was rolled back to 0e5b0ed3 meanwhile with V253 applied. Root cause: `PortalController.parseSubmitBody` (the hand parser behind /quote, /requests and
 /requests/{reference}/items) built each line with the old 5-arg `SubmitLine` and dropped the line's own
 `replacementVariantId`; PR #11's portal sends the replacement on the line for every Bosta-order exchange → no replacement
 → InvalidSubmission (quoteInTenant swap == null / validExchanges replacement == null). Refunds and the old single-item
