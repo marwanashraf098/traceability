@@ -16,6 +16,7 @@ import CustomerRefundChoice from './CustomerRefundChoice'
 import ItemPhotos from './ItemPhotos'
 import ManualCourierPanel from './ManualCourierPanel'
 import ShopifySyncState from './ShopifySyncState'
+import { ApproveTogetherAction, MergeNotices } from './MergeRequests'
 import {
   arrivedCount, CloseDialog, PieceCode, UntrackedArrivedControls, HistoryTimeline, ItemsWithOutcome, LinkParcelDialog, RefundForm, RefundsList, UnexpectedItems,
 } from './RequestLifecycle'
@@ -53,12 +54,15 @@ export default function ReturnRequestDrawer({
   initialParcelId = null,
   onClose,
   onChanged,
+  onOpenRequest,
 }: {
   requestId: string | null
   /** Opens the R5 dialog for this parcel once the request loads (the return_link_ambiguous exception's link). */
   initialParcelId?: string | null
   onClose: () => void
   onChanged: () => void
+  /** Merge exchange requests — open another request in this drawer (the survivor, or "Combined with RR-…"). */
+  onOpenRequest?: (id: string) => void
 }) {
   const { t } = useTranslation()
   const open = requestId != null
@@ -91,6 +95,7 @@ export default function ReturnRequestDrawer({
             onClose={onClose}
             onChanged={onChanged}
             onLoaded={setDetail}
+            onOpenRequest={onOpenRequest}
           />
         )}
       </aside>
@@ -104,12 +109,14 @@ function DrawerContent({
   onClose,
   onChanged,
   onLoaded,
+  onOpenRequest,
 }: {
   requestId: string
   initialParcelId: string | null
   onClose: () => void
   onChanged: () => void
   onLoaded: (d: ReturnRequestDetail | null) => void
+  onOpenRequest?: (id: string) => void
 }) {
   const { t, i18n } = useTranslation()
   const { toast } = useToast()
@@ -309,6 +316,16 @@ function DrawerContent({
     </div>
   )
 
+  // Merge exchange requests: after "Approve together", refresh the list and show the request that kept every item.
+  async function afterMerge(survivorId: string) {
+    onChanged()
+    if (survivorId !== requestId && onOpenRequest) onOpenRequest(survivorId)
+    else await load()
+  }
+  const mergeNotices = detail
+    ? <MergeNotices detail={detail} onChanged={reloadAll} onOpenRequest={onOpenRequest} />
+    : null
+
   if (loadError) {
     return (
       <>
@@ -399,6 +416,7 @@ function DrawerContent({
     return (
       <>
         {header}
+        {mergeNotices}
         <ExchangeProgressView detail={detail} onReload={async () => { await load(); onChanged() }}
           onBookingStarted={startBookingPoll} />
       </>
@@ -410,9 +428,11 @@ function DrawerContent({
     return (
       <>
         {header}
+        {mergeNotices}
         <ExchangeRequestView
           detail={detail}
           onReload={async () => { await load(); onChanged() }}
+          onMerged={afterMerge}
           onReject={() => { setMode('reject'); setReasonError(false) }}
           footerExtra={isRequested && mode === 'reject' ? rejectForm() : undefined}
         />
@@ -430,6 +450,7 @@ function DrawerContent({
     return (
       <>
         {header}
+        {mergeNotices}
         <div className="flex-1 overflow-y-auto p-6 space-y-5" data-testid="return-request-drawer-body">
           {!showRefunds && (
             <dl className="grid grid-cols-3 gap-x-5 gap-y-3">
@@ -542,6 +563,7 @@ function DrawerContent({
   return (
     <>
       {header}
+      {mergeNotices}
 
       <div className="flex-1 overflow-y-auto p-5 space-y-6" data-testid="return-request-drawer-body">
         {conflict && (
@@ -727,6 +749,10 @@ function DrawerContent({
             <Button variant="outline" disabled={busy != null} onClick={() => { setMode('reject'); setReasonError(false) }}>
               {t('exchangesRefunds.requests.drawer.reject')}
             </Button>
+            {detail.sameOrderRequests && (
+              <ApproveTogetherAction requestId={detail.id} same={detail.sameOrderRequests} onDone={afterMerge}
+                disabled={busy != null} />
+            )}
             <Button loading={busy === 'approve'} disabled={busy != null} onClick={() => decide('approve')}>
               {t('exchangesRefunds.requests.drawer.approve')}
             </Button>

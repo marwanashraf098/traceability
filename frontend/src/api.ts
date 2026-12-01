@@ -3808,6 +3808,20 @@ export interface ReturnCase {
   duplicate?: boolean
   /** S2: S rows only — the read-only Shopify block. */
   shopify?: ShopifyReturnView
+  /** Merge exchange requests (2026-12-01) — a requested request whose order has 2+ requested requests. Absent otherwise. */
+  sameOrderRequests?: SameOrderRequests
+  /** Merge exchange requests — another exchange of the same order is already approved / booked (its reference). */
+  sameOrderBooked?: string
+}
+
+/** Merge exchange requests — the requested requests of one order and whether they can be approved as one. */
+export interface SameOrderRequests {
+  count: number
+  requestIds: string[]
+  references: string[]
+  canApproveTogether: boolean
+  /** A MERGE_* code — present only when canApproveTogether is false. */
+  blockedReason?: string
 }
 
 export interface ReturnCasePage { items: ReturnCase[]; nextCursor: string | null }
@@ -3857,6 +3871,8 @@ export type ReturnRequestStatus =
 
 /** Step 4d-1 — why a request was closed without a refund. */
 export type ReturnRequestCloseReason = 'no_refund' | 'rest_not_coming' | 'other' | 'exchange_failed' | 'nothing_owed'
+  /** Merge exchange requests — combined into another request (never a rejection). */
+  | 'merged'
 
 /** Step 4c-3 — the Bosta return pickup booking (null = never attempted). */
 export type BookingStatus = 'pending' | 'booked' | 'failed' | 'failed_ambiguous' | 'needs_review'
@@ -4119,6 +4135,39 @@ export interface ReturnRequestDetail {
   bookNowAvailable?: boolean
   /** Shopify-native returns S5a — the request's Shopify return. Absent when the feature doesn't apply. */
   shopifySync?: ShopifySyncState
+  /** Merge exchange requests (2026-12-01) — every key below is absent when it doesn't apply. */
+  sameOrderRequests?: SameOrderRequests
+  sameOrderBooked?: string
+  /** This request was combined into another one (closeReason 'merged'). */
+  mergedInto?: { id: string; reference: string }
+  /** References of the requests combined into this one. */
+  mergedFrom?: string[]
+  /** The ended exchange's replacement order that couldn't be cancelled (already packed / with the courier). */
+  replacementToCancel?: { orderId: string; number: string }
+  /** A Bosta waybill the merchant must cancel in Bosta (Traced can't). */
+  bostaWaybillToCancel?: string
+}
+
+/** Merge exchange requests — GET /return-requests/{id}/approve-together (the confirm dialog). */
+export interface ApproveTogetherPreview extends SameOrderRequests {
+  requests: Array<{ id: string; reference: string; type: string; items: number; createdAt: string }>
+  survivorReference: string
+  amounts?: { currency: string; fee: string; priceDifference: string; collect: string; customerOwed: string }
+}
+
+export function getApproveTogether(id: string) {
+  return transferCommandRequest<ApproveTogetherPreview>(`/return-requests/${id}/approve-together`, { method: 'GET' })
+}
+
+/** Approve the order's requested exchanges as ONE (the oldest survives with every item). */
+export function approveTogether(id: string, requestIds: string[]) {
+  return transferCommandRequest<{ requestId: string; reference: string; mergedReferences: string[] }>(
+    `/return-requests/${id}/approve-together`, { method: 'POST', body: JSON.stringify({ requestIds }) })
+}
+
+/** An ended exchange's replacement order, once unpacked → cancel it (409 REPLACEMENT_LEFT while it isn't). */
+export function cancelReplacementOrder(id: string) {
+  return transferCommandRequest<void>(`/return-requests/${id}/cancel-replacement`, { method: 'POST' })
 }
 
 /** S5a — ShopifyReturnSyncService.detailBlock. */

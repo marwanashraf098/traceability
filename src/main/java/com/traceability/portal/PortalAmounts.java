@@ -87,8 +87,33 @@ public final class PortalAmounts {
      * positive = the customer pays). Present only when the difference applies: a different product, or the same
      * product while free variant swaps are off.
      */
-    public record Difference(BigDecimal paidPrice, BigDecimal replacementPrice, boolean floorAtZero) {
+    public record Difference(BigDecimal paidPrice, BigDecimal replacementPrice, boolean floorAtZero, BigDecimal combined,
+                             boolean someUnknown) {
+        public Difference(BigDecimal paidPrice, BigDecimal replacementPrice, boolean floorAtZero) {
+            this(paidPrice, replacementPrice, floorAtZero, null, false);
+        }
         public Difference(BigDecimal paidPrice, BigDecimal replacementPrice) { this(paidPrice, replacementPrice, false); }
+
+        /**
+         * Merge exchange requests S2 (2026-12-01) — a multi-item exchange's ONE difference: Σ of each line's difference
+         * (each floored / unknown on its own, as a single line would be). paidPrice / replacementPrice are the sums of
+         * the known ones (paidPrice null only when no line's paid price is known). One line: that line, unchanged.
+         * All null: null (no difference applies).
+         */
+        public static Difference combine(List<Difference> lines) {
+            if (lines.size() == 1) return lines.get(0);
+            if (lines.stream().allMatch(Objects::isNull)) return null;
+            BigDecimal paid = null, repl = BigDecimal.ZERO, sum = BigDecimal.ZERO.setScale(2);
+            boolean someUnknown = false;
+            for (Difference d : lines) {
+                if (d == null) continue;
+                repl = repl.add(d.replacementPrice());
+                if (d.unknown()) someUnknown = true;
+                else paid = paid == null ? d.paidPrice() : paid.add(d.paidPrice());
+                sum = sum.add(d.amount());
+            }
+            return new Difference(paid, repl, false, sum, someUnknown);
+        }
 
         /**
          * 2026-11-27 (Q5): the price paid isn't known (OrderLinePaidPrices NONE) — the difference can't be calculated,
@@ -104,6 +129,7 @@ public final class PortalAmounts {
          * An unknown paid price ({@link #unknown}): 0 — nothing is charged or paid back.
          */
         BigDecimal amount() {
+            if (combined != null) return combined.setScale(2, RoundingMode.HALF_UP);
             if (unknown()) return BigDecimal.ZERO.setScale(2);
             BigDecimal d = replacementPrice.subtract(paidPrice).setScale(2, RoundingMode.HALF_UP);
             return floorAtZero ? d.max(BigDecimal.ZERO.setScale(2)) : d;
@@ -169,7 +195,7 @@ public final class PortalAmounts {
                 m.put("priceDifference", plain(priceDifference()));
                 m.put("customerOwed", plain(customerOwed));
                 // Q5: present only when the price paid isn't known — no difference charged or paid back.
-                if (difference.unknown()) m.put("priceDifferenceUnknown", true);
+                if (difference.unknown() || difference.someUnknown()) m.put("priceDifferenceUnknown", true);
             }
             List<Map<String, Object>> ls = new ArrayList<>();
             for (Line l : lines) {
@@ -240,7 +266,9 @@ public final class PortalAmounts {
         boolean refund = "refund".equals(kind);
         BigDecimal due = refund ? value.subtract(fee).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP) : null;
         Difference diff = refund ? null : difference;
-        if (diff != null && (diff.paidPrice() == null || "catalog".equals(lines.isEmpty() ? null : lines.get(0).item().priceSource()))) {
+        // 2026-12-01: any line priced from the catalogue (one line: exactly the old first-line check).
+        if (diff != null && (diff.paidPrice() == null
+                || lines.stream().anyMatch(l -> "catalog".equals(l.item().priceSource())))) {
             approximate = true;
         }
         BigDecimal[] split = split(refund, fee, diff);
@@ -316,6 +344,31 @@ public final class PortalAmounts {
         BigDecimal diff = q.priceDifference();
         if (diff != null && p.sameOrLowerOnly() && diff.signum() > 0) return "same_or_lower_only";
         if (diff != null && p.maxDifference() != null && diff.compareTo(p.maxDifference()) > 0) return "max_difference";
+        if (q.collect().compareTo(COD_LIMIT) > 0) return "cod_limit";
+        return null;
+    }
+
+    /**
+     * Merge exchange requests S2 (2026-12-01) — {@link #exchangeBlock} for a multi-item exchange: each line checked on
+     * its own (another product needs the price actually paid; same-or-lower and the max difference per item), the COD
+     * limit on the request's one collect. One line: exactly {@link #exchangeBlock}.
+     */
+    public static String exchangeBlock(ExchangePricing p, List<Boolean> sameProduct, Quote q, List<Difference> lineDiffs) {
+        if (sameProduct.size() == 1) return exchangeBlock(p, sameProduct.get(0), q);
+        for (int i = 0; i < sameProduct.size(); i++) {
+            if (Boolean.TRUE.equals(sameProduct.get(i))) continue;
+            Item original = i < q.lines().size() ? q.lines().get(i).item() : null;
+            if (original == null || original.unitPrice() == null
+                    || !("stored".equals(original.priceSource()) || "shopify".equals(original.priceSource()))) {
+                return "approximate_price";
+            }
+        }
+        for (Difference d : lineDiffs) {
+            if (d == null || d.unknown()) continue;
+            BigDecimal diff = d.amount();
+            if (p.sameOrLowerOnly() && diff.signum() > 0) return "same_or_lower_only";
+            if (p.maxDifference() != null && diff.compareTo(p.maxDifference()) > 0) return "max_difference";
+        }
         if (q.collect().compareTo(COD_LIMIT) > 0) return "cod_limit";
         return null;
     }
@@ -397,21 +450,69 @@ public final class PortalAmounts {
 
     /** Writes the request's frozen amounts (once, at submit, in the submit transaction). */
     public static void freeze(JdbcTemplate jdbc, UUID tenantId, UUID requestId, Quote q) {
+        freeze(jdbc, tenantId, requestId, q, null, null);
+    }
+
+    /**
+     * As above; a multi-item exchange (2026-12-01) also keeps each line's replacement and its own price difference in
+     * {@code lines} (replacementVariantId / replacementPrice / priceDifference) — the per-line detail a merge sums.
+     * replacement_unit_price is the one replacement's price only for a single line. One line: exactly as before.
+     */
+    public static void freeze(JdbcTemplate jdbc, UUID tenantId, UUID requestId, Quote q, List<UUID> replacements,
+                              List<Difference> lineDiffs) {
+        insertOrUpdate(jdbc, tenantId, requestId, q, replacements, lineDiffs, false);
+    }
+
+    /**
+     * S2 (2026-12-01) — "add another item": the request's amounts recalculated for every item now on it. Only while the
+     * request is 'requested' (the V210 trigger refuses anything else); a request that had no frozen amounts gets them.
+     */
+    public static void refreeze(JdbcTemplate jdbc, UUID tenantId, UUID requestId, Quote q, List<UUID> replacements,
+                                List<Difference> lineDiffs) {
+        insertOrUpdate(jdbc, tenantId, requestId, q, replacements, lineDiffs, true);
+    }
+
+    private static void insertOrUpdate(JdbcTemplate jdbc, UUID tenantId, UUID requestId, Quote q, List<UUID> replacements,
+                                       List<Difference> lineDiffs, boolean update) {
         BigDecimal originalUnit = q.lines().size() == 1 ? q.lines().get(0).item().unitPrice() : null;
         String originalSource = q.lines().size() == 1 ? q.lines().get(0).item().priceSource() : null;
         Map<String, Object> snapshot = q.terms() == null ? new LinkedHashMap<>() : q.terms().toJson();
         snapshot.put("calculatedFee", plain(q.fee()));
         snapshot.put("calculatedWaived", q.feeWaived());
+        boolean multi = q.lines().size() > 1 && replacements != null && replacements.size() == q.lines().size();
         List<Map<String, Object>> lines = new ArrayList<>();
-        for (Line l : q.lines()) lines.add(l.toJson());
-        jdbc.update(
-            "INSERT INTO return_request_amounts (request_id, tenant_id, currency, original_unit_price, original_price_source, " +
-            "    item_value, fee_kind, fee_amount, fee_rule_snapshot, fee_waived, waive_reason, collect_cod, customer_owed, " +
-            "    refund_due, lines, fee_shopify_kind, fee_effective_percent, replacement_unit_price, price_difference) " +
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?::jsonb, 'return_shipping', ?, ?, ?)",
-            requestId, tenantId, CURRENCY, originalUnit, originalSource, q.itemValue(), q.kind(), q.fee(),
-            toJson(snapshot), q.feeWaived(), q.waiveReason(), q.collect(), q.customerOwed(), q.refundDue(), toJson(lines),
-            q.effectivePercent(), q.difference() == null ? null : q.difference().replacementPrice(), q.priceDifference());
+        for (int i = 0; i < q.lines().size(); i++) {
+            Map<String, Object> lm = q.lines().get(i).toJson();
+            if (multi) {
+                Difference d = lineDiffs == null || i >= lineDiffs.size() ? null : lineDiffs.get(i);
+                lm.put("replacementVariantId", replacements.get(i) == null ? null : replacements.get(i).toString());
+                lm.put("replacementPrice", d == null ? null : plain(d.replacementPrice()));
+                lm.put("priceDifference", d == null || d.unknown() ? null : plain(d.amount()));
+            }
+            lines.add(lm);
+        }
+        BigDecimal replacementUnit = q.difference() == null || q.lines().size() > 1 ? null : q.difference().replacementPrice();
+        if (!update) {
+            jdbc.update(
+                "INSERT INTO return_request_amounts (request_id, tenant_id, currency, original_unit_price, original_price_source, " +
+                "    item_value, fee_kind, fee_amount, fee_rule_snapshot, fee_waived, waive_reason, collect_cod, customer_owed, " +
+                "    refund_due, lines, fee_shopify_kind, fee_effective_percent, replacement_unit_price, price_difference) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?::jsonb, 'return_shipping', ?, ?, ?)",
+                requestId, tenantId, CURRENCY, originalUnit, originalSource, q.itemValue(), q.kind(), q.fee(),
+                toJson(snapshot), q.feeWaived(), q.waiveReason(), q.collect(), q.customerOwed(), q.refundDue(), toJson(lines),
+                q.effectivePercent(), replacementUnit, q.priceDifference());
+            return;
+        }
+        int n = jdbc.update(
+            "UPDATE return_request_amounts SET original_unit_price = ?, original_price_source = ?, item_value = ?, " +
+            "    fee_kind = ?, fee_amount = ?, fee_rule_snapshot = ?::jsonb, fee_waived = ?, waive_reason = ?, collect_cod = ?, " +
+            "    customer_owed = ?, refund_due = ?, lines = ?::jsonb, fee_effective_percent = ?, replacement_unit_price = ?, " +
+            "    price_difference = ?, overridden_at = NULL, overridden_by = NULL " +
+            "WHERE request_id = ? AND tenant_id = ?",
+            originalUnit, originalSource, q.itemValue(), q.kind(), q.fee(), toJson(snapshot), q.feeWaived(), q.waiveReason(),
+            q.collect(), q.customerOwed(), q.refundDue(), toJson(lines), q.effectivePercent(), replacementUnit,
+            q.priceDifference(), requestId, tenantId);
+        if (n == 0) insertOrUpdate(jdbc, tenantId, requestId, q, replacements, lineDiffs, false);
     }
 
     public static String plain(BigDecimal v) { return v == null ? null : v.toPlainString(); }

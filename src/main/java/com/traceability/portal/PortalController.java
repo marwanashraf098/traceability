@@ -124,6 +124,32 @@ public class PortalController {
     }
 
     /**
+     * Merge exchange requests S2 (2026-12-01) — another item for the customer's open exchange (same line shape as
+     * submit). 200 {reference, status, itemsCount}; 409 {code: REQUEST_ALREADY_DECIDED} once the merchant decided /
+     * booked it (the portal then offers a new request); 409 conflict when a piece was just taken; 400 / 401 generic.
+     */
+    @PostMapping("/{slug}/requests/{reference}/items")
+    public ResponseEntity<Map<String, Object>> addItems(@PathVariable String slug, @PathVariable String reference,
+                                                        @RequestHeader(value = "Authorization", required = false) String authorization,
+                                                        @RequestBody(required = false) String rawBody) {
+        String token = authorization != null && authorization.startsWith("Bearer ")
+            ? authorization.substring("Bearer ".length()).trim() : null;
+        PortalService.SubmitRequest req = parseSubmitBody(rawBody);
+        return portal.addItems(slug, token, reference, req)
+            .map(r -> switch (r.outcome()) {
+                case OK              -> ResponseEntity.ok(r.body());
+                case UNAUTHORIZED    -> ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                                            .body(Map.<String, Object>of("message", UNAUTHORIZED_MESSAGE));
+                case INVALID         -> ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                                            .body(Map.<String, Object>of("message", INVALID_MESSAGE));
+                case ALREADY_DECIDED -> ResponseEntity.status(HttpStatus.CONFLICT).body(r.body());
+                case CONFLICT        -> ResponseEntity.status(HttpStatus.CONFLICT)
+                                            .body(Map.<String, Object>of("message", CONFLICT_MESSAGE));
+            })
+            .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /**
      * Returns portal fees F2 — the fee and what is due for the customer's current choices (same body as submit;
      * nothing is written). 200 {applies:false} or {applies:true, fee, refundDue | collect, …}; 401 / 400 with the
      * generic messages; 404 when fees are off. Auth = the lookup token as a Bearer header.

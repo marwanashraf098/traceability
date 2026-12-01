@@ -567,6 +567,26 @@ public class ReturnRequestLifecycle {
             "    close_reason = ?, close_note = ? WHERE id = ? AND tenant_id = ?",
             actor, reason, note, requestId, tenantId);
         event(tenantId, requestId, "closed", actor, meta("reason", reason));
+        // 2026-12-01 (RR-3QN9QW): an ended exchange's replacement order is cancelled (or the merchant alerted).
+        ExchangeReplacementClose.onRequestEnded(jdbc, tenantId, requestId, actor);
+    }
+
+    /**
+     * Merge exchange requests (2026-12-01) — closes a still-'requested' request that RequestMerge merged into
+     * {@code survivorId}: status 'closed', close_reason 'merged', merged_into_request_id, and a {@code merged_into} event.
+     * Its items already moved to the survivor (none left to release); decided_at stays NULL — it was never decided, so
+     * nothing (the Shopify return sync included) ever treats it as an approved request. Sends nothing to the customer.
+     */
+    public void closeMerged(UUID tenantId, UUID requestId, UUID survivorId, String survivorReference, UUID actor) {
+        int n = jdbc.update(
+            "UPDATE return_requests SET status = 'closed', closed_at = now(), closed_by = ?, close_reason = 'merged', " +
+            "    merged_into_request_id = ? WHERE id = ? AND tenant_id = ? AND status = 'requested'",
+            actor, survivorId, requestId, tenantId);
+        if (n != 1) throw new IllegalStateException("closeMerged: request " + requestId + " is not 'requested'");
+        event(tenantId, requestId, "merged_into", actor,
+            meta("reference", survivorReference, "request_id", survivorId.toString()));
+        // A requested request has no replacement order yet — kept so EVERY end path runs the one step.
+        ExchangeReplacementClose.onRequestEnded(jdbc, tenantId, requestId, actor);
     }
 
     /** Rejecting a requested return releases all its items (not_coming). */
@@ -575,6 +595,8 @@ public class ReturnRequestLifecycle {
             "UPDATE return_request_items SET item_status = 'not_coming', active = false " +
             "WHERE request_id = ? AND tenant_id = ? AND item_status IN ('awaiting', 'arrived')",
             requestId, tenantId);
+        // Only a requested request can be rejected (no replacement order yet) — the one end step runs anyway.
+        ExchangeReplacementClose.onRequestEnded(jdbc, tenantId, requestId, null);
     }
 
     // ── Step 4d-2: refunds (append-only ledger) ──────────────────────────────

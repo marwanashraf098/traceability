@@ -1,8 +1,8 @@
 import { CSSProperties, FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import {
-  BUSY_DEFAULT_SECONDS, getCatalogue, getConfig, getDistricts, lookup, quote, submit, CatalogueAnswer, ExchangeOption, FeeQuote, LookupLine, LookupResult,
-  PickupDistrict, PortalConfig, SubmitBody, SubmitResult,
+  BUSY_DEFAULT_SECONDS, addItems, getCatalogue, getConfig, getDistricts, lookup, quote, submit, AddItemsResult, CatalogueAnswer, ExchangeOption,
+  FeeQuote, LookupLine, LookupResult, OpenExchange, PickupDistrict, PortalConfig, SubmitBody, SubmitResult,
 } from './api'
 import { palette } from './brand'
 import { fontVars, loadPortalFont, portalFontOrDefault } from './fonts'
@@ -58,6 +58,11 @@ type SendBanner = 'invalid' | 'generic' | 'submitThrottled'
 type AddressSource = 'order' | 'custom'
 interface CustomDistricts { key: string; state: 'loading' | 'ok' | 'error'; districts: PickupDistrict[] }
 interface Selection { qty: number; reason: string }
+/**
+ * Merge exchange requests (2026-12-01) — one item of a multi-item exchange: its reason and its OWN replacement (another
+ * size / colour by option values, the same item again, or another product).
+ */
+interface MultiChoice { reason: string; values: string[]; targetId: string | null; sameItem: boolean; other: OtherTarget | null }
 
 /** Slug = first path segment. */
 export function slugFromPath(pathname: string): string | null {
@@ -211,6 +216,14 @@ export default function PortalApp({ slug }: { slug: string | null }) {
   // F3 — a replacement from ANOTHER product (the catalogue), when the store allows it; null = none chosen.
   const [otherTarget, setOtherTarget] = useState<OtherTarget | null>(null)
   const [fallbackOk, setFallbackOk] = useState(true)
+  // Merge exchange requests — a multi-item exchange (lookup.exchangeMaxItems): the chosen lines in order, each with its
+  // own reason and replacement; and the customer's answer to "add to your open exchange RR-…?".
+  const [multiPicks, setMultiPicks] = useState<string[]>([])
+  const [multiChoices, setMultiChoices] = useState<Record<string, MultiChoice>>({})
+  const [openChoice, setOpenChoice] = useState<'add' | 'new' | null>(null)
+  const [decidedRef, setDecidedRef] = useState<string | null>(null)
+  const [added, setAdded] = useState<AddItemsResult | null>(null)
+  const [addBanner, setAddBanner] = useState<SendBanner | null>(null)
 
   // P3 — photos per line (keyed by lineKey), uploaded as soon as they're picked.
   const [linePhotos, setLinePhotos] = useState<Record<string, PhotoTile[]>>({})
@@ -321,6 +334,12 @@ export default function PortalApp({ slug }: { slug: string | null }) {
       setSameItemChosen(false)
       setOtherTarget(null)
       setFallbackOk(true)
+      setMultiPicks([])
+      setMultiChoices({})
+      setOpenChoice(null)
+      setDecidedRef(null)
+      setAdded(null)
+      setAddBanner(null)
       // 2026-11-08: a guessed area (original delivery without a district) is pre-selected; the customer confirms it.
       setAreaId(res.data.pickup?.preselectedDistrictId ?? res.data.pickup?.suggestedDistrictId ?? '')
       setZoneFilter(true)
@@ -381,6 +400,67 @@ export default function PortalApp({ slug }: { slug: string | null }) {
   const sameItemOffer = exchangeMode && replacementReasons.includes(exchangeReason) ? exchangeLine?.sameItem ?? null : null
   const replacementChosen = sameItemChosen && !!sameItemOffer?.inStock && !!exchangeLine
 
+  // ── Merge exchange requests (multi-item exchange) ────────────────────────
+  // Only when the lookup carries exchangeMaxItems; otherwise exchange mode is the single-item flow above, unchanged.
+  const maxItems = order?.exchangeMaxItems ?? null
+  const multi = exchangeMode && maxItems != null
+  const openExchange: OpenExchange | null = multi ? order?.openExchange ?? null : null
+  const addingTo = openExchange && openChoice === 'add' ? openExchange.reference : null
+  const multiLimit = maxItems == null ? 0 : addingTo ? Math.max(1, maxItems - openExchange!.items.length) : maxItems
+  const multiLines = order ? multiPicks.map(k => order.lines.find(l => lineKey(l) === k)).filter((l): l is LookupLine => l != null) : []
+  const choiceOf = (l: LookupLine): MultiChoice =>
+    multiChoices[lineKey(l)] ?? { reason: '', values: [], targetId: null, sameItem: false, other: null }
+  const multiSameOffer = (l: LookupLine) => (replacementReasons.includes(choiceOf(l).reason) ? l.sameItem ?? null : null)
+  /** The line's replacement variant, or null while none is chosen. */
+  function multiReplacement(l: LookupLine): string | null {
+    const c = choiceOf(l)
+    if (c.sameItem && multiSameOffer(l)?.inStock) return l.variantId
+    const target = c.targetId ? l.exchangeOptions?.find(o => o.variantId === c.targetId) : undefined
+    return target?.variantId ?? c.other?.variantId ?? null
+  }
+  const multiSameCount = multiLines.filter(l => choiceOf(l).sameItem && multiSameOffer(l)?.inStock).length
+  // The same item again and a swap never share one request (the backend refuses it) — nor a request being added to.
+  const multiMixed = multiLines.length > 0 && (
+    (multiSameCount > 0 && multiSameCount < multiLines.length)
+    || (addingTo != null && (openExchange!.exchangeKind === 'replacement') !== (multiSameCount === multiLines.length)))
+  const multiAllSame = multiLines.length > 0 && multiSameCount === multiLines.length
+  const multiReady = multiLines.length > 0 && multiLines.every(l => multiReplacement(l) != null) && !multiMixed
+
+  function setChoice(l: LookupLine, patch: Partial<MultiChoice>) {
+    setMultiChoices(m => ({ ...m, [lineKey(l)]: { ...choiceOf(l), ...patch } }))
+  }
+
+  function toggleMulti(l: LookupLine) {
+    const k = lineKey(l)
+    if (multiPicks.includes(k)) {
+      setMultiPicks(p => p.filter(x => x !== k))
+      return
+    }
+    if (multiPicks.length >= multiLimit) return
+    setMultiPicks(p => [...p, k])
+    if (!multiChoices[k]) setChoice(l, { values: initialValues(l) })
+  }
+
+  function pickMultiValue(l: LookupLine, axis: number, value: string) {
+    const next = [...(choiceOf(l).values.length ? choiceOf(l).values : initialValues(l))]
+    next[axis] = value
+    const option = findOption(l, next)
+    setChoice(l, { values: next, targetId: option && option.inStock ? option.variantId : null, sameItem: false, other: null })
+  }
+
+  /** "Product · White / M → White / L" parts of one chosen line. */
+  function multiSummary(l: LookupLine): { product: string; from: string; to: string } {
+    const c = choiceOf(l)
+    const target = c.targetId ? l.exchangeOptions?.find(o => o.variantId === c.targetId) : undefined
+    return {
+      product: l.productTitle,
+      from: optionLabel(l.currentOptions, l.variantTitle),
+      to: c.sameItem && multiSameOffer(l)?.inStock ? t('x3.replacement')
+        : target ? optionLabel(target.options, target.title)
+        : `${c.other?.productTitle ?? ''} · ${c.other?.title ?? ''}`,
+    }
+  }
+
   // P2: the refund-method step — asked when the store offers methods AND owes the customer: a refund, or an
   // exchange that leaves the customer owed money (never for the refund fallback alone, 2026-11-07). Then it's
   // required (the backend agrees).
@@ -394,13 +474,13 @@ export default function PortalApp({ slug }: { slug: string | null }) {
   const refundFieldErrors = chosenRefund ? refundErrors(chosenRefund, refundFields) : {}
   const afterChoice: Step = refundAsked ? 'refund' : 'details'
   /** "Step n of total" — the refund step adds one when asked. */
-  const stepLabel = (n: number) => t('p2.step', { step: n, total: (exchangeMode ? 3 : 2) + (refundAsked ? 1 : 0) })
+  const stepLabel = (n: number) => t('p2.step', { step: n, total: addingTo ? 2 : (exchangeMode ? 3 : 2) + (refundAsked ? 1 : 0) })
 
   // P3: Continue waits for uploads in flight, and — when the store requires photos — for at least
   // one uploaded photo on every line being returned.
   const requirePhotos = config?.requirePhotos === true
   const photoLineKeys: string[] = exchangeMode
-    ? (exchangeLine ? [lineKey(exchangeLine)] : [])
+    ? (multi ? multiPicks : exchangeLine ? [lineKey(exchangeLine)] : [])
     : (order?.lines ?? []).filter(l => (selections[lineKey(l)]?.qty ?? 0) > 0).map(lineKey)
   const photosUploading = photoLineKeys.some(k => (linePhotos[k] ?? []).some(p => p.status === 'uploading'))
   const photosMissing = requirePhotos && photoLineKeys.some(k => !(linePhotos[k] ?? []).some(p => p.status === 'done'))
@@ -561,6 +641,18 @@ export default function PortalApp({ slug }: { slug: string | null }) {
   // Returns portal fees F2 — the items / mode / area part of the submission (no email, note, street or refund
   // details): what the fee depends on. Sent to /quote on the review step, and the base of the real submission.
   function choiceBody(): SubmitBody {
+    // Merge exchange requests: a multi-item exchange — each line (quantity 1) carries its own replacement.
+    if (multi) {
+      return {
+        mode: 'exchange' as const,
+        lines: multiLines.map(l => ({
+          ...lineRef(l), quantity: 1, reasonCode: choiceOf(l).reason,
+          ...(donePhotoIds(lineKey(l)).length ? { photoIds: donePhotoIds(lineKey(l)) } : {}),
+          replacementVariantId: multiReplacement(l) ?? undefined,
+        })),
+        refundFallbackOk: fallbackOk,
+      }
+    }
     const linesPart: SubmitBody = exchangeMode && exchangeLine && replacementId
       ? {
           mode: 'exchange' as const,
@@ -653,6 +745,39 @@ export default function PortalApp({ slug }: { slug: string | null }) {
     setSendBanner(res.failure === 'invalid' ? 'invalid' : res.failure === 'throttled' ? 'submitThrottled' : 'generic')
   }
 
+  /** Merge exchange requests — the new item(s) go onto the customer's open exchange instead of a new request. */
+  async function sendAdd() {
+    if (!slug || !order || !addingTo || sendingRef.current || !multiReady) return
+    sendingRef.current = true
+    setSending(true)
+    setAddBanner(null)
+    const res = await addItems(slug, order.token, addingTo, { mode: 'exchange', lines: choiceBody().lines })
+    sendingRef.current = false
+    setSending(false)
+    if (res.ok) {
+      setAdded(res.data)
+      setResult({ reference: res.data.reference, status: 'requested' })
+      setSentEmail(null)
+      setStep('sent')
+      return
+    }
+    if (res.failure === 'decided') {
+      // The store already handled that request: carry on as a NEW request with the same choices.
+      setDecidedRef(addingTo)
+      setOpenChoice('new')
+      setStep(afterChoice)
+      return
+    }
+    if (res.failure === 'unauthorized' || res.failure === 'conflict') {
+      setOrder(null)
+      setSelections({})
+      setStartBanner(res.failure === 'unauthorized' ? 'expired' : 'conflict')
+      setStep('start')
+      return
+    }
+    setAddBanner(res.failure === 'invalid' ? 'invalid' : res.failure === 'throttled' ? 'submitThrottled' : 'generic')
+  }
+
   // ── Render ────────────────────────────────────────────────────────────────
   const header = (onBack?: () => void) => (
     <Header
@@ -686,6 +811,249 @@ export default function PortalApp({ slug }: { slug: string | null }) {
     return <Shell style={rootStyle} header={header()}><div aria-busy="true" className="pp-loading" /></Shell>
   }
 
+  // Merge exchange requests — a multi-item exchange: several items, each with its own reason and (next step) its own
+  // replacement; first, when the order has an open exchange, "add to RR-… or make a new request?".
+  if (step === 'items' && order && multi) {
+    const showLines = !openExchange || openChoice !== null
+    const multiMissingReason = multiLines.some(l => !choiceOf(l).reason)
+    const canContinueMulti = showLines && multiLines.length > 0 && !multiMissingReason && !photosBlock
+    return (
+      <Shell
+        style={rootStyle}
+        header={header(() => setStep('start'))}
+        footer={showLines ? (
+          <div className="pp-bar">
+            {multiLines.length > 0 && photosBlock && (
+              <div className="pp-bar__count" aria-live="polite">{photosUploading ? t('ph.barUploading') : t('ph.barMissing')}</div>
+            )}
+            <button type="button" className="pp-btn pp-btn--primary pp-btn--block" disabled={!canContinueMulti}
+              onClick={() => setStep('variant')}>
+              {t('p2.continue')}
+            </button>
+          </div>
+        ) : undefined}
+        hidePowered
+      >
+        <div className="pp-stephead">
+          <div className="pp-eyebrow">{stepLabel(1)}</div>
+          <h1 className="pp-h2" tabIndex={-1} ref={headingRef}>{t('x1.title')}</h1>
+          <div className="pp-muted">
+            {t('p2.orderLine', { number: '⁨' + order.orderNumber + '⁩', date: shortDate(order.deliveredAt, lang) })}
+          </div>
+        </div>
+        <CombinedNotes order={order} />
+        <ModeChoice mode={mode} onChange={setMode} />
+        {openExchange && openChoice === null && (
+          <section className="pp-card" data-testid="open-exchange" aria-labelledby="pp-open-title">
+            <h2 className="pp-h3" id="pp-open-title">{t('open.title')}</h2>
+            <p className="pp-small">
+              <Trans t={t} i18nKey="open.body" values={{ reference: openExchange.reference, store }}
+                components={{ x: <bdi dir="ltr" className="pp-mono" /> }} />
+            </p>
+            <ul className="pp-openitems">
+              {openExchange.items.map((it, i) => (
+                <li key={i} className="pp-item__sub" data-testid="open-exchange-item">
+                  <bdi>{it.productTitle}{it.variantTitle ? ` · ${it.variantTitle}` : ''}</bdi>
+                  {(it.replacementVariantTitle || it.replacementProductTitle) && (
+                    <>{' → '}<bdi>{it.replacementProductTitle && it.replacementProductTitle !== it.productTitle
+                      ? `${it.replacementProductTitle} · ${it.replacementVariantTitle ?? ''}` : it.replacementVariantTitle}</bdi></>
+                  )}
+                </li>
+              ))}
+            </ul>
+            <p className="pp-small">{t('open.question')}</p>
+            <div className="pp-openactions">
+              <button type="button" className="pp-btn pp-btn--primary pp-btn--block" data-testid="open-exchange-add"
+                onClick={() => { setOpenChoice('add'); setMultiPicks(p => p.slice(0, Math.max(1, (maxItems ?? 1) - openExchange.items.length))) }}>
+                {t('open.add', { reference: openExchange.reference })}
+              </button>
+              <button type="button" className="pp-btn pp-btn--secondary pp-btn--block" data-testid="open-exchange-new"
+                onClick={() => setOpenChoice('new')}>
+                {t('open.new')}
+              </button>
+            </div>
+          </section>
+        )}
+        {openExchange && openChoice === 'add' && (
+          <p className="pp-small" data-testid="adding-to">
+            <Trans t={t} i18nKey="open.adding" values={{ reference: openExchange.reference }}
+              components={{ x: <bdi dir="ltr" className="pp-mono" /> }} />
+            {' · '}
+            <button type="button" className="pp-link" onClick={() => setOpenChoice('new')}>{t('open.newInstead')}</button>
+          </p>
+        )}
+        {openExchange && openChoice === 'new' && !decidedRef && (
+          <p className="pp-small">
+            <button type="button" className="pp-link" onClick={() => setOpenChoice('add')}>
+              {t('open.addInstead', { reference: openExchange.reference })}
+            </button>
+          </p>
+        )}
+        {showLines && (
+          <fieldset className="pp-fieldset">
+            <legend className="pp-label pp-legend">{t('x1.whichItems')}</legend>
+            {order.lines.map(line => {
+              const only = replaceOnly(line, replacementReasons)
+              const can = exchangeable(line) || only
+              const k = lineKey(line)
+              const selected = multiPicks.includes(k)
+              if (!can) {
+                return (
+                  <div key={k} className="pp-item pp-item--disabled" data-testid="exchange-line">
+                    <Thumb src={line.imageUrl} muted />
+                    <div className="pp-item__text">
+                      <div className="pp-item__title"><bdi>{line.productTitle}</bdi></div>
+                      <div className="pp-item__sub">
+                        {line.variantTitle && <><bdi>{optionLabel(line.currentOptions, line.variantTitle)}</bdi> · </>}
+                        {line.nonReturnable ? t('p2.cantReturn')
+                          : line.returnableQuantity <= 0 ? t('p2.alreadyRequested') : t('x1.cantExchange')}
+                      </div>
+                    </div>
+                  </div>
+                )
+              }
+              const full = !selected && multiPicks.length >= multiLimit
+              const reasonId = `pp-exchange-reason-${k}`
+              return (
+                <div key={k} className={'pp-item' + (selected ? ' pp-item--selected' : '')} data-testid="exchange-line">
+                  <label className="pp-radioitem">
+                    <input type="checkbox" checked={selected} disabled={full} onChange={() => toggleMulti(line)} />
+                    <Thumb src={line.imageUrl} />
+                    <span className="pp-item__text">
+                      <span className="pp-item__title"><bdi>{line.productTitle}</bdi></span>
+                      <span className="pp-item__sub"><bdi>{optionLabel(line.currentOptions, line.variantTitle)}</bdi></span>
+                      {only && <span className="pp-item__sub" data-testid="replace-only-note">{t('x1.replaceOnlyReasons')}</span>}
+                    </span>
+                  </label>
+                  {selected && (
+                    <div className="pp-field">
+                      <label htmlFor={reasonId} className="pp-label">{t('x1.reasonLabel')}</label>
+                      <select
+                        id={reasonId} className="pp-input" required aria-invalid={!choiceOf(line).reason}
+                        value={choiceOf(line).reason}
+                        onChange={e => setChoice(line, { reason: e.target.value, sameItem: false })}
+                      >
+                        <option value="" disabled>{t('p2.reasonPlaceholder')}</option>
+                        {config.reasonCodes.filter(code => !only || replacementReasons.includes(code)).map(code => (
+                          <option key={code} value={code}>{t(`reasons.${code}`, { defaultValue: code })}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  {selected && photoBlock(line, 1)}
+                </div>
+              )
+            })}
+          </fieldset>
+        )}
+        {showLines && (
+          <p className="pp-muted pp-small" data-testid="multi-limit">
+            {multiPicks.length >= multiLimit ? t('x1.maxReached') : t('x1.upTo', { count: multiLimit })}
+          </p>
+        )}
+      </Shell>
+    )
+  }
+
+  if (step === 'variant' && order && multi && multiLines.length > 0) {
+    return (
+      <Shell
+        style={rootStyle}
+        header={header(() => setStep('items'))}
+        footer={(
+          <div className="pp-bar">
+            <button type="button" className="pp-btn pp-btn--primary pp-btn--block" disabled={!multiReady || sending}
+              aria-busy={sending} data-testid="multi-continue"
+              onClick={() => (addingTo ? sendAdd() : setStep(afterChoice))}>
+              {addingTo ? (sending ? t('open.sending') : t('open.send', { reference: addingTo })) : t('p2.continue')}
+            </button>
+          </div>
+        )}
+        hidePowered
+      >
+        <div className="pp-stephead">
+          <div className="pp-eyebrow">{stepLabel(2)}</div>
+          <h1 className="pp-h2" tabIndex={-1} ref={headingRef}>{t('x2.multiTitle')}</h1>
+        </div>
+        {multiLines.map((line, i) => {
+          const k = lineKey(line)
+          const c = choiceOf(line)
+          const offer = multiSameOffer(line)
+          const chosenSame = c.sameItem && !!offer?.inStock
+          const target = c.targetId ? line.exchangeOptions?.find(o => o.variantId === c.targetId) ?? null : null
+          const uid = `-${i}`
+          return (
+            <section key={k} className="pp-multiitem" data-testid="multi-item" aria-labelledby={`pp-multi-${i}`}>
+              <div className="pp-eyebrow" id={`pp-multi-${i}`}>{t('x2.itemOf', { n: i + 1, total: multiLines.length })}</div>
+              <section className="pp-card" data-testid="exchange-have">
+                <div className="pp-item__head">
+                  <Thumb src={line.imageUrl} small />
+                  <div className="pp-item__text">
+                    <div className="pp-item__title"><bdi>{line.productTitle}</bdi></div>
+                    <div className="pp-item__sub">
+                      {t('x2.youHave', { variant: '' })}<bdi>{optionLabel(line.currentOptions, line.variantTitle)}</bdi>
+                    </div>
+                  </div>
+                </div>
+              </section>
+              {offer && (
+                <SameItemChoice line={line} inStock={offer.inStock} chosen={chosenSame} uid={uid}
+                  onChoose={() => setChoice(line, { sameItem: true, targetId: null, other: null })} />
+              )}
+              {offer && exchangeable(line) && <h2 className="pp-label pp-legend">{t('x2.orAnother')}</h2>}
+              {exchangeable(line) && (
+                <VariantPicker line={line} values={c.values.length ? c.values : initialValues(line)} targetId={c.targetId} uid={uid}
+                  onPickValue={(axis, value) => pickMultiValue(line, axis, value)}
+                  onPickOption={o => setChoice(line, { targetId: o.variantId, sameItem: false, other: null })} />
+              )}
+              {target && (
+                <section className="pp-card" data-testid="exchange-summary">
+                  <div className="pp-item__title pp-item__title--sm">
+                    <bdi>{line.productTitle} · {optionLabel(target.options, target.title)}</bdi>
+                  </div>
+                  {!order.exchangePricing || order.exchangePricing.freeVariantSwaps ? (
+                    <div className="pp-success-text pp-small">{t('x2.inStockSamePrice')}</div>
+                  ) : (
+                    <div className="pp-success-text pp-small">
+                      {target.price != null ? t('x2.inStockPrice', { price: portalMoney(target.price, lang) }) : t('x2.inStock')}
+                      {' · '}{t('x2.differenceLater')}
+                    </div>
+                  )}
+                </section>
+              )}
+              {order.exchangePricing?.anyProduct && slug && (
+                <OtherProducts slug={slug} token={order.token} line={line} lang={lang} selectedId={c.other?.variantId ?? null} uid={uid}
+                  onPick={other => setChoice(line, { other, targetId: null, sameItem: false })} />
+              )}
+              {c.other && (
+                <section className="pp-card" data-testid="exchange-summary-other">
+                  <div className="pp-item__title pp-item__title--sm"><bdi>{c.other.productTitle} · {c.other.title}</bdi></div>
+                  <div className="pp-success-text pp-small">
+                    {t('x2.inStockPrice', { price: portalMoney(c.other.price, lang) })}{' · '}{t('x2.differenceLater')}
+                  </div>
+                </section>
+              )}
+            </section>
+          )
+        })}
+        {multiMixed && (
+          <div className="pp-banner pp-banner--warn" role="alert" data-testid="multi-mixed"><p>{t('x2.mixedKinds')}</p></div>
+        )}
+        {!addingTo && (
+          <label className="pp-check">
+            <input type="checkbox" checked={fallbackOk} onChange={e => setFallbackOk(e.target.checked)} />
+            <span>{t('x2.fallback')}</span>
+          </label>
+        )}
+        {addBanner && (
+          <div className="pp-banner pp-banner--error" role="alert" data-testid="add-banner">
+            <p>{t(`errors.${addBanner}`)}</p>
+          </div>
+        )}
+      </Shell>
+    )
+  }
+
   if (step === 'items' && order && exchangeMode) {
     const canContinueExchange = exchangeLine != null && !!exchangeReason && !photosBlock
     return (
@@ -712,6 +1080,7 @@ export default function PortalApp({ slug }: { slug: string | null }) {
             {t('p2.orderLine', { number: '⁨' + order.orderNumber + '⁩', date: shortDate(order.deliveredAt, lang) })}
           </div>
         </div>
+        <CombinedNotes order={order} />
         <ModeChoice mode={mode} onChange={setMode} />
         <fieldset className="pp-fieldset">
           <legend className="pp-label pp-legend">{t('x1.whichItem')}</legend>
@@ -874,6 +1243,7 @@ export default function PortalApp({ slug }: { slug: string | null }) {
             {t('p2.orderLine', { number: '⁨' + order.orderNumber + '⁩', date: shortDate(order.deliveredAt, lang) })}
           </div>
         </div>
+        <CombinedNotes order={order} />
         {exchangesOn && <ModeChoice mode={mode} onChange={setMode} />}
         {order.lines.map(line => {
           const sel = selections[lineKey(line)] ?? { qty: 0, reason: '' }
@@ -1053,7 +1423,36 @@ export default function PortalApp({ slug }: { slug: string | null }) {
           <h1 className="pp-h2" tabIndex={-1} ref={headingRef}>{t('p3.title')}</h1>
         </div>
 
-        {exchangeMode && exchangeLine && replacementId ? (
+        {decidedRef && (
+          <div className="pp-banner pp-banner--warn" role="status" data-testid="decided-banner">
+            <p>
+              <Trans t={t} i18nKey="open.decided" values={{ reference: decidedRef, store }}
+                components={{ x: <bdi dir="ltr" className="pp-mono" /> }} />
+            </p>
+          </div>
+        )}
+        {multi ? (
+          <section className="pp-card">
+            <div className="pp-card__head">
+              <div className="pp-eyebrow">{t(multiAllSame ? 'x3.replacing' : 'x3.exchanging')}</div>
+              <button type="button" className="pp-link" onClick={() => setStep('variant')}>{t('p3.edit')}</button>
+            </div>
+            {multiLines.map(l => {
+              const sum = multiSummary(l)
+              return (
+                <div key={lineKey(l)} className="pp-item__head" data-testid="summary-line">
+                  <Thumb src={l.imageUrl} small />
+                  <div className="pp-item__text">
+                    <div className="pp-item__title pp-item__title--sm">
+                      <bdi>{sum.product} · {sum.from}</bdi>{' → '}<bdi>{sum.to}</bdi>
+                    </div>
+                    <div className="pp-item__sub">{t(`reasons.${choiceOf(l).reason}`)}</div>
+                  </div>
+                </div>
+              )
+            })}
+          </section>
+        ) : exchangeMode && exchangeLine && replacementId ? (
           <section className="pp-card">
             <div className="pp-card__head">
               <div className="pp-eyebrow">{t(replacementChosen ? 'x3.replacing' : 'x3.exchanging')}</div>
@@ -1110,8 +1509,8 @@ export default function PortalApp({ slug }: { slug: string | null }) {
           <div className="pp-eyebrow">{t('p3.pickup')}</div>
           <p className="pp-muted pp-small">
             {t(customChosen
-              ? (exchangeMode ? (replacementChosen ? 'p3.pickupTextReplacementCustom' : 'p3.pickupTextExchangeCustom') : 'p3.pickupTextCustom')
-              : exchangeMode ? (replacementChosen
+              ? (exchangeMode ? ((multi ? multiAllSame : replacementChosen) ? 'p3.pickupTextReplacementCustom' : 'p3.pickupTextExchangeCustom') : 'p3.pickupTextCustom')
+              : exchangeMode ? ((multi ? multiAllSame : replacementChosen)
                 ? (otherCourier ? 'p3.pickupTextReplacementOther' : 'p3.pickupTextReplacement')
                 : (otherCourier ? 'p3.pickupTextExchangeOther' : 'p3.pickupTextExchange'))
               : otherCourier ? (otherCourier.carrierName ? 'p3.pickupTextOther' : 'p3.pickupText')
@@ -1302,7 +1701,12 @@ export default function PortalApp({ slug }: { slug: string | null }) {
           email={sentEmail}
           pickupBooking={config.pickupBooking && otherCourier == null}
           otherCourier={otherCourier != null}
-          exchange={exchangeMode && exchangeLine && replacementId ? {
+          added={added}
+          exchange={multi && multiLines.length > 0 ? {
+            ...multiSummary(multiLines[0]),
+            replacement: multiAllSame,
+            lines: multiLines.map(multiSummary),
+          } : exchangeMode && exchangeLine && replacementId ? {
             product: exchangeLine.productTitle,
             from: optionLabel(exchangeLine.currentOptions, exchangeLine.variantTitle),
             to: replacementChosen ? t('x3.replacement')
@@ -1507,9 +1911,11 @@ interface OtherTarget { variantId: string; productTitle: string; title: string; 
  * search; each in-stock variant is a choice showing its price. Only today's catalogue price known for the item →
  * the store can't price another product, so only other sizes / colours are offered (the section says so).
  */
-function OtherProducts({ slug, token, line, lang, selectedId, onPick }: {
+function OtherProducts({ slug, token, line, lang, selectedId, onPick, uid = '' }: {
   slug: string; token: string; line: LookupLine; lang: PortalLang; selectedId: string | null
   onPick: (target: OtherTarget) => void
+  /** Merge exchange requests — distinguishes several items' radios on one page ('' = the single-item flow). */
+  uid?: string
 }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -1535,15 +1941,15 @@ function OtherProducts({ slug, token, line, lang, selectedId, onPick }: {
   }
   const data = answer?.data
   return (
-    <section className="pp-card" data-testid="other-products" aria-labelledby="pp-other-title">
-      <div className="pp-eyebrow" id="pp-other-title">{t('x2.otherProductTitle')}</div>
+    <section className="pp-card" data-testid="other-products" aria-labelledby={`pp-other-title${uid}`}>
+      <div className="pp-eyebrow" id={`pp-other-title${uid}`}>{t('x2.otherProductTitle')}</div>
       {data && 'blocked' in data ? (
         <p className="pp-item__sub" data-testid="other-products-blocked">{t('x2.otherProductBlocked')}</p>
       ) : (
         <>
           <form className="pp-search" role="search" onSubmit={e => { e.preventDefault(); void load(query.trim()) }}>
-            <label htmlFor="pp-other-q" className="pp-visually-hidden">{t('x2.search')}</label>
-            <input id="pp-other-q" className="pp-input" type="search" dir="auto" placeholder={t('x2.search')}
+            <label htmlFor={`pp-other-q${uid}`} className="pp-visually-hidden">{t('x2.search')}</label>
+            <input id={`pp-other-q${uid}`} className="pp-input" type="search" dir="auto" placeholder={t('x2.search')}
               value={query} onChange={e => setQuery(e.target.value)} />
           </form>
           {loading && <p className="pp-item__sub">{t('x2.loading')}</p>}
@@ -1560,7 +1966,7 @@ function OtherProducts({ slug, token, line, lang, selectedId, onPick }: {
               <div className="pp-chips">
                 {p.variants.map(v => (
                   <label key={v.variantId} className={'pp-chip' + (selectedId === v.variantId ? ' pp-chip--selected' : '')}>
-                    <input type="radio" name="pp-other-variant" checked={selectedId === v.variantId}
+                    <input type="radio" name={`pp-other-variant${uid}`} checked={selectedId === v.variantId}
                       onChange={() => onPick({ variantId: v.variantId, productTitle: p.title, title: v.title, price: v.price })} />
                     <span><bdi>{v.title}</bdi> · <span dir="ltr">{portalMoney(v.price, lang)}</span></span>
                   </label>
@@ -1571,6 +1977,26 @@ function OtherProducts({ slug, token, line, lang, selectedId, onPick }: {
         </>
       )}
     </section>
+  )
+}
+
+/** Merge exchange requests — "Your request RR-A was combined with RR-B" (never "closed" or "cancelled"). */
+function CombinedNotes({ order }: { order: LookupResult }) {
+  const { t } = useTranslation()
+  const combined = order.combinedRequests
+  if (!combined || combined.length === 0) return null
+  return (
+    <div className="pp-note" data-testid="combined-requests">
+      <InfoIcon />
+      <div className="pp-note__stack">
+        {combined.map(c => (
+          <p key={c.reference} data-testid="combined-request">
+            <Trans t={t} i18nKey="combined" values={{ reference: c.reference, combinedWith: c.combinedWith }}
+              components={{ x: <bdi dir="ltr" className="pp-mono" /> }} />
+          </p>
+        ))}
+      </div>
+    </div>
   )
 }
 
@@ -1622,8 +2048,10 @@ function Header({
  * V248 — "Replace with the same item": the customer's own size and colour again, for a damaged or wrong item. Out of
  * stock → disabled with the reason; the customer can still pick another size / colour / product or go back for a refund.
  */
-function SameItemChoice({ line, inStock, chosen, onChoose }: {
+function SameItemChoice({ line, inStock, chosen, onChoose, uid = '' }: {
   line: LookupLine; inStock: boolean; chosen: boolean; onChoose: () => void
+  /** Merge exchange requests — distinguishes several items' radios on one page ('' = the single-item flow). */
+  uid?: string
 }) {
   const { t } = useTranslation()
   const variant = optionLabel(line.currentOptions, line.variantTitle)
@@ -1632,13 +2060,13 @@ function SameItemChoice({ line, inStock, chosen, onChoose }: {
     <section className={'pp-card' + (chosen ? ' pp-item--selected' : '')} data-testid="same-item"
       style={inStock ? undefined : { background: '#F1F2EF' }}>
       <label className="pp-radioitem">
-        <input type="radio" name="pp-same-item" checked={chosen} disabled={!inStock} onChange={onChoose}
-          aria-describedby="pp-same-item-note" />
+        <input type="radio" name={`pp-same-item${uid}`} checked={chosen} disabled={!inStock} onChange={onChoose}
+          aria-describedby={`pp-same-item-note${uid}`} />
         <Thumb src={line.imageUrl} small muted={!inStock} />
         <span className="pp-item__text">
           <span className="pp-item__title pp-item__title--sm">{t('x2.sameItemTitle')}</span>
           <span className="pp-item__sub">{t('x2.sameItemSub', { variant: '' })}<bdi>{variant}</bdi></span>
-          <span id="pp-same-item-note" className={inStock ? 'pp-success-text pp-small' : 'pp-item__sub'}
+          <span id={`pp-same-item-note${uid}`} className={inStock ? 'pp-success-text pp-small' : 'pp-item__sub'}
             data-testid={inStock ? 'same-item-in-stock' : 'same-item-out-of-stock'}>
             {inStock ? t('x2.sameItemNoDifference') : t('x2.sameItemOutOfStockShort')}
           </span>
@@ -1675,13 +2103,15 @@ function ModeChoice({ mode, onChange }: { mode: Mode; onChange: (m: Mode) => voi
  * other variants are listed by title.
  */
 function VariantPicker({
-  line, values, targetId, onPickValue, onPickOption,
+  line, values, targetId, onPickValue, onPickOption, uid = '',
 }: {
   line: LookupLine
   values: string[]
   targetId: string | null
   onPickValue: (axis: number, value: string) => void
   onPickOption: (o: ExchangeOption) => void
+  /** Merge exchange requests — distinguishes several items' radios on one page ('' = the single-item flow). */
+  uid?: string
 }) {
   const { t } = useTranslation()
   const axes = line.optionAxes ?? []
@@ -1696,7 +2126,7 @@ function VariantPicker({
         <div className="pp-chips">
           {options.map(o => (
             <label key={o.variantId} className={'pp-chip' + (targetId === o.variantId ? ' pp-chip--selected' : '') + (o.inStock ? '' : ' pp-chip--disabled')}>
-              <input type="radio" name="pp-variant" disabled={!o.inStock} checked={targetId === o.variantId}
+              <input type="radio" name={`pp-variant${uid}`} disabled={!o.inStock} checked={targetId === o.variantId}
                 onChange={() => onPickOption(o)} />
               <span><bdi>{o.title}</bdi>{!o.inStock && ` · ${t('x2.outOfStock')}`}</span>
             </label>
@@ -1729,7 +2159,7 @@ function VariantPicker({
                 return (
                   <label key={value} className={'pp-chip' + (chosen && !disabled ? ' pp-chip--selected' : '')
                     + (disabled ? ' pp-chip--disabled' : '')}>
-                    <input type="radio" name={`pp-axis-${i}`} disabled={disabled}
+                    <input type="radio" name={`pp-axis-${i}${uid}`} disabled={disabled}
                       checked={chosen && !disabled} onChange={() => onPickValue(i, value)} />
                     <span>
                       <bdi>{value}</bdi>
@@ -1910,16 +2340,22 @@ function PolicyDialog({ text, onClose }: { text: string; onClose: () => void }) 
 }
 
 function SentScreen({
-  headingRef, store, result, email, pickupBooking, exchange, otherCourier = false,
+  headingRef, store, result, email, pickupBooking, exchange, otherCourier = false, added = null,
 }: {
   headingRef: React.RefObject<HTMLHeadingElement>
   store: string
   result: SubmitResult
   email: string | null
   pickupBooking: boolean
-  exchange: { product: string; from: string; to: string; replacement?: boolean } | null
+  exchange: {
+    product: string; from: string; to: string; replacement?: boolean
+    /** Merge exchange requests — every item of a multi-item exchange. */
+    lines?: Array<{ product: string; from: string; to: string }>
+  } | null
   /** G4b — the order went out with another courier: the exchange step names no Bosta courier. */
   otherCourier?: boolean
+  /** Merge exchange requests — the item(s) were added to the customer's open exchange ("Added to RR-…"). */
+  added?: AddItemsResult | null
 }) {
   const { t } = useTranslation()
   const [copied, setCopied] = useState(false)
@@ -1960,8 +2396,18 @@ function SentScreen({
             <path d="M5 12.5l4.5 4.5L19 7.5" />
           </svg>
         </div>
-        <h1 className="pp-h1" tabIndex={-1} ref={headingRef}>{t(exchange?.replacement ? 'x3.replacementTitle' : exchange ? 'x3.title' : 'p4.title')}</h1>
-        {exchange ? (
+        <h1 className="pp-h1" tabIndex={-1} ref={headingRef}>
+          {added ? t('open.addedTitle', { reference: added.reference })
+            : t(exchange?.replacement ? 'x3.replacementTitle' : exchange ? 'x3.title' : 'p4.title')}
+        </h1>
+        {exchange?.lines ? (
+          <div className="pp-lead" data-testid="sent-lead">
+            {exchange.lines.map((l, i) => (
+              <p key={i}><bdi>{l.product} · {l.from}</bdi>{' → '}<strong><bdi>{l.to}</bdi></strong></p>
+            ))}
+            {added && <p className="pp-muted pp-small" data-testid="added-count">{t('open.addedLead', { count: added.itemsCount })}</p>}
+          </div>
+        ) : exchange ? (
           <p className="pp-lead" data-testid="sent-lead">
             <bdi>{exchange.product} · {exchange.from}</bdi>{' → '}<strong><bdi>{exchange.to}</bdi></strong>
           </p>

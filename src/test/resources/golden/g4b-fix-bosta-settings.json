@@ -73,7 +73,8 @@
         "name" : "Cairo",
         "nameAr" : "القاهرة"
       } ]
-    }
+    },
+    "exchangeMaxItems" : 10
   },
   "s6_submit" : "CREATED",
   "s6_request" : {

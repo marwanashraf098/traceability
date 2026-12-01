@@ -358,6 +358,17 @@ public class PortalService {
             other.put("carrierName", GenericPortalReturns.forwardCarrier(jdbc, tenantId, orderId));
             body.put("otherCourier", other);
         }
+        // Merge exchange requests S2 (2026-12-01) — keys present only when they apply (every other lookup unchanged):
+        // how many items one exchange may hold (a Bosta-exchanged order only); the order's open exchange the customer can
+        // add to (requested, not booked); requests combined into another one ("combined with RR-…").
+        if (orderExchanges && !generic) body.put("exchangeMaxItems", com.traceability.integrations.bosta.BostaV2Client.EXCHANGE_MAX_ITEMS);
+        Map<String, Object> open = orderExchanges && !generic ? openExchange(tenantId, orderId) : null;
+        if (open != null) body.put("openExchange", open);
+        List<Map<String, Object>> combined = jdbc.queryForList(
+            "SELECT rr.reference, m.reference AS \"combinedWith\" FROM return_requests rr " +
+            "JOIN return_requests m ON m.id = rr.merged_into_request_id AND m.tenant_id = rr.tenant_id " +
+            "WHERE rr.tenant_id = ? AND rr.order_id = ? ORDER BY rr.created_at, rr.id", tenantId, orderId);
+        if (!combined.isEmpty()) body.put("combinedRequests", combined);
         // Returns portal fees F2: which fees apply to this order — present only when fees are on and at least one
         // applies (absent otherwise: every other lookup is unchanged). The amount depends on the items, reasons and
         // pickup area the customer chooses next, so the portal asks POST /quote for it (the same calculator as submit).
@@ -597,7 +608,15 @@ public class PortalService {
      * A tracked line (variantId — today's shape, orderItemId null) or, Step 6a, an untracked
      * order line (orderItemId; variantId optional and, when sent, must be that line's variant).
      */
-    public record SubmitLine(UUID variantId, Integer quantity, String reasonCode, UUID orderItemId, List<UUID> photoIds) {
+    /**
+     * One submitted line. {@code replacementVariantId} (2026-12-01, multi-item exchanges): the line's own replacement;
+     * a single-line exchange may still send it once on the request ({@link SubmitRequest#replacementVariantId}).
+     */
+    public record SubmitLine(UUID variantId, Integer quantity, String reasonCode, UUID orderItemId, List<UUID> photoIds,
+                             UUID replacementVariantId) {
+        public SubmitLine(UUID variantId, Integer quantity, String reasonCode, UUID orderItemId, List<UUID> photoIds) {
+            this(variantId, quantity, reasonCode, orderItemId, photoIds, null);
+        }
         public SubmitLine(UUID variantId, Integer quantity, String reasonCode, UUID orderItemId) {
             this(variantId, quantity, reasonCode, orderItemId, List.of());
         }
@@ -742,8 +761,10 @@ public class PortalService {
         // The token's order, still delivered within the window. (No redaction re-check: the token was issued by a lookup
         // that checked it, a quote writes nothing, and submit re-checks everything from scratch.)
         if (deliveredWithinWindow(tenantId, orderId) == null) throw new InvalidSubmission();
-        if (req.exchange() && (req.lines().size() != 1 || req.lines().get(0) == null
-                || !Integer.valueOf(1).equals(req.lines().get(0).quantity()))) {
+        // 2026-12-01: an exchange is 1..10 lines (1 for another courier's order), each one unit.
+        if (req.exchange() && (req.lines().size() > (GenericPortalReturns.routeGeneric(jdbc, tenantId, orderId)
+                    ? 1 : com.traceability.integrations.bosta.BostaV2Client.EXCHANGE_MAX_ITEMS)
+                || req.lines().stream().anyMatch(l -> l == null || !Integer.valueOf(1).equals(l.quantity())))) {
             throw new InvalidSubmission();
         }
         List<PortalAmounts.Item> items = new ArrayList<>();
@@ -774,13 +795,22 @@ public class PortalService {
             area = d.isPresent() ? new String[]{offer.get().cityId(), d.get().id()}
                                  : pickupAreas.storedDeliveryArea(tenantId, orderId);
         }
-        Swap swap = req.exchange() ? swapOf(tenantId, items.get(0).variantId(), req.replacementVariantId()) : null;
-        if (req.exchange() && swap == null) throw new InvalidSubmission();
-        // V248: the same item again only for a defect reason (ReplacementRule) — as submit refuses it.
-        if (swap != null && swap.replacement() && !ReplacementRule.defectReason(req.lines().get(0).reasonCode())) {
-            throw new InvalidSubmission();
+        List<Swap> swaps = null;
+        if (req.exchange()) {
+            swaps = new ArrayList<>();
+            for (int i = 0; i < req.lines().size(); i++) {
+                Swap swap = swapOf(tenantId, items.get(i).variantId(), lineReplacement(req, req.lines().get(i)));
+                if (swap == null) throw new InvalidSubmission();
+                // V248: the same item again only for a defect reason (ReplacementRule) — as submit refuses it.
+                if (swap.replacement() && !ReplacementRule.defectReason(req.lines().get(i).reasonCode())) {
+                    throw new InvalidSubmission();
+                }
+                swaps.add(swap);
+            }
+            long same = swaps.stream().filter(Swap::replacement).count();
+            if (same != 0 && same != swaps.size()) throw new InvalidSubmission();
         }
-        Priced priced = price(tenantId, feeKind(req), items, area, swap);
+        Priced priced = price(tenantId, feeKind(req), items, area, swaps);
         if (priced == null) return Map.of("applies", false);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("applies", true);
@@ -883,31 +913,39 @@ public class PortalService {
     }
 
     /** F3 — a priced submission: the quote, and why an exchange can't be sent as quoted (null = it can). */
-    private record Priced(PortalAmounts.Quote quote, String block) {}
+    private record Priced(PortalAmounts.Quote quote, String block, List<PortalAmounts.Difference> lineDiffs) {}
 
     /**
      * F2 + F3 — prices a submission through THE calculator, or null when nothing applies (no fee rule on and no price
      * difference): a refund by its fee rule; an exchange by its fee rule AND, when it applies (a different product, or
      * the same product while free variant swaps are off), the price difference — then the exchange blocks are checked.
      */
-    private Priced price(UUID tenantId, String kind, List<PortalAmounts.Item> items, String[] area, Swap swap) {
+    private Priced price(UUID tenantId, String kind, List<PortalAmounts.Item> items, String[] area, List<Swap> swaps) {
         Optional<PortalAmounts.Terms> terms = PortalAmounts.terms(jdbc, tenantId, kind, area[0], area[1]);
         java.util.Set<String> fault = PortalAmounts.merchantFaultReasons(jdbc, tenantId);
-        if (swap == null) {
-            return terms.map(t -> new Priced(PortalAmounts.calculate(kind, t, fault, items, null), null)).orElse(null);
+        if (swaps == null) {
+            return terms.map(t -> new Priced(PortalAmounts.calculate(kind, t, fault, items, null), null, null)).orElse(null);
         }
-        if (swap.replacement()) {
+        if (swaps.stream().allMatch(Swap::replacement)) {
             // V248 (Q2): a replacement NEVER has a price difference. Its fee only with "Charge fees on defect
             // replacements" on — then the merchant-fault waiver doesn't apply (the reason is always a defect one).
             if (!replacementFees(tenantId) || terms.isEmpty()) return null;
             PortalAmounts.Quote q = PortalAmounts.calculate("exchange", terms.get().withoutWaiver(), fault, items, null);
-            return new Priced(q, PortalAmounts.exchangeBlock(PortalAmounts.exchangePricing(jdbc, tenantId), true, q));
+            return new Priced(q, PortalAmounts.exchangeBlock(PortalAmounts.exchangePricing(jdbc, tenantId),
+                swaps.stream().map(x -> Boolean.TRUE).toList(), q, swaps.stream().map(x -> (PortalAmounts.Difference) null).toList()),
+                null);
         }
         PortalAmounts.ExchangePricing pricing = PortalAmounts.exchangePricing(jdbc, tenantId);
-        PortalAmounts.Difference diff = pricing.difference(swap.sameProduct(), items.get(0).unitPrice(), swap.replacementPrice());
+        // 2026-12-01: each line's own difference (one line: exactly as before), summed into the request's one difference.
+        List<PortalAmounts.Difference> lineDiffs = new ArrayList<>();
+        for (int i = 0; i < swaps.size(); i++) {
+            lineDiffs.add(pricing.difference(swaps.get(i).sameProduct(), items.get(i).unitPrice(), swaps.get(i).replacementPrice()));
+        }
+        PortalAmounts.Difference diff = PortalAmounts.Difference.combine(lineDiffs);
         if (terms.isEmpty() && diff == null) return null;
         PortalAmounts.Quote q = PortalAmounts.calculate("exchange", terms.orElse(null), fault, items, diff);
-        return new Priced(q, PortalAmounts.exchangeBlock(pricing, swap.sameProduct(), q));
+        return new Priced(q, PortalAmounts.exchangeBlock(pricing, swaps.stream().map(Swap::sameProduct).toList(), q, lineDiffs),
+            lineDiffs);
     }
 
     /** V248 — "Charge fees on defect replacements" (default off). */
@@ -921,10 +959,13 @@ public class PortalService {
      * reason is checked by validExchange / quoteInTenant. Caller's transaction and tenant.
      */
     private boolean asksForSameItem(UUID tenantId, UUID orderId, SubmitRequest req) {
-        if (!req.exchange() || req.lines() == null || req.lines().size() != 1 || req.lines().get(0) == null) return false;
-        SubmitLine line = req.lines().get(0);
-        UUID variant = line.orderItemId() != null ? untrackedLineVariant(tenantId, orderId, line.orderItemId()) : line.variantId();
-        return ReplacementRule.sameItem(variant, req.replacementVariantId());
+        if (!req.exchange() || req.lines() == null || req.lines().isEmpty()) return false;
+        for (SubmitLine line : req.lines()) {
+            if (line == null) return false;
+            UUID variant = line.orderItemId() != null ? untrackedLineVariant(tenantId, orderId, line.orderItemId()) : line.variantId();
+            if (!ReplacementRule.sameItem(variant, lineReplacement(req, line))) return false;
+        }
+        return true;
     }
 
     /** F2 — the fee kind of a submission (or quote): exchange when it asks for one, else refund. */
@@ -984,40 +1025,15 @@ public class PortalService {
         // merchant books the pickup (and, for an exchange, the replacement's delivery) with their courier.
         boolean generic = GenericPortalReturns.routeGeneric(jdbc, tenantId, orderId);
         if (generic && req.customAddressChosen()) throw new InvalidSubmission();
-        UUID replacement = req.exchange() ? validExchange(tenantId, orderId, req) : null;
-        // V248: the same item again (validExchange allowed it only for a defect reason) — a replacement.
+        // 2026-12-01: every line's replacement (one line before); null for a refund.
+        List<UUID> replacements = req.exchange() ? validExchanges(tenantId, orderId, req) : null;
+        UUID replacement = replacements == null ? null : replacements.get(0);
+        Map<SubmitLine, UUID> replacementOf = new IdentityHashMap<>();
+        if (replacements != null) for (int i = 0; i < req.lines().size(); i++) replacementOf.put(req.lines().get(i), replacements.get(i));
+        // V248: the same item again (validExchanges allowed it only for a defect reason) — a replacement.
         boolean sameItem = replacement != null && asksForSameItem(tenantId, orderId, req);
 
-        // Bind pieces line by line (the same variant may appear on two lines with different reasons).
-        // Step 6a: an untracked order line binds unit numbers instead (one item row per unit).
-        Set<String> bound = new HashSet<>();
-        Map<UUID, Set<Integer>> boundUnits = new HashMap<>();
-        List<Object[]> items = new ArrayList<>();
-        for (SubmitLine line : req.lines()) {
-            if (line == null || line.quantity() == null || line.quantity() < 1
-                    || !REASON_CODES.contains(line.reasonCode())) {
-                throw new InvalidSubmission();
-            }
-            if (line.orderItemId() != null) {
-                bindUntrackedUnits(tenantId, orderId, line, boundUnits, items);
-                continue;
-            }
-            if (line.variantId() == null) throw new InvalidSubmission();
-            List<String> free = jdbc.queryForList(
-                "SELECT p.id FROM pieces p JOIN variants v ON v.id = p.variant_id " +
-                "WHERE p.tenant_id = ? AND p.current_order_id = ? AND p.variant_id = ? " +
-                "  AND p.status = 'delivered'::piece_status AND v.non_returnable = false " +
-                "  AND NOT EXISTS (SELECT 1 FROM return_request_items rri " +
-                "                  WHERE rri.piece_id = p.id AND rri.tenant_id = p.tenant_id AND rri.active) " +
-                "ORDER BY p.created_at, p.id",
-                String.class, tenantId, orderId, line.variantId());
-            free.removeAll(bound);
-            if (free.size() < line.quantity()) throw new InvalidSubmission();
-            for (String pieceId : free.subList(0, line.quantity())) {
-                bound.add(pieceId);
-                items.add(new Object[]{pieceId, line.variantId(), line.reasonCode(), null, null, line});
-            }
-        }
+        List<Object[]> items = bindItems(tenantId, orderId, req.lines());
 
         // Step 4c-2: the pickup area, re-derived from scratch (never trusted from the lookup).
         // V117: or the city + area of a different address the customer typed.
@@ -1056,8 +1072,13 @@ public class PortalService {
                 Object[] it = items.get(i);
                 feeItems.add(prices.item(String.valueOf(i), (UUID) it[1], (UUID) it[3], (String) it[2]));
             }
-            Swap swap = replacement == null ? null : swapOf(tenantId, (UUID) items.get(0)[1], replacement);
-            priced = price(tenantId, feeKind(req), feeItems, feeArea(tenantId, orderId, generic, offer, district), swap);
+            List<Swap> swaps = null;
+            if (replacement != null) {
+                swaps = new ArrayList<>();
+                for (Object[] it : items) swaps.add(swapOf(tenantId, (UUID) it[1], replacementOf.get((SubmitLine) it[5])));
+                if (swaps.contains(null)) throw new InvalidSubmission();
+            }
+            priced = price(tenantId, feeKind(req), feeItems, feeArea(tenantId, orderId, generic, offer, district), swaps);
             if (priced != null && priced.block() != null) throw new InvalidSubmission();
         }
         // F3: an exchange that leaves the customer owed money asks how to pay them back (the store's methods).
@@ -1103,13 +1124,18 @@ public class PortalService {
             UUID itemId = jdbc.queryForObject(
                 "INSERT INTO return_request_items (tenant_id, request_id, piece_id, variant_id, reason_code, " +
                 "    replacement_variant_id, order_item_id, unit_no) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-                UUID.class, tenantId, requestId, it[0], it[1], it[2], replacement, it[3], it[4]);
+                UUID.class, tenantId, requestId, it[0], it[1], it[2], replacementOf.get((SubmitLine) it[5]), it[3], it[4]);
             firstItem.putIfAbsent((SubmitLine) it[5], itemId);
             itemIds.add(itemId.toString());
         }
         // Returns portal fees F2: the amounts are frozen now, with this submission — settings changed later never
         // rewrite them. Only when the kind's rule is (still) on; no rule = no row = exactly as before.
-        if (priced != null) PortalAmounts.freeze(jdbc, tenantId, requestId, priced.quote().rekey(itemIds));
+        if (priced != null) {
+            List<UUID> lineReplacements = new ArrayList<>();
+            for (Object[] it : items) lineReplacements.add(replacementOf.get((SubmitLine) it[5]));
+            PortalAmounts.freeze(jdbc, tenantId, requestId, priced.quote().rekey(itemIds),
+                replacement == null ? null : lineReplacements, priced.lineDiffs());
+        }
         ReturnPhotos photos = new ReturnPhotos(jdbc);
         for (SubmitLine line : req.lines()) {
             List<UUID> ids = line.photos();
@@ -1127,6 +1153,7 @@ public class PortalService {
                     "replacement_variant_id", replacement.toString(), "exchange_kind", ReplacementRule.KIND_REPLACEMENT)
                 : ReturnRequestLifecycle.meta("items", items.size(), "type", "exchange",
                     "replacement_variant_id", replacement.toString()));
+        // (A multi-item exchange's other replacements are on its items; the event keeps its pre-2026-12-01 shape.)
         if (autoApprove) {
             requests.event(tenantId, requestId, "approved", null, ReturnRequestLifecycle.meta("auto", true));
             // G4a: approved on an order shipped with another courier → the merchant books it ('manual'); no job.
@@ -1212,37 +1239,270 @@ public class PortalService {
      * replacement variant id; anything else is the generic invalid-submission 400.
      * V248: the SAME variant is allowed only for a defect reason (ReplacementRule) — a replacement.
      */
-    private UUID validExchange(UUID tenantId, UUID orderId, SubmitRequest req) {
+    /**
+     * Merge exchange requests S2 (2026-12-01) — the exchange's lines and their replacements, validated: 1 line, or up
+     * to {@link com.traceability.integrations.bosta.BostaV2Client#EXCHANGE_MAX_ITEMS} on an order Bosta exchanges (one
+     * line for an order shipped with another courier — G4b stays single-item); each line ONE unit with its own
+     * replacement (a single line may send it on the request); the same item again only for a defect reason, and either
+     * every line asks for the same item again (a defect replacement) or none does; every replacement product active and
+     * in stock for as many units as are asked. Returns the replacement of each line, in line order.
+     */
+    private List<UUID> validExchanges(UUID tenantId, UUID orderId, SubmitRequest req) {
         if (!exchangesForOrder(tenantId, orderId)) throw new InvalidSubmission();
-        if (req.lines().size() != 1) throw new InvalidSubmission();
-        SubmitLine line = req.lines().get(0);
-        UUID replacement = req.replacementVariantId();
-        // Step 6a: the exchanged unit may be an untracked order line — its variant is the line's.
-        UUID lineVariant = line == null ? null
-            : line.orderItemId() != null ? untrackedLineVariant(tenantId, orderId, line.orderItemId()) : line.variantId();
-        if (line == null || lineVariant == null || line.quantity() == null || line.quantity() != 1
-                || replacement == null
-                || replacement.equals(lineVariant) && !ReplacementRule.defectReason(line.reasonCode())) {
+        int max = GenericPortalReturns.routeGeneric(jdbc, tenantId, orderId)
+            ? 1 : com.traceability.integrations.bosta.BostaV2Client.EXCHANGE_MAX_ITEMS;
+        if (req.lines().isEmpty() || req.lines().size() > max) throw new InvalidSubmission();
+        List<UUID> replacements = new ArrayList<>();
+        int sameItems = 0;
+        for (SubmitLine line : req.lines()) {
+            UUID replacement = lineReplacement(req, line);
+            // Step 6a: the exchanged unit may be an untracked order line — its variant is the line's.
+            UUID lineVariant = line == null ? null
+                : line.orderItemId() != null ? untrackedLineVariant(tenantId, orderId, line.orderItemId()) : line.variantId();
+            if (line == null || lineVariant == null || line.quantity() == null || line.quantity() != 1
+                    || replacement == null
+                    || replacement.equals(lineVariant) && !ReplacementRule.defectReason(line.reasonCode())) {
+                throw new InvalidSubmission();
+            }
+            if (replacement.equals(lineVariant)) sameItems++;
+            Boolean sameProduct = jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM variants r JOIN variants o ON o.product_id = r.product_id " +
+                "               JOIN products p ON p.id = r.product_id AND p.tenant_id = r.tenant_id " +
+                "               WHERE r.id = ? AND o.id = ? AND r.tenant_id = ? AND o.tenant_id = ? " +
+                "                 AND p.status = 'active')",
+                Boolean.class, replacement, lineVariant, tenantId, tenantId);
+            // F3: another product only when fees are on and the store allows it — an ACTIVE product, a priced variant.
+            // (The price paid is checked by the pricing: only an approximate price → refused.)
+            if (!Boolean.TRUE.equals(sameProduct) && !(feesOn(tenantId) && PortalAmounts.exchangePricing(jdbc, tenantId).anyProduct()
+                    && Boolean.TRUE.equals(jdbc.queryForObject(
+                        "SELECT EXISTS (SELECT 1 FROM variants r JOIN products p ON p.id = r.product_id AND p.tenant_id = r.tenant_id " +
+                        "               WHERE r.id = ? AND r.tenant_id = ? AND p.status = 'active' AND r.price IS NOT NULL)",
+                        Boolean.class, replacement, tenantId)))) {
+                throw new InvalidSubmission();
+            }
+            replacements.add(replacement);
+        }
+        // A defect replacement and a swap never share one request (exchange_kind is the request's).
+        if (sameItems != 0 && sameItems != replacements.size()) throw new InvalidSubmission();
+        if (!ReturnRequestService.replacementsInStock(jdbc, replacements)) throw new InvalidSubmission();
+        return replacements;
+    }
+
+    /** A line's replacement: its own, else (a single line only) the request's. */
+    private static UUID lineReplacement(SubmitRequest req, SubmitLine line) {
+        if (line == null) return null;
+        if (line.replacementVariantId() != null) return line.replacementVariantId();
+        return req.lines().size() == 1 ? req.replacementVariantId() : null;
+    }
+
+    /**
+     * Binds each line to specific units: delivered pieces of that variant on that order not in an active request item,
+     * oldest first (created_at, id); an untracked order line binds unit numbers instead (Step 6a). One Object[] per
+     * unit: {pieceId, variantId, reason, orderItemId, unitNo, line}. Shared by submit and "add another item".
+     */
+    private List<Object[]> bindItems(UUID tenantId, UUID orderId, List<SubmitLine> lines) {
+        // Bind pieces line by line (the same variant may appear on two lines with different reasons).
+        // Step 6a: an untracked order line binds unit numbers instead (one item row per unit).
+        Set<String> bound = new HashSet<>();
+        Map<UUID, Set<Integer>> boundUnits = new HashMap<>();
+        List<Object[]> items = new ArrayList<>();
+        for (SubmitLine line : lines) {
+            if (line == null || line.quantity() == null || line.quantity() < 1
+                    || !REASON_CODES.contains(line.reasonCode())) {
+                throw new InvalidSubmission();
+            }
+            if (line.orderItemId() != null) {
+                bindUntrackedUnits(tenantId, orderId, line, boundUnits, items);
+                continue;
+            }
+            if (line.variantId() == null) throw new InvalidSubmission();
+            List<String> free = jdbc.queryForList(
+                "SELECT p.id FROM pieces p JOIN variants v ON v.id = p.variant_id " +
+                "WHERE p.tenant_id = ? AND p.current_order_id = ? AND p.variant_id = ? " +
+                "  AND p.status = 'delivered'::piece_status AND v.non_returnable = false " +
+                "  AND NOT EXISTS (SELECT 1 FROM return_request_items rri " +
+                "                  WHERE rri.piece_id = p.id AND rri.tenant_id = p.tenant_id AND rri.active) " +
+                "ORDER BY p.created_at, p.id",
+                String.class, tenantId, orderId, line.variantId());
+            free.removeAll(bound);
+            if (free.size() < line.quantity()) throw new InvalidSubmission();
+            for (String pieceId : free.subList(0, line.quantity())) {
+                bound.add(pieceId);
+                items.add(new Object[]{pieceId, line.variantId(), line.reasonCode(), null, null, line});
+            }
+        }
+
+        return items;
+    }
+
+    /**
+     * S2 — the order's exchange the customer can still add to: requested (the merchant hasn't decided), not booked, not
+     * merged, room for another item. Its items as product / variant names only (no PII). Null when none.
+     */
+    private Map<String, Object> openExchange(UUID tenantId, UUID orderId) {
+        Map<String, Object> rq = jdbc.queryForList(
+            "SELECT rr.id, rr.reference, rr.exchange_kind FROM return_requests rr " +
+            "WHERE rr.tenant_id = ? AND rr.order_id = ? AND rr.type = 'exchange' AND rr.status = 'requested' " +
+            "  AND rr.booking_status IS NULL AND rr.merged_into_request_id IS NULL " +
+            "ORDER BY rr.created_at DESC, rr.id DESC LIMIT 1", tenantId, orderId).stream().findFirst().orElse(null);
+        if (rq == null) return null;
+        List<Map<String, Object>> items = jdbc.queryForList(
+            "SELECT pr.title AS \"productTitle\", v.title AS \"variantTitle\", rpr.title AS \"replacementProductTitle\", " +
+            "       rv.title AS \"replacementVariantTitle\" " +
+            "FROM return_request_items i JOIN variants v ON v.id = i.variant_id JOIN products pr ON pr.id = v.product_id " +
+            "LEFT JOIN variants rv ON rv.id = i.replacement_variant_id LEFT JOIN products rpr ON rpr.id = rv.product_id " +
+            "WHERE i.request_id = ? AND i.tenant_id = ? AND i.active ORDER BY i.created_at, i.id", rq.get("id"), tenantId);
+        if (items.size() >= com.traceability.integrations.bosta.BostaV2Client.EXCHANGE_MAX_ITEMS) return null;
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("reference", rq.get("reference"));
+        m.put("items", items);
+        if (ReplacementRule.KIND_REPLACEMENT.equals(rq.get("exchange_kind"))) m.put("exchangeKind", ReplacementRule.KIND_REPLACEMENT);
+        return m;
+    }
+
+    public enum AddItemsOutcome { OK, UNAUTHORIZED, INVALID, ALREADY_DECIDED, CONFLICT }
+
+    public record AddItemsResult(AddItemsOutcome outcome, Map<String, Object> body) {}
+
+    /** Thrown inside the add-items transaction: the request is no longer open to additions (decided / booked / merged). */
+    private static final class AlreadyDecided extends RuntimeException {
+        AlreadyDecided() { super(null, null, false, false); }
+    }
+
+    /**
+     * S2 — POST /api/v1/portal/{slug}/requests/{reference}/items: another item (or several) for the customer's open
+     * exchange, instead of a second request. The token's order must hold that request, still requested and not booked
+     * (else ALREADY_DECIDED — the portal then offers a NEW request, flagged for the merchant); a Bosta-exchanged order
+     * only; at most 10 items in all. Each new line is validated, bound and priced exactly as at submit; the request's
+     * amounts are recalculated for every item now on it (the same calculator); an {@code item_added} event. No new
+     * reference. Empty for an unknown slug. Paid prices are resolved before the transaction opens.
+     */
+    public Optional<AddItemsResult> addItems(String slug, String bearerToken, String reference, SubmitRequest req) {
+        UUID tenantId = resolveTenant(slug);
+        if (tenantId == null) return Optional.empty();
+        Optional<PortalTokenService.Claims> claims = tokens.verify(bearerToken, tenantId);
+        if (claims.isEmpty()) return Optional.of(new AddItemsResult(AddItemsOutcome.UNAUTHORIZED, null));
+        UUID orderId = claims.get().orderId();
+        if (req == null || req.lines() == null || req.lines().isEmpty() || reference == null) {
+            return Optional.of(new AddItemsResult(AddItemsOutcome.INVALID, null));
+        }
+        SubmitRequest asExchange = new SubmitRequest(req.lines(), null, null, null, "exchange", null, null, null, null);
+        PortalAmounts.Prices prices = feePrices(tenantId, orderId, asExchange);
+        try {
+            Map<String, Object> body = TenantContext.runAs(tenantId,
+                () -> tx.execute(s -> addItemsInTenant(tenantId, orderId, reference.trim(), asExchange, prices)));
+            return Optional.of(new AddItemsResult(AddItemsOutcome.OK, body));
+        } catch (InvalidSubmission e) {
+            return Optional.of(new AddItemsResult(AddItemsOutcome.INVALID, null));
+        } catch (AlreadyDecided e) {
+            return Optional.of(new AddItemsResult(AddItemsOutcome.ALREADY_DECIDED, Map.of("code", "REQUEST_ALREADY_DECIDED")));
+        } catch (org.springframework.dao.DuplicateKeyException e) {
+            if (String.valueOf(e.getMessage()).contains(ACTIVE_PIECE_INDEX)
+                    || String.valueOf(e.getMessage()).contains(ACTIVE_UNIT_INDEX)) {
+                return Optional.of(new AddItemsResult(AddItemsOutcome.CONFLICT, null));
+            }
+            throw e;
+        }
+    }
+
+    private Map<String, Object> addItemsInTenant(UUID tenantId, UUID orderId, String reference, SubmitRequest req,
+                                                 PortalAmounts.Prices prices) {
+        Map<String, Object> rq = jdbc.queryForList(
+            "SELECT rr.id, rr.status::text AS status, rr.type, rr.booking_status, rr.merged_into_request_id, rr.exchange_kind, " +
+            "       rr.pickup_city_id, rr.pickup_district_id " +
+            "FROM return_requests rr WHERE rr.tenant_id = ? AND rr.order_id = ? AND rr.reference = ? FOR UPDATE",
+            tenantId, orderId, reference).stream().findFirst().orElse(null);
+        if (rq == null || !"exchange".equals(rq.get("type"))) throw new InvalidSubmission();
+        if (!"requested".equals(rq.get("status")) || rq.get("booking_status") != null || rq.get("merged_into_request_id") != null) {
+            throw new AlreadyDecided();
+        }
+        UUID requestId = (UUID) rq.get("id");
+        if (deliveredWithinWindow(tenantId, orderId) == null) throw new InvalidSubmission();
+        if (GenericPortalReturns.routeGeneric(jdbc, tenantId, orderId)) throw new InvalidSubmission();   // G4b: single item
+        boolean requirePhotos = Boolean.TRUE.equals(jdbc.queryForObject(
+            "SELECT portal_require_photos FROM tenants WHERE id = ?", Boolean.class, tenantId));
+        Set<UUID> allPhotos = new HashSet<>();
+        for (SubmitLine line : req.lines()) {
+            if (line == null) throw new InvalidSubmission();
+            List<UUID> ids = line.photos();
+            if (ids.size() > ReturnPhotos.MAX_PER_LINE || (requirePhotos && ids.isEmpty())) throw new InvalidSubmission();
+            for (UUID id : ids) if (id == null || !allPhotos.add(id)) throw new InvalidSubmission();
+        }
+
+        // The request's items now (variant, untracked line, reason, replacement), in order.
+        List<Map<String, Object>> existing = jdbc.queryForList(
+            "SELECT i.id, i.variant_id, i.order_item_id, i.reason_code, i.replacement_variant_id FROM return_request_items i " +
+            "WHERE i.request_id = ? AND i.tenant_id = ? AND i.active ORDER BY i.created_at, i.id", requestId, tenantId);
+        if (existing.size() + req.lines().size() > com.traceability.integrations.bosta.BostaV2Client.EXCHANGE_MAX_ITEMS) {
             throw new InvalidSubmission();
         }
-        Boolean sameProduct = jdbc.queryForObject(
-            "SELECT EXISTS (SELECT 1 FROM variants r JOIN variants o ON o.product_id = r.product_id " +
-            "               JOIN products p ON p.id = r.product_id AND p.tenant_id = r.tenant_id " +
-            "               WHERE r.id = ? AND o.id = ? AND r.tenant_id = ? AND o.tenant_id = ? " +
-            "                 AND p.status = 'active')",
-            Boolean.class, replacement, lineVariant, tenantId, tenantId);
-        // F3: another product only when fees are on and the store allows it — an ACTIVE product, a priced variant.
-        // (The price paid is checked by the pricing: only an approximate price → refused.)
-        if (!Boolean.TRUE.equals(sameProduct) && !(feesOn(tenantId) && PortalAmounts.exchangePricing(jdbc, tenantId).anyProduct()
-                && Boolean.TRUE.equals(jdbc.queryForObject(
-                    "SELECT EXISTS (SELECT 1 FROM variants r JOIN products p ON p.id = r.product_id AND p.tenant_id = r.tenant_id " +
-                    "               WHERE r.id = ? AND r.tenant_id = ? AND p.status = 'active' AND r.price IS NOT NULL)",
-                    Boolean.class, replacement, tenantId)))) {
-            throw new InvalidSubmission();
+        List<UUID> newReplacements = validExchanges(tenantId, orderId, req);
+        boolean replacementKind = ReplacementRule.KIND_REPLACEMENT.equals(rq.get("exchange_kind"));
+        if (asksForSameItem(tenantId, orderId, req) != replacementKind) throw new InvalidSubmission();
+        List<UUID> allReplacements = new ArrayList<>();
+        for (Map<String, Object> e : existing) allReplacements.add((UUID) e.get("replacement_variant_id"));
+        allReplacements.addAll(newReplacements);
+        if (!ReturnRequestService.replacementsInStock(jdbc, allReplacements)) throw new InvalidSubmission();
+
+        List<Object[]> items = bindItems(tenantId, orderId, req.lines());
+        Map<SubmitLine, UUID> replacementOf = new IdentityHashMap<>();
+        for (int i = 0; i < req.lines().size(); i++) replacementOf.put(req.lines().get(i), newReplacements.get(i));
+
+        // Priced for EVERY item now on the request (the same calculator, the request's own pickup area).
+        Priced priced = null;
+        List<UUID> lineReplacements = new ArrayList<>();
+        if (prices != null) {
+            List<PortalAmounts.Item> feeItems = new ArrayList<>();
+            List<Swap> swaps = new ArrayList<>();
+            int k = 0;
+            for (Map<String, Object> e : existing) {
+                feeItems.add(prices.item(String.valueOf(k++), (UUID) e.get("variant_id"), (UUID) e.get("order_item_id"),
+                    (String) e.get("reason_code")));
+                swaps.add(swapOf(tenantId, (UUID) e.get("variant_id"), (UUID) e.get("replacement_variant_id")));
+                lineReplacements.add((UUID) e.get("replacement_variant_id"));
+            }
+            for (Object[] it : items) {
+                feeItems.add(prices.item(String.valueOf(k++), (UUID) it[1], (UUID) it[3], (String) it[2]));
+                swaps.add(swapOf(tenantId, (UUID) it[1], replacementOf.get((SubmitLine) it[5])));
+                lineReplacements.add(replacementOf.get((SubmitLine) it[5]));
+            }
+            if (swaps.contains(null)) throw new InvalidSubmission();
+            String[] area = rq.get("pickup_city_id") != null
+                ? new String[]{(String) rq.get("pickup_city_id"), (String) rq.get("pickup_district_id")}
+                : pickupAreas.storedDeliveryArea(tenantId, orderId);
+            priced = price(tenantId, "exchange", feeItems, area, swaps);
+            if (priced != null && priced.block() != null) throw new InvalidSubmission();
         }
-        com.traceability.inventory.VariantStockService stock = new com.traceability.inventory.VariantStockService(jdbc);
-        if (stock.forVariant(stock.computeAll(), replacement).available() <= 0) throw new InvalidSubmission();
-        return replacement;
+
+        List<String> itemIds = new ArrayList<>();
+        for (Map<String, Object> e : existing) itemIds.add(e.get("id").toString());
+        Map<SubmitLine, UUID> firstItem = new IdentityHashMap<>();
+        for (Object[] it : items) {
+            UUID itemId = jdbc.queryForObject(
+                "INSERT INTO return_request_items (tenant_id, request_id, piece_id, variant_id, reason_code, " +
+                "    replacement_variant_id, order_item_id, unit_no) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                UUID.class, tenantId, requestId, it[0], it[1], it[2], replacementOf.get((SubmitLine) it[5]), it[3], it[4]);
+            firstItem.putIfAbsent((SubmitLine) it[5], itemId);
+            itemIds.add(itemId.toString());
+        }
+        if (priced != null) {
+            PortalAmounts.refreeze(jdbc, tenantId, requestId, priced.quote().rekey(itemIds), lineReplacements, priced.lineDiffs());
+        }
+        ReturnPhotos photos = new ReturnPhotos(jdbc);
+        for (SubmitLine line : req.lines()) {
+            List<UUID> ids = line.photos();
+            if (ids.isEmpty()) continue;
+            UUID itemId = firstItem.get(line);
+            if (itemId == null || photos.claim(tenantId, orderId, requestId, itemId, ids) != ids.size()) throw new InvalidSubmission();
+        }
+        requests.event(tenantId, requestId, "item_added", null, ReturnRequestLifecycle.meta(
+            "items", items.size(), "total_items", itemIds.size(),
+            "replacement_variant_ids", newReplacements.stream().map(UUID::toString).toList()));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("reference", reference);
+        body.put("status", "requested");
+        body.put("itemsCount", itemIds.size());
+        return body;
     }
 
     /** Step 6a — the variant of an untracked, returnable line of this order; null otherwise. */

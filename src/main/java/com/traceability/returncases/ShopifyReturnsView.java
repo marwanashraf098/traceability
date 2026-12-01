@@ -29,8 +29,11 @@ public final class ShopifyReturnsView {
 
     /** Shopify return statuses that never count as a live return (a duplicate needs a live one). */
     static final String DEAD_SHOPIFY_STATUSES = "('CANCELED', 'DECLINED')";
-    /** Traced request statuses that never count as a live request. */
-    static final String DEAD_REQUEST_STATUSES = "('rejected', 'cancelled')";
+    /**
+     * Traced request statuses that never count as a live request. 2026-12-01 (B): a CLOSED request (any reason, a merged
+     * one included) is ended too — its items were released, the customer may ask again, and it never makes a Duplicate.
+     */
+    static final String DEAD_REQUEST_STATUSES = "('rejected', 'cancelled', 'closed')";
 
     /**
      * Duplicate return (approved Q6): the order has BOTH a live Traced return request and a live Shopify return.
