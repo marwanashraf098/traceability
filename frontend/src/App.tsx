@@ -80,6 +80,7 @@ import ExceptionsPage from './pages/Exceptions'
 import ExchangeMapping from './pages/exchanges/ExchangeMapping'
 import ExchangesRefunds from './pages/ExchangesRefunds'
 import SettingsPage from './pages/settings/SettingsPage'
+import BillingReturn from './pages/billing/BillingReturn'
 import Inventory from './pages/Inventory'
 import PickupSessions from './pages/PickupSessions'
 import WorkerHome from './pages/WorkerHome'
@@ -641,6 +642,9 @@ export default function App() {
             only the WORKER_ARTICLES (the bazar seller's guide). */}
         <Route path="/help" element={<RequireAuth><HelpCenterRoute /></RequireAuth>} />
         <Route path="/help/:id" element={<RequireAuth><HelpArticleRoute /></RequireAuth>} />
+        {/* Kashier S4 — back from Kashier's hosted payment page. The query was stripped before React started
+            (billingReturnStrip, main.tsx); the page asks the server what happened. Owners only. */}
+        <Route path="/billing/return" element={<RequireAuth><StrictOwnerRoute><Layout><BillingReturn /></Layout></StrictOwnerRoute></RequireAuth>} />
         <Route
           path="/settings"
           element={

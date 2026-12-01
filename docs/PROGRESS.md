@@ -13,6 +13,48 @@
 - `PortalOnDemandLookupTest.e1` red on main (whole class; known flake).
 - Frontend `bazarC1` flake (intermittent).
 
+**Kashier billing S4 — first payment flow (2026-12-01; branch `feat/kashier-s4-checkout` from main 92a3ac26;
+MIGRATION V258 (V257 is the latest on origin/main; prod confirmed at V257 by Marawan 2026-12-02 — V258 is the only S4
+migration); BUILT and COMMITTED on the branch — NOT merged, NOT deployed).** See CLAUDE.md "Billing (Kashier)" S4 paragraph.
+- **Step 0 contract check (Kashier TEST, 2026-12-01):** sessions at "999.00" / "9990.00" accepted; session read-back
+  (unpaid: status CREATED, no credentials); getOrderByReference NOT_FOUND before payment; token hash accepted (wrong
+  hash → "invalid authorization"). numberOfPayments omitted / 999 / 60 all accepted; two sessions paid by hand
+  ("use testing data"): A (60) and B (omitted) → both `cardDataToken` present + `agreement.id` present → field
+  omitted (approved). Renewal on A's card: body "999.00" + hash over "999.00" → 200 CAPTURED; hash over "999" → 403;
+  body "10.50" + hash over "10.5" → 403 → the hash is over the exact body string; `KashierAmount` unchanged (pinned by
+  KashierAmountHashTest). Both test tokens deleted (deleteToken 200). Nothing refunded (test charges).
+- **New:** V258; `billing.checkout` (BillingController, BillingEndpointsOffFilter, BillingCheckoutService,
+  BillingActivationService, BillingActivationJob, BillingAttemptSweepJob `*/5 UTC`, BillingKashier seam + beans,
+  BillingException); `BillingSubscriptionWriter.activateFirstPaid`; `BillingRenewals.DUE_SQL` (mode-filtered, for S5);
+  `kashier.CustomerReferences`; the S3 verifier's first-payment hook; `/me` `billing` key (owner, on only).
+  Frontend: Settings › Billing (owner, `/me` billing), `/billing/return` (StrictOwnerRoute), `billingReturnStrip.ts`
+  imported first by main.tsx, EN + AR strings.
+- **Approved existing-test edits (2026-12-01 / 02):** KashierClientTest (agreement keys = spike's minus
+  numberOfPayments, asserted absent); PortalOrderLeakTest + ShadowOrderLeakTest register the 3 new endpoints as SKIP;
+  MigrationSmokeTest 256 → 257; NotTracedBackfillTest 201 → 202; RlsCoverageTest COVERED += `/api/v1/billing` and
+  `/api/v1/billing/checkout/current`, covered by BillingFirstPaymentHttpAppUserTest.x1 (another billing-on tenant's
+  owner sees none of tenant A's active subscription / attempts — its own empty state — with A as positive control).
+- **Approved decision:** `billing_subscriptions.mode` is a CHECK (required when state is active / past_due; NULL for
+  trialing / free — no card, no mode). `billing_charge_attempts.mode` stays strict NOT NULL (V251), pinned in m1.
+- **Tests:** BillingFirstPaymentHttpAppUserTest 16 (whole app as app_user), KashierAmountHashTest 3, frontend
+  billingS4.test.tsx 8. Revert checks (each red as expected): price not from the catalog → c1 (+ a1–a4, a7); no amount
+  check on the read-back → a2; card token logged → a1 + l1; renewal query without mode → m1; Kashier called inside a
+  transaction → c1 + a1 + a5; the webhook alone marking the attempt succeeded → a1.
+- **Deploy notes:** V258 alters two billing tables (prod has 0 subscriptions / attempts). The S4 env for the one
+  test-mode payment on prod (tenant "marwan" 9051048a-48bc-4dc9-ba56-86bb3e89bd5d): `TRACED_BILLING_TENANTS=<that id>`,
+  `KASHIER_MODE=test`, `KASHIER_ALLOW_TEST_IN_PRODUCTION=true`, `KASHIER_TEST_MERCHANT_ID`,
+  `KASHIER_TEST_PAYMENT_API_KEY`, `KASHIER_TEST_SECRET_KEY` (+ optional `KASHIER_SERVER_WEBHOOK_URL` /
+  `KASHIER_MERCHANT_REDIRECT_URL`; defaults from SHOPIFY_WEBHOOK_BASE_URL / SHOPIFY_APP_URL) → `up -d
+  --force-recreate app`. Kashier test dashboard webhook URL → prod. Check `flyway_schema_history` first: the entry below
+  says V255–V257 are ALREADY deployed; if so this deploy ships V258 only.
+- **Gotcha (revert checks):** restoring a mutated file with `mv` keeps its OLD mtime, so Maven's incremental compile
+  keeps the MUTATED class — the first full run (2026-12-01 23:20) ran with the last mutation compiled in (only a1 showed
+  it). Restore with `touch` or run `mvn clean` before the real run; the second full run was from `mvn clean`.
+- **Full suite (from `mvn clean`, 2026-12-02 00:48–01:18 Cairo):** 5,452 run, 1 failure (ExchangeBackfillTest —
+  expected), 0 errors, 4 skipped. Frontend: 307 files / 2,567 tests green, tsc clean.
+- **S10 follow-up:** ops script to reset the test tenant's test-mode subscription to free and soft-delete its test card
+  (harmless meanwhile: mode = 'test' is never renewed by a live run).
+
 **DB perf follow-ups — DEPLOYED 2026-12-01 22:31 Cairo (ClickUp 123ru7v3m73; PR #13, merge a5b6b9ca; V255–V257).**
 - **Prod, verified read-only:** V255 (0.2 s), V256 (0.9 s), V257 (0.4 s) applied, success. All 3 indexes valid + ready:
   - `webhook_events_external_event_id_idx` 64 MB;

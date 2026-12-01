@@ -120,7 +120,7 @@ public class KashierClient {
     private static final Pattern SAFE_CODE = Pattern.compile("[A-Za-z0-9_.:-]{1,40}");
     private static final Pattern SAFE_ID = Pattern.compile("[A-Za-z0-9_.:-]{1,128}");
     private static final int SEARCH_LIMIT = 50;
-    /** The card agreement's life (expiryDate = 31 Dec of the year this far ahead; numberOfPayments = 12 × it). */
+    /** The card agreement's life (expiryDate = 31 Dec of the year this far ahead). */
     static final int AGREEMENT_YEARS = 5;
     /** Pay / refund: what {@code response.status} says when the operation went through. */
     private static final Set<String> PAY_DONE = Set.of("CAPTURED");
@@ -221,7 +221,8 @@ public class KashierClient {
                 .plusYears(AGREEMENT_YEARS).withMonth(12).withDayOfMonth(31).toString());
         agreement.put("minimumDaysBetweenPayments", 1);
         agreement.put("maximumAmountPerPayment", config.maxAmountMinor() / 100);
-        agreement.put("numberOfPayments", AGREEMENT_YEARS * 12);
+        // numberOfPayments is left out on purpose (S4, 2026-12-01): Kashier accepts a session without it, and a paid
+        // session made without it still returns the card token + agreement id from the session-payment read.
         return b;
     }
 

@@ -584,6 +584,48 @@ must start with `ksk_test_` / `ksk_live_`; webhook / redirect URLs from config (
   WARN with field names only, left for ops. A Kashier failure throws (stays pending). `KashierWebhookSweepJob` (every
   5 min UTC) re-enqueues rows still pending after 10 min, ≤ 100 a run (tenant ids on the owner pool, ids under RLS).
 
+**S4 (V258, 2026-12-01) — the first payment (Free / trial → a first paid plan; upgrades later).** Package
+`billing.checkout`. `POST /api/v1/billing/checkout {planCode, interval}`, `GET /api/v1/billing`,
+`GET /api/v1/billing/checkout/current` — owner only (@PreAuthorize), bearer JWT only, and 404 BEFORE the body is read
+unless BillingRollout is on for the caller's tenant (`BillingEndpointsOffFilter`, a servlet filter after the security
+chain; an embedded Shopify principal → 404). `/me` carries `billing: true` only for an owner of a tenant it is on for.
+- **The price is ALWAYS `billing_plans`' latest active version** — the request names a plan, never an amount.
+- **Checkout (`BillingCheckoutService`):** tx 1 (tenant advisory lock) → none / free / trialing only (else 409
+  ALREADY_SUBSCRIBED; a trial's remainder is dropped), an open checkout for the SAME plan whose session is still good is
+  reused, any other in-flight first attempt → 409 (CHECKOUT_IN_PROGRESS / CHECKOUT_UNDER_REVIEW); the
+  `billing_customers` row (`CustomerReferences`: `trcc-` + base32(tenant)) and the attempt ('pending', kind 'first',
+  plan + `MerchantOrderIds` reference). NO transaction: `createSession` (30 min, no customer email). tx 2: session id /
+  URL / expiry stored. Kashier refused / didn't answer → attempt 'failed' (nobody holds a link to that reference) + 502.
+- **V258:** attempts carry plan_code / interval / plan_version, kashier_session_id / session_url / session_expires_at,
+  last_failure_code, created_by; status 'expired'; a 'first' attempt stands alone (no period until activation); ONE
+  in-flight first attempt per tenant (partial UNIQUE). `billing_subscriptions.mode` (test | live) — required for every
+  active / past_due row (CHECK; a trial / free row has no card, so no mode).
+- **The redirect never activates anything.** `/billing/return` strips Kashier's query (it carries the card token) in
+  `frontend/src/billingReturnStrip.ts`, which `main.tsx` imports FIRST (before React, i18n or any script), and polls
+  `/billing/checkout/current` (public status only: confirming / active / declined / expired / failed / checking).
+- **Activation has ONE path, `BillingActivationService.settle` (job `BillingActivationJob`, retries 3):** load the
+  pending attempt (running KashierMode only — another mode's attempt is never touched) → NO transaction:
+  `getSessionPayment` (the ONLY source of the card token + agreement id) → PAID + same reference + EXACT amount + a
+  card → ONE transaction guarded by `status = 'pending'` FOR UPDATE: card saved through `BillingCardCipher`
+  (the previous active card of that mode → 'replaced'), `BillingSubscriptionWriter.activateFirstPaid` (active, mode,
+  period = now → +1 month / +1 year), a 'paid' `billing_periods` row, attempt 'succeeded', ledger
+  first_payment_succeeded / card_saved / subscription_activated. Anything that differs → 'needs_review' + WARN (field
+  names only) + ledger, never activated. Not paid: still open → wait; session over (Kashier FAILED / EXPIRED, or past
+  `session_expires_at` + 2 min) → order looked up by exact reference: captured → needs_review; else 'declined' (a try
+  was declined) or 'expired'. Re-runs change nothing.
+- **Triggers:** the S3 read-back (`KashierWebhookVerifier`, same write transaction) — a CONFIRMED pay/SUCCESS whose
+  reference parses to this tenant + a PENDING first attempt with the same amount / currency → ONE job after commit; a
+  confirmed pay FAILURE only records `last_failure_code` (the hosted page allows 3 tries — it never ends the attempt).
+  `BillingAttemptSweepJob` (*/5 UTC) enqueues the same job for first attempts pending > 10 min (lost webhook, expiry,
+  a session never stored). The checkout settles an open attempt whose session already ran out before refusing.
+- **Kashier facts (2026-12-01, test):** sessions without `agreement.numberOfPayments` are accepted and still return
+  token + agreement id when paid — the field is no longer sent. The Kashier-Hash on a renewal is over the EXACT amount
+  string the body carries ("999.00" passes; "999" and "10.5" for "10.50" → 403) — `KashierAmount.toMajor` for both,
+  never re-format one (`KashierAmountHashTest`); Kashier's own session `paymentParams.hash` is over its normalised
+  number ("999") — irrelevant, sessions use the secret key.
+- **Renewals (S5) select through `BillingRenewals.DUE_SQL` only — it always filters `mode = ?`** (the running mode): a
+  test card is never charged with live keys.
+
 ## Pre-merge checklist
 
 - **Any change to a shared component in `frontend/src/components/ui.tsx`:** run `npm run test:browser` (from

@@ -315,7 +315,13 @@ class RlsCoverageTest {
             // Bazar top-up (V245) — the open send batch: TenantContext + RLS (transfer_send_batches / _items, pieces,
             // variants, products); the whole app as app_user in BazarTopupHttpAppUserTest: owner / manager 200, worker
             // 403, another tenant's owner 404 and nothing changed.
-            "/api/v1/bazar-events/{eventId}/batches/current"
+            "/api/v1/bazar-events/{eventId}/batches/current",
+            // Kashier billing S4 — the owner's plan and newest checkout: TenantContext + RLS (billing_subscriptions,
+            // billing_charge_attempts, billing_plans); the whole app as app_user in
+            // BillingFirstPaymentHttpAppUserTest.x1: another billing-on tenant's owner sees none of tenant A's active
+            // subscription or attempts (its own empty state), with A's own data as the positive control.
+            "/api/v1/billing",
+            "/api/v1/billing/checkout/current"
     );
 
     // ── Patterns consciously excluded, with reasons ────────────────────────────

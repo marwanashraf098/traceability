@@ -3091,7 +3091,44 @@
       "privacy": "Privacy",
       "couriers": "Couriers",
       "labels": "Labels & printing",
-      "places": "Places"
+      "places": "Places",
+      "billing": "Billing"
+    },
+    "billing": {
+      "title": "Billing",
+      "subtitle": "Your Traced plan. Payments are made on Kashier's secure page — Traced never sees your card number.",
+      "loadError": "Billing couldn't be loaded. Refresh to try again.",
+      "startError": "The payment page couldn't be opened. Nothing was charged — try again.",
+      "currentPlan": "Current plan",
+      "trial": "free trial",
+      "renews": "Renews on {{date}}",
+      "checking": "We're checking your last payment. This page will update once it's confirmed.",
+      "intervalLabel": "Billing period",
+      "interval": {
+        "month": "Monthly",
+        "year": "Yearly"
+      },
+      "per": {
+        "month": "month",
+        "year": "year"
+      },
+      "plans": {
+        "free": "Free",
+        "plus": "Plus",
+        "pro": "Pro",
+        "max": "Max"
+      },
+      "price": "EGP {{amount}}",
+      "pieces": "Up to {{count}} pieces",
+      "unlimitedPieces": "Unlimited pieces",
+      "users": "{{count}} users",
+      "unlimitedUsers": "Unlimited users",
+      "locations": "{{count}} locations",
+      "unlimitedLocations": "Unlimited locations",
+      "analytics": "Analytics",
+      "bazar": "Bazar POS",
+      "subscribe": "Subscribe",
+      "kashierNote": "You'll pay on Kashier's page. Your card is saved there for the next renewal; prices include VAT."
     },
     "sections": {
       "businessDetails": "Business details",
@@ -8223,6 +8260,47 @@
       "doneTitle": "EXCHANGED · {{old}} → {{number}}",
       "doneTook": "Take {{amount}} · {{method}}",
       "next": "Next exchange"
+    }
+  },
+  "billing": {
+    "return": {
+      "confirming": {
+        "title": "Confirming your payment…",
+        "body": "Waiting for Kashier to confirm. This usually takes a few seconds."
+      },
+      "checking": {
+        "title": "Checking your payment",
+        "body": "We're double-checking this payment with Kashier. Your plan switches on as soon as it's confirmed."
+      },
+      "slow": {
+        "title": "Still confirming",
+        "body": "Kashier hasn't confirmed yet. You can leave this page — your plan switches on once the payment is confirmed."
+      },
+      "active": {
+        "title": "You're all set",
+        "body": "Your payment is confirmed and your plan is active."
+      },
+      "declined": {
+        "title": "Payment declined",
+        "body": "Your card was declined. Nothing was charged — you can try again with another card."
+      },
+      "expired": {
+        "title": "Payment not completed",
+        "body": "The payment page expired before the payment was made. Nothing was charged."
+      },
+      "failed": {
+        "title": "Payment not completed",
+        "body": "The payment didn't go through. Nothing was charged — try again."
+      },
+      "none": {
+        "title": "No payment found",
+        "body": "There's no payment to confirm."
+      },
+      "error": {
+        "title": "Couldn't check the payment",
+        "body": "Refresh this page in a moment."
+      },
+      "back": "Back to Billing"
     }
   }
 }

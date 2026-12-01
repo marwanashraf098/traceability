@@ -3,13 +3,14 @@ import { cn } from '../../components/ui'
 
 export type SettingsTabKey =
   'business' | 'connections' | 'users' | 'locations' | 'places' | 'pickpack' | 'labels' | 'couriers' | 'portal' | 'privacy'
+  | 'billing'
 
 /** The menu's groups, in the mockup's order (design/returns-portal-settings.html). Which items show is SettingsPage's. */
 export const SETTINGS_GROUPS: Array<{ key: string; tabs: SettingsTabKey[] }> = [
   { key: 'store', tabs: ['business', 'locations', 'places'] },
   { key: 'operations', tabs: ['pickpack', 'labels', 'couriers'] },
   { key: 'returns', tabs: ['portal'] },
-  { key: 'account', tabs: ['users', 'connections', 'privacy'] },
+  { key: 'account', tabs: ['users', 'connections', 'privacy', 'billing'] },
 ]
 
 /**

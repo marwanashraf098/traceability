@@ -40,7 +40,8 @@ public final class MerchantOrderIds {
         return Optional.of(new Ref(tenant, attempt));
     }
 
-    private static String encode(UUID id) {
+    /** RFC 4648 base32 of the 16 bytes, lowercase, no padding — 26 characters. Shared with {@link CustomerReferences}. */
+    static String encode(UUID id) {
         byte[] b = ByteBuffer.allocate(16).putLong(id.getMostSignificantBits()).putLong(id.getLeastSignificantBits())
                 .array();
         StringBuilder out = new StringBuilder(PART);

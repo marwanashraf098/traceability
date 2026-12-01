@@ -5563,3 +5563,63 @@ export function checkMoveBox(box: string) {
 export function moveBox(box: string, target: string) {
   return requestReadable<BoxMoveResult>('/put-away/box-moves', { method: 'POST', body: JSON.stringify({ box, target }) })
 }
+
+// ── Kashier billing S4 — owner only; every endpoint answers 404 unless billing is on for the tenant ──────────────
+
+export interface BillingPlan {
+  code: 'free' | 'plus' | 'pro' | 'max'
+  interval: 'month' | 'year'
+  amountMinor: number
+  limits: { pieces: number | null; users: number | null; locations: number | null }
+  features: { analytics: boolean; bazar_pos: boolean; returns_portal: boolean }
+}
+
+export type CheckoutStatus = 'none' | 'confirming' | 'active' | 'declined' | 'expired' | 'failed' | 'checking'
+
+export interface BillingOverview {
+  subscription: { state: 'free' | 'trialing' | 'active' | 'past_due'; planCode: string; interval?: string;
+                  currentPeriodEnd?: string; trialEndsAt?: string }
+  plans: BillingPlan[]
+  checkout?: { attemptId: string; status: CheckoutStatus; planCode: string; interval: string }
+}
+
+export interface CheckoutCurrent {
+  status: CheckoutStatus
+  attemptId?: string
+  planCode?: string
+  interval?: string
+  amountMinor?: number
+}
+
+export function getBillingOverview() {
+  return request<BillingOverview>('/billing')
+}
+
+export function getCurrentCheckout() {
+  return request<CheckoutCurrent>('/billing/checkout/current')
+}
+
+/** Starts (or reuses) a checkout. The price is the server's — the body names a plan only. Refusals → ServerMessageError. */
+export async function startCheckout(planCode: string, interval: string): Promise<{ attemptId: string; redirectUrl: string }> {
+  const res = await authFetch('/billing/checkout', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ planCode, interval }),
+  })
+  if (!res.ok) {
+    const b = await res.json().catch(() => null) as { code?: string; message_en?: string; message_ar?: string } | null
+    throw new ServerMessageError(res.status, b?.code, b?.message_en ?? `${res.status}`, b?.message_ar)
+  }
+  return res.json()
+}
+
+/** Only ever leave for Kashier's own hosted page. */
+export function isKashierPaymentUrl(url: string): boolean {
+  try {
+    const u = new URL(url)
+    const host = u.hostname.toLowerCase()
+    return u.protocol === 'https:' && (host === 'kashier.io' || host.endsWith('.kashier.io'))
+  } catch {
+    return false
+  }
+}

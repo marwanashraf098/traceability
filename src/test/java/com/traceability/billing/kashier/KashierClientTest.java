@@ -165,7 +165,11 @@ class KashierClientTest {
         assertThat(r.header("api-key")).isEqualTo(PAY_KEY);
         JsonNode b = lastBody();
         assertThat(keys(b)).isEqualTo(keys(spike.path("body")));
-        assertThat(keys(b.path("agreement"))).isEqualTo(keys(spike.path("body").path("agreement")));
+        // S4 (approved 2026-12-01): numberOfPayments is left out — every other agreement key is the spike's.
+        java.util.Set<String> spikeAgreement = new java.util.TreeSet<>(keys(spike.path("body").path("agreement")));
+        assertThat(spikeAgreement.remove("numberOfPayments")).isTrue();
+        assertThat(keys(b.path("agreement"))).isEqualTo(spikeAgreement);
+        assertThat(b.path("agreement").has("numberOfPayments")).isFalse();
         assertThat(keys(b.path("customer"))).isEqualTo(keys(spike.path("body").path("customer")));
         assertThat(b.path("amount").asText()).isEqualTo("999.00").matches("^\\d+(\\.\\d{1,2})?$");   // Kashier's pattern
         assertThat(b.path("order").asText()).isEqualTo("tr-abc-1");

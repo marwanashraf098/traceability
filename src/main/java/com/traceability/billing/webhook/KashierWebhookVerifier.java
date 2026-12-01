@@ -6,12 +6,17 @@ import com.traceability.billing.kashier.KashierClient.LookupOutcome;
 import com.traceability.billing.kashier.KashierClient.OrderInfo;
 import com.traceability.billing.kashier.KashierClient.OrderLookup;
 import com.traceability.billing.kashier.KashierClient.OrderTransaction;
+import com.traceability.billing.checkout.BillingActivationJob;
+import com.traceability.billing.kashier.MerchantOrderIds;
 import com.traceability.tenancy.TenantContext;
+import org.jobrunr.scheduling.JobScheduler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
@@ -40,6 +45,12 @@ import java.util.UUID;
  * confirmed → ledger {@code webhook_verified}; mismatch / not_found / ambiguous → ledger {@code webhook_mismatch}
  * (details.verify_result says which) + one WARN naming the differing fields (never a value, token or key) — left
  * for ops.
+ *
+ * <p><b>S4 hook (first payment):</b> in the same write transaction, a CONFIRMED {@code pay} whose reference parses to
+ * this tenant and a PENDING 'first' charge attempt: SUCCESS with the attempt's exact amount and currency → ONE
+ * {@link BillingActivationJob} enqueued after commit (the activation itself reads the session back from Kashier and
+ * re-checks everything); not SUCCESS → the attempt's {@code last_failure_code} is recorded (the hosted page allows more
+ * tries, so a declined try never ends the attempt here). Nothing else is touched; no attempt → nothing.
  */
 @Component
 public class KashierWebhookVerifier {
@@ -61,11 +72,14 @@ public class KashierWebhookVerifier {
     private final KashierOrderLookup kashier;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
+    private final JobScheduler jobs;
 
-    public KashierWebhookVerifier(KashierOrderLookup kashier, JdbcTemplate jdbc, PlatformTransactionManager txm) {
+    public KashierWebhookVerifier(KashierOrderLookup kashier, JdbcTemplate jdbc, PlatformTransactionManager txm,
+                                  JobScheduler jobs) {
         this.kashier = kashier;
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(txm);
+        this.jobs = jobs;
     }
 
     /** Verifies one stored webhook. Returns null when there is nothing to do (gone, or no longer 'pending'). */
@@ -163,6 +177,39 @@ public class KashierWebhookVerifier {
                 VALUES (?, ?, 'system', ?::jsonb)
                 """, row.tenantId(), c.result() == Result.CONFIRMED ? "webhook_verified" : "webhook_mismatch",
                 details.toString());
+        if (c.result() == Result.CONFIRMED && "pay".equals(event)) firstPaymentHook(row);
         return true;
+    }
+
+    /** S4 — see the class comment. Runs inside the write transaction (tenant context = row's tenant). */
+    private void firstPaymentHook(Row row) {
+        MerchantOrderIds.Ref ref = MerchantOrderIds.parse(row.merchantOrderId()).orElse(null);
+        if (ref == null || !ref.tenantId().equals(row.tenantId())) return;
+        List<java.util.Map<String, Object>> attempts = jdbc.queryForList("""
+                SELECT amount_minor, currency FROM billing_charge_attempts
+                 WHERE id = ? AND tenant_id = ? AND kind = 'first' AND status = 'pending' FOR UPDATE
+                """, ref.attemptId(), row.tenantId());
+        if (attempts.isEmpty()) return;
+        java.util.Map<String, Object> a = attempts.get(0);
+        if ("SUCCESS".equalsIgnoreCase(row.status())) {
+            boolean same = row.amountMinor() != null && row.amountMinor().equals(((Number) a.get("amount_minor")).longValue())
+                    && row.currency() != null && row.currency().equalsIgnoreCase((String) a.get("currency"));
+            if (!same) {
+                log.warn("kashier webhook pay for attempt={} tenant={} differs from the attempt fields=[amount_or_currency] "
+                        + "— not activated (the sweeper re-checks it)", ref.attemptId(), row.tenantId());
+                return;
+            }
+            UUID tenantId = row.tenantId();
+            UUID attemptId = ref.attemptId();
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    BillingActivationJob.enqueue(jobs, tenantId, attemptId, "webhook");
+                }
+            });
+        } else if (row.responseCode() != null) {
+            jdbc.update("UPDATE billing_charge_attempts SET last_failure_code = ? WHERE id = ? AND status = 'pending'",
+                    row.responseCode(), ref.attemptId());
+        }
     }
 }

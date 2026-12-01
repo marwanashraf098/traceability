@@ -34,6 +34,14 @@ public class UserService {
         this.audit       = audit;
     }
 
+    /** Kashier S4 — /me's {@code billing} key. Optional: a hand-built UserService (tests) has none → never sent. */
+    private com.traceability.billing.BillingRollout billingRollout;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setBillingRollout(com.traceability.billing.BillingRollout billingRollout) {
+        this.billingRollout = billingRollout;
+    }
+
     // ── List ──────────────────────────────────────────────────────────────────
 
     @Transactional(readOnly = true)
@@ -130,6 +138,11 @@ public class UserService {
         // null; OnboardingProgressService.setupIntro is the one rule). Never for a manager or worker.
         self.put("setupIntro", "owner".equals(self.get("role")) && setupStep == null
             ? OnboardingProgressService.setupIntro(jdbc, tenantId) : null);
+        // Kashier S4 — Settings › Billing. Owner only, and only while billing is on for this tenant (BillingRollout,
+        // this transaction's tenant): sent as true or not at all, so every other /me is unchanged.
+        if ("owner".equals(self.get("role")) && billingRollout != null && billingRollout.on(tenantId)) {
+            self.put("billing", true);
+        }
         return self;
     }
 

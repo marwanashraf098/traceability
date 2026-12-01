@@ -1,3 +1,5 @@
+// Kashier S4: must stay the first import — strips /billing/return's query before any other module runs.
+import './billingReturnStrip'
 import '@fontsource-variable/geist'
 import '@fontsource/geist-mono'
 import '@fontsource/cairo/300.css'
