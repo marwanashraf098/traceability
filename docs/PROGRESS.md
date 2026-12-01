@@ -15,7 +15,7 @@
 
 **Bosta-deleted waybills S1 — suspected = not packable + Shopify-cancel check (ClickUp 123ru7v34j5, 2026-12-01;
 branch `fix/bosta-suspected-not-packable` from origin/main e42374f, worktree ../traceability-bosta-suspected; NO
-migration; merged to main 2026-12-01, NOT deployed).** Step 0 (2026-12-01, read-only): every pack path checked CONFIRMED deletions
+migration; merged to main, DEPLOYED 2026-12-01 16:50 Cairo (722c0d74); ClickUp ticket closed).** Step 0 (2026-12-01, read-only): every pack path checked CONFIRMED deletions
 only; a Shopify fulfillment cancel triggered no Bosta lookup; Dolt #19346 (AWB 6055238533) was exposed ~2 h and was
 caught only by the active-leg first-check when the merchant re-booked. Approved plan: S1 now; S2 (live lookup at scan) /
 S3 (faster confirm) / S4 (shorter safety net) deferred.
@@ -68,6 +68,12 @@ S3 (faster confirm) / S4 (shorter safety net) deferred.
   warehouse_orders; it now reads shipments only (prod 2026-12-01: 0 self-pickup orders with a Bosta forward leg).
 - **Note:** the Step 0 paragraph written 2026-12-01 into the main checkout's uncommitted PROGRESS.md is superseded by
   this entry.
+- **Follow-ups (S2 ticket):** (1) deletions with NO Shopify cancel are 87% of confirmed-deleted legs (503 of 579 in
+  60 days — the cancel trigger can't see them): a live Bosta lookup at scan time, budget-aware, for the ~9 / 60 days
+  packed inside the 4-hour safety-net gap (mostly BROEK); (2) clear suspicion when other fetches FIND the delivery —
+  the Bosta webhook verify-fetch (`BostaWebhookJob`), `ActiveForwardLegCheckJob` found-live, and
+  `BostaFulfillmentLinkService` finds (today only recheckSuspects, the print re-check and the status walk clear it; a
+  wrongly suspected leg waits up to one 30-min re-check).
 
 **CLOSED — Damaged pieces on transfers (B1–B3) + Main reconcile damaged-bucket fix: deployed 2026-12-01, live-tested at The Snouts.** Merges fcd9d14e, 19dc81f6, a313444b. Repair script applied (61 rows). Storm's 5 pieces in DAMAGED left as is. Accepted gaps: Shopify damaged bucket on damaged→lost and while damaged away from Main. Branches fix/reconcile-damaged-bucket, feat/transfer-damaged, feat/transfer-damaged-oneway and their worktrees removed.
 
