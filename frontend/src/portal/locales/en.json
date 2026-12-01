@@ -46,7 +46,27 @@
     "tooOld": "Orders placed before <b>{{date}}</b> can't be looked up online. Contact {{store}} about returning it.",
     "unavailable": "We can't look up this order online right now. Contact {{store}} about your return.",
     "busy": "We're busy checking orders right now. Please try again in a minute.",
-    "policyLink": "Read {{store}}'s return policy"
+    "policyLink": "Read {{store}}'s return policy",
+    "invalidCode": {
+      "REQUEST_UNREADABLE": "We couldn't read this request. Please start again.",
+      "ORDER_NOT_ELIGIBLE": "This order can't be returned online any more. Please contact the store.",
+      "ITEMS_INVALID": "Something is wrong with the items you chose. Please choose them again.",
+      "ITEM_NOT_AVAILABLE": "One of the items you chose can't be returned — it may already be back with the store or in another request.",
+      "REPLACEMENT_MISSING": "Choose what you'd like instead for every item you're exchanging.",
+      "REPLACEMENT_NOT_ALLOWED": "One of the replacements you chose isn't available for this exchange. Please choose another.",
+      "REPLACEMENT_OUT_OF_STOCK": "One of the replacements you chose just went out of stock. Please choose another.",
+      "EXCHANGE_TOO_MANY_ITEMS": "This exchange has too many items. Please remove some and try again.",
+      "EXCHANGE_MIXED_KINDS": "Getting the same item again and swapping for a different one can't be in one request. Please send them separately.",
+      "EXCHANGE_NOT_OFFERED": "Exchanges aren't available for this order. You can ask for a return instead.",
+      "EXCHANGE_PRICE_BLOCKED": "This exchange can't be sent as priced. Please choose a different replacement.",
+      "AREA_INVALID": "Please choose your area again.",
+      "ADDRESS_INVALID": "Please check the pickup address — the street must be longer than 5 characters.",
+      "PHOTOS_INVALID": "Please check your photos — add the photos the store asks for, at most 3 per item.",
+      "EMAIL_INVALID": "Please check your email address.",
+      "NOTE_TOO_LONG": "Your note is too long. Please shorten it.",
+      "REFUND_METHOD_INVALID": "Please choose how you'd like your refund.",
+      "REFUND_DETAILS_INVALID": "Please check your refund details."
+    }
   },
   "p2": {
     "step": "Step {{step}} of {{total}}",

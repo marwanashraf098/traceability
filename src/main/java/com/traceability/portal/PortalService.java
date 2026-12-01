@@ -678,8 +678,18 @@ public class PortalService {
     private static final String ACTIVE_UNIT_INDEX = "return_request_items_one_active_per_unit";
 
     /** Thrown inside the submission transaction to roll it back and answer 400. */
+    /**
+     * A refused submission / quote / add-items. {@code code} (2026-12-01, prod incident) says WHY — returned to the
+     * portal beside the generic message (EN + AR copy per code); never carries a value the customer sent.
+     */
     private static final class InvalidSubmission extends RuntimeException {
-        InvalidSubmission() { super(null, null, false, false); }
+        final String code;
+        InvalidSubmission(String code) { super(code, null, false, false); this.code = code; }
+    }
+
+    /** The 400 body's code: the reason, or REQUEST_UNREADABLE for a body that could not be read at all. */
+    private static Map<String, Object> invalidBody(String code) {
+        return Map.of("code", code);
     }
 
     /**
@@ -716,7 +726,7 @@ public class PortalService {
             if (syncRequestId != null && shopifyReturnSync != null) shopifyReturnSync.nudge(tenantId, syncRequestId);
             return Optional.of(new SubmitResult(SubmitOutcome.CREATED, body));
         } catch (InvalidSubmission e) {
-            return Optional.of(new SubmitResult(SubmitOutcome.INVALID, null));
+            return Optional.of(new SubmitResult(SubmitOutcome.INVALID, invalidBody(e.code)));
         } catch (org.springframework.dao.DuplicateKeyException e) {
             // A concurrent submission took one of these pieces first (one active item per piece).
             if (String.valueOf(e.getMessage()).contains(ACTIVE_PIECE_INDEX)
@@ -745,7 +755,7 @@ public class PortalService {
         if (claims.isEmpty()) return Optional.of(new QuoteResult(QuoteOutcome.UNAUTHORIZED, null));
         UUID orderId = claims.get().orderId();
         if (req == null || req.lines() == null || req.lines().isEmpty()) {
-            return Optional.of(new QuoteResult(QuoteOutcome.INVALID, null));
+            return Optional.of(new QuoteResult(QuoteOutcome.INVALID, invalidBody(req == null ? "REQUEST_UNREADABLE" : "ITEMS_INVALID")));
         }
         PortalAmounts.Prices prices = feePrices(tenantId, orderId, req);
         if (prices == null) return Optional.of(new QuoteResult(QuoteOutcome.OK, Map.of("applies", false)));
@@ -753,30 +763,32 @@ public class PortalService {
             return Optional.of(new QuoteResult(QuoteOutcome.OK, TenantContext.runAs(tenantId,
                 () -> tx.execute(s -> quoteInTenant(tenantId, orderId, req, prices)))));
         } catch (InvalidSubmission e) {
-            return Optional.of(new QuoteResult(QuoteOutcome.INVALID, null));
+            return Optional.of(new QuoteResult(QuoteOutcome.INVALID, invalidBody(e.code)));
         }
     }
 
     private Map<String, Object> quoteInTenant(UUID tenantId, UUID orderId, SubmitRequest req, PortalAmounts.Prices prices) {
         // The token's order, still delivered within the window. (No redaction re-check: the token was issued by a lookup
         // that checked it, a quote writes nothing, and submit re-checks everything from scratch.)
-        if (deliveredWithinWindow(tenantId, orderId) == null) throw new InvalidSubmission();
+        if (deliveredWithinWindow(tenantId, orderId) == null) throw new InvalidSubmission("ORDER_NOT_ELIGIBLE");
         // 2026-12-01: an exchange is 1..10 lines (1 for another courier's order), each one unit.
-        if (req.exchange() && (req.lines().size() > (GenericPortalReturns.routeGeneric(jdbc, tenantId, orderId)
-                    ? 1 : com.traceability.integrations.bosta.BostaV2Client.EXCHANGE_MAX_ITEMS)
-                || req.lines().stream().anyMatch(l -> l == null || !Integer.valueOf(1).equals(l.quantity())))) {
-            throw new InvalidSubmission();
+        if (req.exchange() && req.lines().size() > (GenericPortalReturns.routeGeneric(jdbc, tenantId, orderId)
+                ? 1 : com.traceability.integrations.bosta.BostaV2Client.EXCHANGE_MAX_ITEMS)) {
+            throw new InvalidSubmission("EXCHANGE_TOO_MANY_ITEMS");
+        }
+        if (req.exchange() && req.lines().stream().anyMatch(l -> l == null || !Integer.valueOf(1).equals(l.quantity()))) {
+            throw new InvalidSubmission("ITEMS_INVALID");
         }
         List<PortalAmounts.Item> items = new ArrayList<>();
         for (int i = 0; i < req.lines().size(); i++) {
             SubmitLine line = req.lines().get(i);
             if (line == null || line.quantity() == null || line.quantity() < 1 || line.quantity() > 100
                     || !REASON_CODES.contains(line.reasonCode())) {
-                throw new InvalidSubmission();
+                throw new InvalidSubmission("ITEMS_INVALID");
             }
             UUID variant = line.orderItemId() != null ? untrackedLineVariant(tenantId, orderId, line.orderItemId())
                                                       : line.variantId();
-            if (variant == null) throw new InvalidSubmission();
+            if (variant == null) throw new InvalidSubmission("ITEMS_INVALID");
             for (int u = 0; u < line.quantity(); u++) {
                 items.add(prices.item(String.valueOf(i), variant, line.orderItemId(), line.reasonCode()));
             }
@@ -787,7 +799,7 @@ public class PortalService {
             area = new String[]{null, null};
         } else if (req.customAddressChosen()) {
             CustomAddress a = req.customAddress();
-            if (a == null || a.cityId() == null) throw new InvalidSubmission();
+            if (a == null || a.cityId() == null) throw new InvalidSubmission("AREA_INVALID");
             area = new String[]{a.cityId().trim(), a.districtId() == null ? null : a.districtId().trim()};
         } else {
             Optional<PickupAreaService.CityAreas> offer = pickupOffer(tenantId, orderId);
@@ -800,15 +812,15 @@ public class PortalService {
             swaps = new ArrayList<>();
             for (int i = 0; i < req.lines().size(); i++) {
                 Swap swap = swapOf(tenantId, items.get(i).variantId(), lineReplacement(req, req.lines().get(i)));
-                if (swap == null) throw new InvalidSubmission();
+                if (swap == null) throw new InvalidSubmission("REPLACEMENT_MISSING");
                 // V248: the same item again only for a defect reason (ReplacementRule) — as submit refuses it.
                 if (swap.replacement() && !ReplacementRule.defectReason(req.lines().get(i).reasonCode())) {
-                    throw new InvalidSubmission();
+                    throw new InvalidSubmission("REPLACEMENT_NOT_ALLOWED");
                 }
                 swaps.add(swap);
             }
             long same = swaps.stream().filter(Swap::replacement).count();
-            if (same != 0 && same != swaps.size()) throw new InvalidSubmission();
+            if (same != 0 && same != swaps.size()) throw new InvalidSubmission("EXCHANGE_MIXED_KINDS");
         }
         Priced priced = price(tenantId, feeKind(req), items, area, swaps);
         if (priced == null) return Map.of("applies", false);
@@ -999,32 +1011,33 @@ public class PortalService {
     }
 
     private Map<String, Object> submitInTenant(UUID tenantId, UUID orderId, SubmitRequest req, PortalAmounts.Prices prices) {
-        if (req == null || req.lines() == null || req.lines().isEmpty()) throw new InvalidSubmission();
+        if (req == null) throw new InvalidSubmission("REQUEST_UNREADABLE");
+        if (req.lines() == null || req.lines().isEmpty()) throw new InvalidSubmission("ITEMS_INVALID");
         // P3: 1–3 photos per line when the store requires them, at most 3 otherwise; no id twice.
         boolean requirePhotos = Boolean.TRUE.equals(jdbc.queryForObject(
             "SELECT portal_require_photos FROM tenants WHERE id = ?", Boolean.class, tenantId));
         Set<UUID> allPhotos = new HashSet<>();
         for (SubmitLine line : req.lines()) {
-            if (line == null) throw new InvalidSubmission();
+            if (line == null) throw new InvalidSubmission("ITEMS_INVALID");
             List<UUID> ids = line.photos();
-            if (ids.size() > ReturnPhotos.MAX_PER_LINE || (requirePhotos && ids.isEmpty())) throw new InvalidSubmission();
-            for (UUID id : ids) if (id == null || !allPhotos.add(id)) throw new InvalidSubmission();
+            if (ids.size() > ReturnPhotos.MAX_PER_LINE || (requirePhotos && ids.isEmpty())) throw new InvalidSubmission("PHOTOS_INVALID");
+            for (UUID id : ids) if (id == null || !allPhotos.add(id)) throw new InvalidSubmission("PHOTOS_INVALID");
         }
         String email = req.email() == null || req.email().isBlank() ? null : req.email().trim();
         String note  = req.note()  == null || req.note().isBlank()  ? null : req.note().trim();
-        if (email != null && (email.length() > 254 || !EMAIL.matcher(email).matches())) throw new InvalidSubmission();
-        if (note != null && note.length() > NOTE_MAX) throw new InvalidSubmission();
+        if (email != null && (email.length() > 254 || !EMAIL.matcher(email).matches())) throw new InvalidSubmission("EMAIL_INVALID");
+        if (note != null && note.length() > NOTE_MAX) throw new InvalidSubmission("NOTE_TOO_LONG");
 
         // Re-check eligibility from scratch.
         List<Map<String, Object>> order = jdbc.queryForList(
             "SELECT id FROM orders WHERE id = ? AND tenant_id = ? AND pii_redacted_at IS NULL",
             orderId, tenantId);
-        if (order.isEmpty() || deliveredWithinWindow(tenantId, orderId) == null) throw new InvalidSubmission();
-        if (req.mode() != null && !"refund".equals(req.mode()) && !req.exchange()) throw new InvalidSubmission();
+        if (order.isEmpty() || deliveredWithinWindow(tenantId, orderId) == null) throw new InvalidSubmission("ORDER_NOT_ELIGIBLE");
+        if (req.mode() != null && !"refund".equals(req.mode()) && !req.exchange()) throw new InvalidSubmission("ITEMS_INVALID");
         // Non-Bosta couriers G4a / G4b: no Bosta pickup address for an order shipped with another courier — the
         // merchant books the pickup (and, for an exchange, the replacement's delivery) with their courier.
         boolean generic = GenericPortalReturns.routeGeneric(jdbc, tenantId, orderId);
-        if (generic && req.customAddressChosen()) throw new InvalidSubmission();
+        if (generic && req.customAddressChosen()) throw new InvalidSubmission("AREA_INVALID");
         // 2026-12-01: every line's replacement (one line before); null for a refund.
         List<UUID> replacements = req.exchange() ? validExchanges(tenantId, orderId, req) : null;
         UUID replacement = replacements == null ? null : replacements.get(0);
@@ -1038,7 +1051,7 @@ public class PortalService {
         // Step 4c-2: the pickup area, re-derived from scratch (never trusted from the lookup).
         // V117: or the city + area of a different address the customer typed.
         if (req.addressSource() != null && !"order".equals(req.addressSource()) && !req.customAddressChosen()) {
-            throw new InvalidSubmission();
+            throw new InvalidSubmission("AREA_INVALID");
         }
         Optional<PickupAreaService.CityAreas> offer = generic ? Optional.empty() : req.customAddressChosen()
             ? customAddressArea(tenantId, req, replacement != null) : pickupOffer(tenantId, orderId);
@@ -1046,16 +1059,16 @@ public class PortalService {
         PickupAreaService.District district = null;
         if (custom != null) {
             // Already filtered to pickup (and, for an exchange, drop-off) available districts.
-            district = offer.get().find(custom.districtId()).orElseThrow(InvalidSubmission::new);
+            district = offer.get().find(custom.districtId()).orElseThrow(() -> new InvalidSubmission("AREA_INVALID"));
         } else if (offer.isPresent()) {
             // 2026-11-08: Bosta's live API needs a district on a pickup (RR-CM5NYQ) — a district is always required here,
             // even when the original delivery had none (the portal then asks, pre-selecting its guess).
             // "Same address": the original delivery's own district when it is known and offered (the portal sends
             // it, no picker), else the one the customer chose.
-            district = offer.get().find(req.districtId()).orElseThrow(InvalidSubmission::new);
+            district = offer.get().find(req.districtId()).orElseThrow(() -> new InvalidSubmission("AREA_INVALID"));
             // Step 5c: an exchange courier delivers and collects — the district must allow both.
             if (replacement != null && !pickupAreas.exchangeDistrictIds(offer.get().cityId()).contains(district.id())) {
-                throw new InvalidSubmission();
+                throw new InvalidSubmission("AREA_INVALID");
             }
         }
 
@@ -1076,10 +1089,10 @@ public class PortalService {
             if (replacement != null) {
                 swaps = new ArrayList<>();
                 for (Object[] it : items) swaps.add(swapOf(tenantId, (UUID) it[1], replacementOf.get((SubmitLine) it[5])));
-                if (swaps.contains(null)) throw new InvalidSubmission();
+                if (swaps.contains(null)) throw new InvalidSubmission("REPLACEMENT_MISSING");
             }
             priced = price(tenantId, feeKind(req), feeItems, feeArea(tenantId, orderId, generic, offer, district), swaps);
-            if (priced != null && priced.block() != null) throw new InvalidSubmission();
+            if (priced != null && priced.block() != null) throw new InvalidSubmission("EXCHANGE_PRICE_BLOCKED");
         }
         // F3: an exchange that leaves the customer owed money asks how to pay them back (the store's methods).
         boolean owed = priced != null && priced.quote().customerOwed().signum() > 0;
@@ -1143,7 +1156,7 @@ public class PortalService {
             UUID itemId = firstItem.get(line);
             // Only this order's unclaimed, unexpired uploads — anything else rolls the submission back.
             if (itemId == null || photos.claim(tenantId, orderId, requestId, itemId, ids) != ids.size()) {
-                throw new InvalidSubmission();
+                throw new InvalidSubmission("PHOTOS_INVALID");
             }
         }
         requests.event(tenantId, requestId, "requested", null, replacement == null
@@ -1183,11 +1196,11 @@ public class PortalService {
             "SELECT portal_refund_methods FROM tenants WHERE id = ?", Object.class, tenantId));
         boolean asked = !offered.isEmpty() && (!exchange || owed);
         if (!asked) {
-            if (req.refundMethod() != null || req.refundDetails() != null) throw new InvalidSubmission();
+            if (req.refundMethod() != null || req.refundDetails() != null) throw new InvalidSubmission("REFUND_METHOD_INVALID");
             return null;
         }
-        if (req.refundMethod() == null || !offered.contains(req.refundMethod())) throw new InvalidSubmission();
-        return RefundDetails.parse(req.refundMethod(), req.refundDetails()).orElseThrow(InvalidSubmission::new);
+        if (req.refundMethod() == null || !offered.contains(req.refundMethod())) throw new InvalidSubmission("REFUND_METHOD_INVALID");
+        return RefundDetails.parse(req.refundMethod(), req.refundDetails()).orElseThrow(() -> new InvalidSubmission("REFUND_DETAILS_INVALID"));
     }
 
     private RefundDetailsCipher cipher() {
@@ -1202,26 +1215,26 @@ public class PortalService {
      */
     private Optional<PickupAreaService.CityAreas> customAddressArea(UUID tenantId, SubmitRequest req, boolean exchange) {
         CustomAddress a = req.customAddress();
-        if (a == null || a.cityId() == null || a.districtId() == null) throw new InvalidSubmission();
+        if (a == null || a.cityId() == null || a.districtId() == null) throw new InvalidSubmission("AREA_INVALID");
         boolean booking = Boolean.TRUE.equals(jdbc.queryForObject(
             "SELECT portal_pickup_booking FROM tenants WHERE id = ?", Boolean.class, tenantId));
-        if (!booking) throw new InvalidSubmission();
+        if (!booking) throw new InvalidSubmission("AREA_INVALID");
         Optional<PickupAreaService.CityAreas> areas = pickupAreas.forCity(a.cityId().trim(), null, exchange);
-        if (areas.isEmpty()) throw new InvalidSubmission();
+        if (areas.isEmpty()) throw new InvalidSubmission("AREA_INVALID");
         return areas;
     }
 
     /** V117 — trimmed, blanks to null; street required and longer than 5 characters; length caps. */
     private static CustomAddress cleanCustomAddress(CustomAddress a) {
         String first = blankToNull(a.firstLine());
-        if (first == null || first.length() <= 5 || first.length() > CUSTOM_LINE_MAX) throw new InvalidSubmission();
+        if (first == null || first.length() <= 5 || first.length() > CUSTOM_LINE_MAX) throw new InvalidSubmission("ADDRESS_INVALID");
         String second = blankToNull(a.secondLine());
         String building = blankToNull(a.buildingNumber());
         String floor = blankToNull(a.floor());
         String apartment = blankToNull(a.apartment());
-        if (second != null && second.length() > CUSTOM_LINE_MAX) throw new InvalidSubmission();
+        if (second != null && second.length() > CUSTOM_LINE_MAX) throw new InvalidSubmission("ADDRESS_INVALID");
         for (String shortField : new String[]{building, floor, apartment}) {
-            if (shortField != null && shortField.length() > CUSTOM_SHORT_MAX) throw new InvalidSubmission();
+            if (shortField != null && shortField.length() > CUSTOM_SHORT_MAX) throw new InvalidSubmission("ADDRESS_INVALID");
         }
         return new CustomAddress(a.cityId().trim(), a.districtId().trim(), first, second, building, floor, apartment);
     }
@@ -1248,10 +1261,10 @@ public class PortalService {
      * in stock for as many units as are asked. Returns the replacement of each line, in line order.
      */
     private List<UUID> validExchanges(UUID tenantId, UUID orderId, SubmitRequest req) {
-        if (!exchangesForOrder(tenantId, orderId)) throw new InvalidSubmission();
+        if (!exchangesForOrder(tenantId, orderId)) throw new InvalidSubmission("EXCHANGE_NOT_OFFERED");
         int max = GenericPortalReturns.routeGeneric(jdbc, tenantId, orderId)
             ? 1 : com.traceability.integrations.bosta.BostaV2Client.EXCHANGE_MAX_ITEMS;
-        if (req.lines().isEmpty() || req.lines().size() > max) throw new InvalidSubmission();
+        if (req.lines().isEmpty() || req.lines().size() > max) throw new InvalidSubmission("EXCHANGE_TOO_MANY_ITEMS");
         List<UUID> replacements = new ArrayList<>();
         int sameItems = 0;
         for (SubmitLine line : req.lines()) {
@@ -1259,10 +1272,12 @@ public class PortalService {
             // Step 6a: the exchanged unit may be an untracked order line — its variant is the line's.
             UUID lineVariant = line == null ? null
                 : line.orderItemId() != null ? untrackedLineVariant(tenantId, orderId, line.orderItemId()) : line.variantId();
-            if (line == null || lineVariant == null || line.quantity() == null || line.quantity() != 1
-                    || replacement == null
-                    || replacement.equals(lineVariant) && !ReplacementRule.defectReason(line.reasonCode())) {
-                throw new InvalidSubmission();
+            if (line == null || lineVariant == null || line.quantity() == null || line.quantity() != 1) {
+                throw new InvalidSubmission("ITEMS_INVALID");
+            }
+            if (replacement == null) throw new InvalidSubmission("REPLACEMENT_MISSING");
+            if (replacement.equals(lineVariant) && !ReplacementRule.defectReason(line.reasonCode())) {
+                throw new InvalidSubmission("REPLACEMENT_NOT_ALLOWED");
             }
             if (replacement.equals(lineVariant)) sameItems++;
             Boolean sameProduct = jdbc.queryForObject(
@@ -1278,13 +1293,13 @@ public class PortalService {
                         "SELECT EXISTS (SELECT 1 FROM variants r JOIN products p ON p.id = r.product_id AND p.tenant_id = r.tenant_id " +
                         "               WHERE r.id = ? AND r.tenant_id = ? AND p.status = 'active' AND r.price IS NOT NULL)",
                         Boolean.class, replacement, tenantId)))) {
-                throw new InvalidSubmission();
+                throw new InvalidSubmission("REPLACEMENT_NOT_ALLOWED");
             }
             replacements.add(replacement);
         }
         // A defect replacement and a swap never share one request (exchange_kind is the request's).
-        if (sameItems != 0 && sameItems != replacements.size()) throw new InvalidSubmission();
-        if (!ReturnRequestService.replacementsInStock(jdbc, replacements)) throw new InvalidSubmission();
+        if (sameItems != 0 && sameItems != replacements.size()) throw new InvalidSubmission("EXCHANGE_MIXED_KINDS");
+        if (!ReturnRequestService.replacementsInStock(jdbc, replacements)) throw new InvalidSubmission("REPLACEMENT_OUT_OF_STOCK");
         return replacements;
     }
 
@@ -1309,13 +1324,13 @@ public class PortalService {
         for (SubmitLine line : lines) {
             if (line == null || line.quantity() == null || line.quantity() < 1
                     || !REASON_CODES.contains(line.reasonCode())) {
-                throw new InvalidSubmission();
+                throw new InvalidSubmission("ITEMS_INVALID");
             }
             if (line.orderItemId() != null) {
                 bindUntrackedUnits(tenantId, orderId, line, boundUnits, items);
                 continue;
             }
-            if (line.variantId() == null) throw new InvalidSubmission();
+            if (line.variantId() == null) throw new InvalidSubmission("ITEMS_INVALID");
             List<String> free = jdbc.queryForList(
                 "SELECT p.id FROM pieces p JOIN variants v ON v.id = p.variant_id " +
                 "WHERE p.tenant_id = ? AND p.current_order_id = ? AND p.variant_id = ? " +
@@ -1325,7 +1340,7 @@ public class PortalService {
                 "ORDER BY p.created_at, p.id",
                 String.class, tenantId, orderId, line.variantId());
             free.removeAll(bound);
-            if (free.size() < line.quantity()) throw new InvalidSubmission();
+            if (free.size() < line.quantity()) throw new InvalidSubmission("ITEM_NOT_AVAILABLE");
             for (String pieceId : free.subList(0, line.quantity())) {
                 bound.add(pieceId);
                 items.add(new Object[]{pieceId, line.variantId(), line.reasonCode(), null, null, line});
@@ -1384,7 +1399,7 @@ public class PortalService {
         if (claims.isEmpty()) return Optional.of(new AddItemsResult(AddItemsOutcome.UNAUTHORIZED, null));
         UUID orderId = claims.get().orderId();
         if (req == null || req.lines() == null || req.lines().isEmpty() || reference == null) {
-            return Optional.of(new AddItemsResult(AddItemsOutcome.INVALID, null));
+            return Optional.of(new AddItemsResult(AddItemsOutcome.INVALID, invalidBody(req == null ? "REQUEST_UNREADABLE" : "ITEMS_INVALID")));
         }
         SubmitRequest asExchange = new SubmitRequest(req.lines(), null, null, null, "exchange", null, null, null, null);
         PortalAmounts.Prices prices = feePrices(tenantId, orderId, asExchange);
@@ -1393,7 +1408,7 @@ public class PortalService {
                 () -> tx.execute(s -> addItemsInTenant(tenantId, orderId, reference.trim(), asExchange, prices)));
             return Optional.of(new AddItemsResult(AddItemsOutcome.OK, body));
         } catch (InvalidSubmission e) {
-            return Optional.of(new AddItemsResult(AddItemsOutcome.INVALID, null));
+            return Optional.of(new AddItemsResult(AddItemsOutcome.INVALID, invalidBody(e.code)));
         } catch (AlreadyDecided e) {
             return Optional.of(new AddItemsResult(AddItemsOutcome.ALREADY_DECIDED, Map.of("code", "REQUEST_ALREADY_DECIDED")));
         } catch (org.springframework.dao.DuplicateKeyException e) {
@@ -1412,21 +1427,21 @@ public class PortalService {
             "       rr.pickup_city_id, rr.pickup_district_id " +
             "FROM return_requests rr WHERE rr.tenant_id = ? AND rr.order_id = ? AND rr.reference = ? FOR UPDATE",
             tenantId, orderId, reference).stream().findFirst().orElse(null);
-        if (rq == null || !"exchange".equals(rq.get("type"))) throw new InvalidSubmission();
+        if (rq == null || !"exchange".equals(rq.get("type"))) throw new InvalidSubmission("ITEMS_INVALID");
         if (!"requested".equals(rq.get("status")) || rq.get("booking_status") != null || rq.get("merged_into_request_id") != null) {
             throw new AlreadyDecided();
         }
         UUID requestId = (UUID) rq.get("id");
-        if (deliveredWithinWindow(tenantId, orderId) == null) throw new InvalidSubmission();
-        if (GenericPortalReturns.routeGeneric(jdbc, tenantId, orderId)) throw new InvalidSubmission();   // G4b: single item
+        if (deliveredWithinWindow(tenantId, orderId) == null) throw new InvalidSubmission("ORDER_NOT_ELIGIBLE");
+        if (GenericPortalReturns.routeGeneric(jdbc, tenantId, orderId)) throw new InvalidSubmission("EXCHANGE_TOO_MANY_ITEMS");   // G4b: single item
         boolean requirePhotos = Boolean.TRUE.equals(jdbc.queryForObject(
             "SELECT portal_require_photos FROM tenants WHERE id = ?", Boolean.class, tenantId));
         Set<UUID> allPhotos = new HashSet<>();
         for (SubmitLine line : req.lines()) {
-            if (line == null) throw new InvalidSubmission();
+            if (line == null) throw new InvalidSubmission("ITEMS_INVALID");
             List<UUID> ids = line.photos();
-            if (ids.size() > ReturnPhotos.MAX_PER_LINE || (requirePhotos && ids.isEmpty())) throw new InvalidSubmission();
-            for (UUID id : ids) if (id == null || !allPhotos.add(id)) throw new InvalidSubmission();
+            if (ids.size() > ReturnPhotos.MAX_PER_LINE || (requirePhotos && ids.isEmpty())) throw new InvalidSubmission("PHOTOS_INVALID");
+            for (UUID id : ids) if (id == null || !allPhotos.add(id)) throw new InvalidSubmission("PHOTOS_INVALID");
         }
 
         // The request's items now (variant, untracked line, reason, replacement), in order.
@@ -1434,15 +1449,15 @@ public class PortalService {
             "SELECT i.id, i.variant_id, i.order_item_id, i.reason_code, i.replacement_variant_id FROM return_request_items i " +
             "WHERE i.request_id = ? AND i.tenant_id = ? AND i.active ORDER BY i.created_at, i.id", requestId, tenantId);
         if (existing.size() + req.lines().size() > com.traceability.integrations.bosta.BostaV2Client.EXCHANGE_MAX_ITEMS) {
-            throw new InvalidSubmission();
+            throw new InvalidSubmission("EXCHANGE_TOO_MANY_ITEMS");
         }
         List<UUID> newReplacements = validExchanges(tenantId, orderId, req);
         boolean replacementKind = ReplacementRule.KIND_REPLACEMENT.equals(rq.get("exchange_kind"));
-        if (asksForSameItem(tenantId, orderId, req) != replacementKind) throw new InvalidSubmission();
+        if (asksForSameItem(tenantId, orderId, req) != replacementKind) throw new InvalidSubmission("EXCHANGE_MIXED_KINDS");
         List<UUID> allReplacements = new ArrayList<>();
         for (Map<String, Object> e : existing) allReplacements.add((UUID) e.get("replacement_variant_id"));
         allReplacements.addAll(newReplacements);
-        if (!ReturnRequestService.replacementsInStock(jdbc, allReplacements)) throw new InvalidSubmission();
+        if (!ReturnRequestService.replacementsInStock(jdbc, allReplacements)) throw new InvalidSubmission("REPLACEMENT_OUT_OF_STOCK");
 
         List<Object[]> items = bindItems(tenantId, orderId, req.lines());
         Map<SubmitLine, UUID> replacementOf = new IdentityHashMap<>();
@@ -1466,12 +1481,12 @@ public class PortalService {
                 swaps.add(swapOf(tenantId, (UUID) it[1], replacementOf.get((SubmitLine) it[5])));
                 lineReplacements.add(replacementOf.get((SubmitLine) it[5]));
             }
-            if (swaps.contains(null)) throw new InvalidSubmission();
+            if (swaps.contains(null)) throw new InvalidSubmission("REPLACEMENT_MISSING");
             String[] area = rq.get("pickup_city_id") != null
                 ? new String[]{(String) rq.get("pickup_city_id"), (String) rq.get("pickup_district_id")}
                 : pickupAreas.storedDeliveryArea(tenantId, orderId);
             priced = price(tenantId, "exchange", feeItems, area, swaps);
-            if (priced != null && priced.block() != null) throw new InvalidSubmission();
+            if (priced != null && priced.block() != null) throw new InvalidSubmission("EXCHANGE_PRICE_BLOCKED");
         }
 
         List<String> itemIds = new ArrayList<>();
@@ -1493,7 +1508,7 @@ public class PortalService {
             List<UUID> ids = line.photos();
             if (ids.isEmpty()) continue;
             UUID itemId = firstItem.get(line);
-            if (itemId == null || photos.claim(tenantId, orderId, requestId, itemId, ids) != ids.size()) throw new InvalidSubmission();
+            if (itemId == null || photos.claim(tenantId, orderId, requestId, itemId, ids) != ids.size()) throw new InvalidSubmission("PHOTOS_INVALID");
         }
         requests.event(tenantId, requestId, "item_added", null, ReturnRequestLifecycle.meta(
             "items", items.size(), "total_items", itemIds.size(),
@@ -1526,9 +1541,9 @@ public class PortalService {
             "FROM order_items oi JOIN variants v ON v.id = oi.variant_id " +
             "WHERE oi.id = ? AND oi.tenant_id = ? AND oi.order_id = ? AND v.non_returnable = false AND " + LINE_UNTRACKED_SQL,
             line.orderItemId(), tenantId, orderId);
-        if (rows.isEmpty()) throw new InvalidSubmission();
+        if (rows.isEmpty()) throw new InvalidSubmission("ITEM_NOT_AVAILABLE");
         UUID variantId = (UUID) rows.get(0).get("variant_id");
-        if (line.variantId() != null && !line.variantId().equals(variantId)) throw new InvalidSubmission();
+        if (line.variantId() != null && !line.variantId().equals(variantId)) throw new InvalidSubmission("ITEMS_INVALID");
         int cap = ((Number) rows.get(0).get("cap")).intValue();
         Set<Integer> taken = new HashSet<>(jdbc.queryForList(
             "SELECT unit_no::int FROM return_request_items WHERE order_item_id = ? AND tenant_id = ? " +
@@ -1538,7 +1553,7 @@ public class PortalService {
         for (int unit = 1; unit <= cap && free.size() < line.quantity(); unit++) {
             if (!taken.contains(unit) && !mine.contains(unit)) free.add(unit);
         }
-        if (free.size() < line.quantity()) throw new InvalidSubmission();
+        if (free.size() < line.quantity()) throw new InvalidSubmission("ITEM_NOT_AVAILABLE");
         for (Integer unit : free) {
             mine.add(unit);
             items.add(new Object[]{null, variantId, line.reasonCode(), line.orderItemId(), unit, line});

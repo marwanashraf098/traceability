@@ -257,6 +257,12 @@ export default function PortalApp({ slug }: { slug: string | null }) {
   const [sending, setSending] = useState(false)
   const sendingRef = useRef(false)
   const [sendBanner, setSendBanner] = useState<SendBanner | null>(null)
+  /** 2026-12-01 — why the last submit / add was refused (the server's 400 code), shown instead of the generic text. */
+  const [refusedCode, setRefusedCode] = useState<string | null>(null)
+  /** A banner's text: a refused submission says its reason when this language has copy for it, else the generic line. */
+  const bannerText = (b: SendBanner) =>
+    b === 'invalid' && refusedCode && i18n.exists(`errors.invalidCode.${refusedCode}`)
+      ? t(`errors.invalidCode.${refusedCode}`) : t(`errors.${b}`)
 
   const [result, setResult] = useState<SubmitResult | null>(null)
   const [sentEmail, setSentEmail] = useState<string | null>(null)
@@ -742,6 +748,7 @@ export default function PortalApp({ slug }: { slug: string | null }) {
       setStep('start')
       return
     }
+    setRefusedCode(res.code ?? null)
     setSendBanner(res.failure === 'invalid' ? 'invalid' : res.failure === 'throttled' ? 'submitThrottled' : 'generic')
   }
 
@@ -775,6 +782,7 @@ export default function PortalApp({ slug }: { slug: string | null }) {
       setStep('start')
       return
     }
+    setRefusedCode(res.code ?? null)
     setAddBanner(res.failure === 'invalid' ? 'invalid' : res.failure === 'throttled' ? 'submitThrottled' : 'generic')
   }
 
@@ -1047,7 +1055,7 @@ export default function PortalApp({ slug }: { slug: string | null }) {
         )}
         {addBanner && (
           <div className="pp-banner pp-banner--error" role="alert" data-testid="add-banner">
-            <p>{t(`errors.${addBanner}`)}</p>
+            <p>{bannerText(addBanner)}</p>
           </div>
         )}
       </Shell>
@@ -1677,7 +1685,7 @@ export default function PortalApp({ slug }: { slug: string | null }) {
 
         {sendBanner && (
           <div className="pp-banner pp-banner--error" role="alert" data-testid="send-banner">
-            <p>{t(`errors.${sendBanner}`)}</p>
+            <p>{bannerText(sendBanner)}</p>
           </div>
         )}
 
