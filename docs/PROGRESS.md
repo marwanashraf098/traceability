@@ -305,6 +305,124 @@ privileges + plan catalog + flag + tests only — no endpoint, Kashier client, j
   also delete the tenant's trial claim. Not changed (decide in S2+).
 - **Next up:** deploy (Marawan) → S2 (Kashier client, blocked on Kashier's answers).
 
+**Repack needed S1–S3 (ClickUp 123ru7v2cc2) — MERGED to main 2026-12-01 (commit 289d1a51 + merge), NOT deployed; no
+migration (V252 / V253 are other work on main). Final review edits: the yellow "Edited" chip is gone everywhere on the
+Packed list (packedOrdersList.test expects none on a matching row); mockShellFetch answers GET /fulfill/repack-needed
+{count: 0} by default (`passRepackNeeded: true` to let a test answer it). Verified: vitest 2,558 / 2,558 on the merged
+tree, tsc + vite build clean, the targeted backend classes green. Stash "pre-repack-needed: impeccable config + p2 log"
+left for Marawan. Next: deploy (Marawan) + the merchant heads-up.**
+
+**Repack needed — S2 decisions + S3 UI (ClickUp 123ru7v2cc2, 2026-12-01).**
+- **Decisions applied:** (1) ShopifyInventoryReadGuardTest allows `PackedOrderService.java` for `variant_shopify_levels`
+  ONLY (the guard is file-level); the read is the one private `stockedAtTracedLocationSql` ("read-only, repack-needed
+  tracked-line check; never writes Shopify inventory"). (2) Day14Test.b is the counter hand-over test → its order line
+  now needs 2 (the 2 packed pieces match). (3) Schedule pickup: only BostaController calls the service (no job,
+  scheduler, script or frontend) — nothing else reads the new skipped / ORDER_CANCELLED / REPACK_NEEDED shape.
+  (4) Self-pickup "Collected" on any error: NOT fixed here (Marawan's own ticket).
+- **S3 backend:** order detail `repackNeeded` (RepackNeeded.Change, NON_NULL — absent unless the order needs a repack).
+- **S3 frontend:** `fulfill/RepackBanner.tsx` (banner, queue page above the tabs — refreshKey = the loaded queue;
+  waybill page top — refreshKey = listsKey; no polling; "Review & repack" → `/fulfill?tab=packed&filter=repack`) +
+  `RepackChangeText` (built from the items, each name ×qty kept LTR in Arabic). PackedOrdersList: reason `repack` → red
+  "Repack needed" badge + hint + the change, the yellow Edited chip hidden on that row (kept on other rows —
+  packedOrdersList.test pins it), Unpack primary and shown to a worker on repack rows; `?filter=repack` + "Show all".
+  OrderDrawer: red banner + the change + Unpack (→ the Packed list's unpack dialog). Exceptions card: already shows the
+  change (description) and Unpack (unpackUrl) since S1 — no change. EN + AR.
+- **Tests:** RepackNeededTest d1 (drawer key); vitest repackNeededS3 (12); fulfill.test.tsx's sequential mocks fixed by
+  mockShellFetch's default answer for GET /fulfill/repack-needed (approved).
+
+**Repack needed — S1 corrections + S2 hand-over refusals (ClickUp 123ru7v2cc2, 2026-12-01; same branch, NO migration;
+NOT committed, NOT deployed; S3 not started).**
+- **S1 corrections (approved):** "tracked line" is now `PackedOrderService.trackedVariantSql` — the variant has ≥ 1 piece
+  in the tenant, OR it is stocked at the Traced Main Warehouse location in Shopify (`variant_shopify_levels` row at the
+  fulfillment location's numeric id — the analytics read pass / inventory_levels webhook) AND is not a gift card
+  (product raw `gift_card` / `isGiftCard` / product_type "gift card" — the receiving import's test). Schema has NO tracked
+  flag: Shopify's `inventory_management` is stored on 0 of 77,461 prod variants (2026-12-01). Prod check: 0 of 292
+  packed orders gain a line under the new definition. `shopify_edit_conflict` also clears on a cancelled order
+  (`ORDER_CANCELLED_SQL`, detector + Overview) — prod dry run: 7 of 7 open flags clear (6 left custody, BRK-48400-EG
+  cancelled). Approved existing-test edits applied: RlsCoverageTest / PortalOrderLeakTest / ShadowOrderLeakTest register
+  `GET /api/v1/fulfill/repack-needed`; UnpackOrderTest.u9 split into u9a (matching box → no alert of either type) and
+  u9b (mismatch → repack_needed with the Unpack link, cleared on unpack).
+- **S2 pickup scan:** `PickupSessionService` outcome `REPACK_NEEDED` (after ORDER_CANCELLED; nothing recorded) — Bosta
+  and generic waybills; close leaves such a parcel out (reason `repack_needed`, audit `pickup_leg_left_out`, pieces
+  untouched). Tablet + phone show `pickups.scanOutcome.REPACK_NEEDED` (EN + AR); the left-out list names it.
+- **S2 self-pickup counter:** `FulfillService.handover` → 409 `RepackNeededException` {code REPACK_NEEDED, message_en,
+  message_ar}; HandoverScreen shows it and disables Confirm. (Pre-existing, NOT fixed: any other non-200 answer still
+  shows "Collected" — the screen never checked the status.)
+- **S2 Schedule pickup** (`POST /bosta/pickup/schedule`, `BostaPickupService.select`, real + simulated paths): cancelled
+  orders are now selected and returned as skipped `ORDER_CANCELLED` (were silently filtered); repack-needed as skipped
+  `REPACK_NEEDED` with `packedListUrl`; `skippedMessageEn/Ar` names the repack ones; all of them repack-needed → 409
+  REPACK_NEEDED (details = skipped), nothing booked, no Bosta call. Keys absent when nothing is skipped. **There is NO
+  Schedule pickup screen** (no frontend caller of the endpoint) — the UI text / links wait on a decision.
+- **Frontend:** Alerts label `repack_needed`, clearsWhen `ORDER_REPACKED`, help article alerts-packing (EN + AR; the
+  edit-conflict section reworded to "before it was packed").
+- **Tests:** RepackNeededTest 26 (r1–r18, x1, p1–p7; revert checks: piece-only tracked → r16 / r17 red, no gift-card
+  exclusion → r12 red, needsRepack false → p1–p6 red); UnpackOrderTest 11; vitest repackNeededHandOver (4); vitest
+  2,506 / 2,506; tsc + vite build clean.
+- **Full backend suite (S1 + S2, 2026-12-01):** 5,284 run — ExchangeBackfillTest (allowed) + 3 caused by this branch:
+  OrderStatusBackwardWriteGuardTest (S1's unpackOrder overload sat first → FIXED by method order, green);
+  **awaiting decision:** ShopifyInventoryReadGuardTest (PackedOrderService reads `variant_shopify_levels`, fenced to
+  the analytics package) and Day14Test.b (fixture packs 2 pieces on a quantity-1 line → now refused REPACK_NEEDED).
+
+**Repack needed — S1 the rule (ClickUp 123ru7v2cc2, 2026-12-01; branch `feat/repack-needed` from origin/main e42374f;
+NO migration — alert types are plain text, no CHECK / enum; NOT committed, NOT deployed). Superseded in part by the
+corrections entry above (tracked-line definition, cancelled clears the old alert, the 4 test edits applied).**
+- **Rule:** `PackedOrderService.REPACK_NEEDED_SQL` = packed and really here (`PACKED_HERE_SQL`: not
+  `OrderLineFreeze.frozenSql` + a packed allocation whose piece is packed / awaiting_pickup — never orders.status) AND
+  `CONTENTS_DIFFER_SQL` (by variant: current line quantities vs packed pieces' variants; a line counts only when its
+  variant has ≥ 1 piece in the tenant — order_items.variant_id is NOT NULL, so "untracked" = a variant Traced never had a
+  piece of) AND not cancelled / waybill deleted (guided_unpack owns those) AND not a shadow / Lookup replacement. Set
+  readers start from `PACKED_ORDER_IDS_SQL` (the tenant's packed pieces) and run unprepared.
+- **`RepackNeeded`** (static, caller's JdbcTemplate): `list` (tenant), `needsRepack` (one order; freeze via
+  OrderLineFreeze.isFrozen), `changes` ("Box has: … · Order now: …", only differing variants, EN + AR).
+- **Packed list:** starts from PACKED_ORDER_IDS_SQL, rows = IN_WAREHOUSE_SQL OR REPACK_NEEDED_SQL, reason `repack` after
+  cancelled / waybill_deleted, `repackChange` NON_NULL (absent otherwise — goldens unchanged).
+- **Alert `repack_needed`:** HIGH, condition-only (`ORDER_REPACKED`), DIRECT, group cant_ship, unpackUrl, subject key
+  `repack_needed:order:<id>:<sha of needed contents>` → one immediate email per mismatch, a new one when what's needed
+  changes. **`shopify_edit_conflict` narrowed** (detector + Overview): only while NOT frozen AND NOT PACKED_HERE; columns
+  still written as history.
+- **Banner:** `GET /api/v1/fulfill/repack-needed` {count, orders[{orderId, orderNumber, status, since, change}]}.
+- **Worker unpack:** `@PreAuthorize` + WORKER; `unpackOrder(…, actorIsWorker)` → 403 unless `needsRepack` (under the
+  order lock).
+- **Prod (read-only, Little Toes / overdue-9573 / Soccer Corner left out):** of the 7 open edit-conflict flags, 6 clear
+  under S1 (BRK-46639 / 47705 / 47752 / 48413 / 48612 and Allura #1364 — all left custody); BRK-48400-EG (cancelled,
+  nothing packed here) stays open on the old alert. 0 orders repack-needed now. EXPLAIN Allshades: banner 104 ms cold / packed-list predicate 7 ms warm, both from
+  59 packed pieces → 45 orders, per-order index lookups only.
+- **Tests:** RepackNeededTest r1–r15 + x1 (16 green); revert check (drop tracked filter → r12 red). Targeted existing
+  classes green incl. goldens (G2/G3/G4a/G4b). **4 existing tests need edits (awaiting approval):** RlsCoverageTest,
+  PortalOrderLeakTest, ShadowOrderLeakTest (register the new endpoint), UnpackOrderTest.u9 (pins the old alert's unpack
+  link on a matching packed order). Full suite NOT run (Marawan: wait for his go).
+- **Soccer Corner:** tenant 9f7a8481-6f33-40bb-813e-f24737c608b7 still exists on prod with ~90 orders (said purged
+  2026-11-23) — separate investigation, untouched.
+
+**Shopify edit on a packed order → "repack needed" (ClickUp 123ru7v2cc2) — STEP 0 DIAGNOSIS ONLY (2026-12-01; no code,
+no migration, no commit).** The alert path already exists (FR-3.6 / V27): orders/updated → `ShopifyWebhookProcessorJob
+.applyLineEdit` diffs lines → `FulfillService.handleShopifyLineItemEdit` stamps `orders.shopify_edit_conflict_at/_diff` →
+HIGH `shopify_edit_conflict` (Alerts, Orders Needs attention, Overview, immediate + digest email, "Edited" chip on the
+Packed list, Unpack link while in the warehouse). BRK-47705-EG: packed 11-10 13:42 (36), edit 36 → 38 stamped 14:49,
+immediate email 14:52 (owners / managers), but a worker scanned it out at Pickups 17:10 — Pickups checks only
+cancelled / ended legs, the alert text is generic ("line items changed", GID diff), nothing worker-facing. The 36 came back
+via Scan returns 11-11 and was repacked to BRK-47784; the 38 line was never allocated (went out untraced, leg delivered
+11-12). Signal is sticky: cleared only by unpack / reopen, so 7 of 8 open flags are stale (shipped, or matched after a
+mid-pick edit — Allura #1364). Live mismatches now: 1 (soccer corner #4402, flagged, in warehouse). Proposal: S1 live
+rule packed-by-variant ≠ current lines (`REPACK_NEEDED_SQL`), S2 Pickups / self-pickup refuse it, S3 Packed list reason +
+names-based alert text + condition-only clear, S4 stale-flag cleanup. No migration needed (next free on main: V252 —
+re-check before merge). Awaiting Marawan.
+
+**Bosta-deleted waybills: detect fast, never pack a suspected one (ClickUp 123ru7v34j5) — STEP 0 DIAGNOSIS ONLY
+(2026-12-01, base origin/main e42374f; no code, no migration, no commit).** Findings: pack paths check CONFIRMED only
+(WaybillResolver:125, PackSessionStore:247, ShipmentLinkService:299; queue-mode FulfillService.scan/complete check
+nothing); pickup + print already refuse suspected. Shopify fulfillment cancel triggers no Bosta lookup today. Prod
+(read-only): 111 forward Bosta legs ever had their fulfillment cancelled in Shopify — 92 confirmed deleted (89 two-step,
+3 first-check), 13 superseded then 400, 5 stayed LIVE in Bosta (delivered / returned), 1 cancelled without a 400;
+cancel → confirmed median 209 min (p90 271, max 19 h); none packed in that window so far. Dolt #19346 was confirmed at
+23:49:20 by the active-leg first-check (2 h after the 21:51 cancel; packed 00:34 on the new AWB 7496004986). Live
+backfill: 0 'created' legs with a cancelled fulfillment, 0 suspected 'created' legs right now. Peak packing: Dolt 262
+waybill scans / h, all tenants 241 orders linked / h. 'created' Bosta legs ≈ 1,250 (1,174 on 'new' orders, Allshades
+399, Seductionegypt 208) — a 1 h safety net ≈ +0.3 req/s, ~40 % of the 0.75 global budget: not recommended as is.
+Recommended plan (awaiting Marawan): S1 suspected = not packable (resolver, piece scan re-check, link, queue scan /
+complete) + Shopify-cancel one-shot check; S2 live lookup at scan only for a suspected or cancel-hinted leg; S3 (faster
+confirm) likely unnecessary; S4 safety net only if scoped. Next migration number on main: V252.
+
 **Phone scanner on Pickups — P1, with the "via phone" custody marker (2026-11-30; branch `feat/phone-scan-pickups` from
 origin/main caf7835; MIGRATION V250; pushed, NOT merged, NOT deployed; backend tests written but NOT run — no Docker in the
 cloud session; run on the Mac). Reverses the 2026-10-04 "no phone on Pickups" decision (Marawan, 2026-11-30).**
@@ -523,6 +641,46 @@ merged to main 1e2b1d51 (no squash); DEPLOYED 2026-11-30 from main 1e2b1d51, con
   cancelled), UnpackOrderTest.u4 (#G-CANCEL now unpacks → 'cancelled').
 - **Next up:** merchants unpack the 5 stuck pieces from the UI (no SQL); then Tirenti / The Snouts cancel the live
   waybills in Bosta ("Cancel waybill X in Bosta").
+
+**Stock take — received / moved during the count, Step 0 only (ClickUp 123ru7v2cc0, 2026-11-30; diagnosis, NO code,
+NO migration; prod read-only).**
+- **Code today:** snapshot = `stock_take_expected`, frozen at open (StockTakeService.snapshotExpectedPopulation:136,
+  main warehouse only, scope all | variant_subset, PHYSICALLY_PRESENT statuses). A piece not in it scans `out_of_scope`
+  (classify:340) and finalize ignores it (never written off, never counted). Finalize's drift guard
+  (StockTakeReconciliationService.plan:516, `atOpen.equals(live)`) already skips unscanned pieces whose status
+  CHANGED. **Real gap:** a round trip back to the same status (unpick reserved→available, unhold, Not sold, unsend,
+  Back to good, return unpack) is written off + pushed −1. Location is never checked. No inbound / outbound path
+  touches stock-take state.
+- **Prod:** Allura's open take e1cd47f4 (opened 2026-11-22) has 19 unscanned (not ~117), all available at main with
+  no event since open, 0 unexpected scans, 0 pieces received since open. The bug is in Allura's cancelled 034e2484
+  (13 unexpected scans, all pieces created after open); Allura cancelled and reopened 7 times between 11-08 and 11-22.
+  Nuvira (c0c600ba): no open take; its 6 write-offs had no movement during their counts.
+- **Recommendation:** derive "received during count" / "changed since open" at read and finalize time from
+  piece_events after opened_at (one SQL definition), not by inserting at receive time. Fixes open takes in place.
+- **Next up:** Marawan decides the G rule (unscanned received-during-count) and the "changed" section → build.
+- **Build (D1–D4 approved) STOPPED at step 2, 2026-11-30 — no code written.** Not every inbound event carries
+  `piece_events.location_id`: Scan returns sends `locationId: null` (Returns.tsx:805), so return_received and
+  scan-unpack events are NULL (prod 30 d: 380 / 380); the Bosta webhook's courier_update → return_pending_inspection
+  passes none (1,717 / 1,717); Lookup Found it (PieceAdjustService.adjustPiece:192) and Not sold (:623) pass none
+  (2 / 2); condemned_at_vendor is NULL on 54 / 55 although reconcileScanBackCore passes the main warehouse (path not yet
+  found); 3 / 37,278 `received` events are NULL. Unhold, restore, unpick / unpack, pick reversal, Lookup exchange cancel
+  pass none either, but their pieces were already present (a status change is enough for changedSinceOpen). Waiting on
+  Marawan: how "brought to the location" is decided for those paths.
+
+**Bosta overcharge alert — Step 0 only (ClickUp 123ru7v3dfe, 2026-11-30; diagnosis, NO code, NO migration; prod read-only).**
+- **Data:** actual fee per leg = `shipments.bosta_fees` (V148, from `wallet.cashCycle`, incl. VAT) + components; `cashCycle` also
+  carries `size`, `cod_fees`, `expedite_fees`, `rto_discount`, `bundle_discount`, `testing_package_fees`, `fulfillment_fees`
+  (not columns). `shipment_fees_quoted` is NOT a booking quote: it is overwritten by every newer payload and equals the settled
+  pre-VAT fee on 14,315 / 14,315 settled legs. Bosta webhooks carry no fee. Traced calls no Bosta pricing endpoint.
+- **The real "expected":** Bosta's own `raw.log` holds the price at creation (`pricing` object, `pricingTier.changeType =
+  INITIAL_CHANGE`) and every later re-price (`POST_INITIAL_CHANGE`, `pricingPackageSize`, size / sector / material fee, who changed
+  it). Present on 10,806 / 10,806 settled Sends; 1,960 / 2,996 failed; 200 / 369 exchanges; 12 / 144 returns.
+- **Numbers (90 d, settled, excl. overdue + Little Toes):** Send base fee = initial `shippingFee` on 97.2 %; higher on 217
+  (2.0 %), median +10, p90 +15, max +100 (hub size re-rate Normal → Light Bulky), Σ ≈ 2,306 EGP pre-VAT. Causes: hub size
+  re-rate 137, weight ≥ 1000 g 40, address / sector change 39, unexplained 1. No price step change in 90 days (each tenant ×
+  size × Cairo has one flat weekly median). Failed / RTO legs are usually re-priced DOWN (RTO service cost −10): never compare
+  them with Sends.
+- **Next up:** Marawan's decisions on the 4 questions (see the Step 0 report in the session); then S1.
 
 **Bazar — a tap never picks a labelled piece (ClickUp 123ru7v3ayb, 2026-11-29/30; branch `fix/bazar-exchange-scan-labelled`
 rebased onto origin/main 5f5e2474 (after S0 / Floe removal / Finances rename — no bazar overlap); NO migration;

@@ -188,6 +188,7 @@ class PortalOrderLeakTest {
         reg("GET /api/v1/fulfill/print-batches/today",   list());
         reg("GET /api/v1/fulfill/printed-not-packed",    list());
         reg("GET /api/v1/fulfill/packed",                list());
+        reg("GET /api/v1/fulfill/repack-needed",         list());   // ClickUp 123ru7v2cc2: Pick & Pack repack banner
         reg("GET /api/v1/fulfill/{orderId}",             byOrder());
         reg("POST /api/v1/fulfill/{orderId}/unpack-order", byOrder());
         // Warehouse places S3 — display-only places (PickPlacesService, merchant_orders; 404 without places).

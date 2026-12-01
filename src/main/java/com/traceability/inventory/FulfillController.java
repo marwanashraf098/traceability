@@ -221,13 +221,15 @@ public class FulfillController {
      * back to be packed again (not cancelled). Owner / manager only; repacking is the normal scan / complete.
      */
     @PostMapping("/{orderId}/unpack-order")
-    @PreAuthorize("hasAnyRole('OWNER','MANAGER')")
+    @PreAuthorize("hasAnyRole('OWNER','MANAGER','WORKER')")
     public FulfillService.UnpackOrderResult unpackOrder(
             @PathVariable UUID orderId,
             @RequestBody(required = false) UnpackOrderRequest req,
             @AuthenticationPrincipal CustomUserDetails principal) {
+        // ClickUp 123ru7v2cc2: a worker only for an order that needs a repack (checked in the service, 403 otherwise).
         return svc.unpackOrder(orderId, principal.userId(),
-            req != null ? req.reason() : null, req != null ? req.note() : null);
+            req != null ? req.reason() : null, req != null ? req.note() : null,
+            "worker".equalsIgnoreCase(principal.role()));
     }
 
     public record UnpackOrderRequest(String reason, String note) {}

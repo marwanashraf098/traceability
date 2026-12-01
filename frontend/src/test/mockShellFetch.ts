@@ -70,6 +70,9 @@ export function stubFetchWithShellDefaults(
     /** 2026-11-16: the queue's background GET /api/v1/fulfill/exchanges-to-map answers [] by default, like
      *  waiting-for-release. true = let the test's own fetch answer it. */
     passExchangesToMap?: boolean
+    /** ClickUp 123ru7v2cc2: Pick & Pack's repack banner (both modes) reads GET /api/v1/fulfill/repack-needed in the
+     *  background — answered {count: 0} (no banner) by default. true = let the test's own fetch answer it. */
+    passRepackNeeded?: boolean
   },
 ): void {
   vi.stubGlobal('fetch', (url: string, opts?: RequestInit) => {
@@ -95,6 +98,10 @@ export function stubFetchWithShellDefaults(
     if (!overrides?.passExchangesToMap && typeof url === 'string'
         && url.split(/[?#]/)[0].replace(/^https?:\/\/[^/]+/, '') === '/api/v1/fulfill/exchanges-to-map') {
       return shellDefaultResponse([])
+    }
+    if (!overrides?.passRepackNeeded && typeof url === 'string'
+        && url.split(/[?#]/)[0].replace(/^https?:\/\/[^/]+/, '') === '/api/v1/fulfill/repack-needed') {
+      return shellDefaultResponse({ count: 0, orders: [] })
     }
     return appFetch(url, opts)
   })

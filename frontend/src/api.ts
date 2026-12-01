@@ -445,6 +445,8 @@ export interface OrderDetail {
    * courier has (Shopify fulfilled it). target = what the pieces become.
    */
   shippedOutsideTraced?: { pieces: number; target: 'with_courier' | 'delivered' }
+  /** ClickUp 123ru7v2cc2: present only while the box no longer matches the order — unpack and repack. */
+  repackNeeded?: RepackChange
   /**
    * 2026-11-09: the courier this order is with (OrderController.OrderCourier) — present only for a non-Bosta
    * order: kind = the newest forward shipment's provider ('generic'); with no shipment on a store without Bosta,
@@ -2854,7 +2856,27 @@ export interface PackedOrderRow {
   orderCod: number | null
   /** Why it can't go to the courier — the server's rule (PackedOrderService): the order is cancelled, or its
    *  waybill was deleted in Bosta. Absent / null otherwise. */
-  reason?: 'cancelled' | 'waybill_deleted' | null
+  reason?: 'cancelled' | 'waybill_deleted' | 'repack' | null
+  /** reason 'repack' only (ClickUp 123ru7v2cc2): what's in the box vs what the order needs now. */
+  repackChange?: RepackChange
+}
+
+/** ClickUp 123ru7v2cc2 — a packed order's box vs its current lines (server text, EN + AR, shown as-is). */
+export interface RepackChange {
+  boxHas: { variantId: string; name: string; quantity: number }[]
+  orderNow: { variantId: string; name: string; quantity: number }[]
+  textEn: string
+  textAr: string
+}
+
+export interface RepackNeededSummary {
+  count: number
+  orders: { orderId: string; orderNumber: string | null; status: string; since: string; change: RepackChange | null }[]
+}
+
+/** GET /fulfill/repack-needed — the Pick & Pack banner (every role that can open Pick & Pack). */
+export function getRepackNeeded() {
+  return request<RepackNeededSummary>('/fulfill/repack-needed')
 }
 
 /** q (S5, ClickUp 123ru7v3m7g): the Fulfill search — order number or waybill, matched on the server. */

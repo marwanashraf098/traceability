@@ -134,6 +134,7 @@ class Day14Test {
     @Test
     void b_handover_piecesDelivered_handoverEventAttributedToWorker() {
         UUID orderId = createOrder(true);
+        jdbc.update("UPDATE order_items SET quantity = 2 WHERE order_id = ?", orderId);  // 2 pieces packed: the box matches
         String p1 = receivePiece();
         String p2 = receivePiece();
         reservePiece(p1, orderId);

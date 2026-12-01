@@ -15,6 +15,7 @@ import PackSessionScreen from './PackSessionScreen'
 import SessionSummaryScreen from './SessionSummaryScreen'
 import { PrintBatchesToday, PrintedNotPacked } from './PackLists'
 import { PackedOrdersList } from './PackedOrdersList'
+import { RepackBanner } from './RepackBanner'
 import { FulfillSearchBox, SectionResult, searchSummary } from './FulfillSearchBox'
 import { TourHelpButton } from '../../tours/TourCard'
 import { ExchangesToMapSection, useExchangesToMap } from './ExchangesToMap'
@@ -160,6 +161,9 @@ function WaybillMain({ onSession }: { onSession: (s: PackSessionView) => void })
             </Button>
           </div>
         </div>
+
+        {/* ClickUp 123ru7v2cc2: reloads with the page's lists (page load, after a session, after an unpack). */}
+        <RepackBanner refreshKey={listsKey} />
 
         {error && <Alert tone="critical" title={error} />}
 

@@ -272,7 +272,28 @@ public class OrderController {
         OrderCourier courier,
         // V248: the replacement order of a defect replacement — true only then, absent otherwise (byte-identical).
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-        Boolean isReplacement) {
+        Boolean isReplacement,
+        // ClickUp 123ru7v2cc2: the box no longer matches the order (RepackNeeded) — the change, for the drawer's
+        // "unpack and repack" banner. Absent otherwise (byte-identical).
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        com.traceability.inventory.RepackNeeded.Change repackNeeded) {
+
+        /** Before ClickUp 123ru7v2cc2 — no repack block. */
+        public OrderDetail(String id, String number, String customerName, String customerPhone,
+                           Object address, String paymentMethod, BigDecimal codAmount,
+                           String status, boolean onHold, String holdReason,
+                           Instant placedAt, Instant createdAt,
+                           List<OrderItem> items, List<ShipmentDetail> shipments,
+                           String bostaLinkStatus, Instant notTracedAt, boolean isExchange,
+                           OrderStatusDeriver.DerivedOrderStatus derivedStatus, String shopifyOrderUrl,
+                           boolean physicallyWithCourier, OrderShippingBadge shippingBadge,
+                           List<Map<String, Object>> shopifyReturns, Map<String, Object> shippedOutsideTraced,
+                           OrderCourier courier, Boolean isReplacement) {
+            this(id, number, customerName, customerPhone, address, paymentMethod, codAmount, status, onHold, holdReason,
+                placedAt, createdAt, items, shipments, bostaLinkStatus, notTracedAt, isExchange, derivedStatus,
+                shopifyOrderUrl, physicallyWithCourier, shippingBadge, shopifyReturns, shippedOutsideTraced, courier,
+                isReplacement, null);
+        }
 
         /** Before V248 — no replacement flag. */
         public OrderDetail(String id, String number, String customerName, String customerPhone,
@@ -1318,8 +1339,16 @@ public class OrderController {
                 new com.traceability.returncases.ShopifyReturnsView(jdbc).cardsForOrder(orderId),
                 com.traceability.inventory.ShippedOutsideTraced.offer(jdbc, TenantContext.require(), orderId),
                 courier(orderId),
-                replacementOrders(List.of(orderId.toString())).isEmpty() ? null : Boolean.TRUE);
+                replacementOrders(List.of(orderId.toString())).isEmpty() ? null : Boolean.TRUE,
+                repackNeeded(orderId));
         });
+    }
+
+    /** ClickUp 123ru7v2cc2: the change when the order needs a repack (RepackNeeded — the one rule), else null. */
+    private com.traceability.inventory.RepackNeeded.Change repackNeeded(UUID orderId) {
+        UUID tenantId = TenantContext.require();
+        if (!com.traceability.inventory.RepackNeeded.needsRepack(jdbc, tenantId, orderId)) return null;
+        return com.traceability.inventory.RepackNeeded.changes(jdbc, tenantId, List.of(orderId)).get(orderId);
     }
 
     /** 2026-11-09: the drawer's courier block — see {@link OrderCourier}; null (omitted) for a Bosta order. */

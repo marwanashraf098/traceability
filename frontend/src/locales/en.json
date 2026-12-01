@@ -535,6 +535,7 @@
       "shopify_exchange_shipped_in_shopify": "Exchange shipped in Shopify, piece still available",
       "blocked_customer": "Customer on the blocklist",
       "shopify_edit_conflict": "Edited in Shopify after packing",
+      "repack_needed": "Repack needed — changed in Shopify",
       "generic_delivered_without_pickup": "Delivered with no pickup scan",
       "tracking_changed_after_custody": "Waybill changed after pickup",
       "tracking_change_needs_review": "Shopify shows a different waybill",
@@ -1076,6 +1077,7 @@
     "handoverTitle": "Confirm Customer Collection",
     "handoverSubtitle": "Customer is at the counter — confirm handover of {{count}} piece(s)",
     "handoverConfirm": "Confirm Handover",
+    "repackNeededHandover": "Order changed in Shopify — unpack and repack, don't hand over.",
     "handoverSuccess": "Collected — {{count}} piece(s) delivered",
     "handoverVerifyId": "Verify ID before handing over",
     "handoverCollectLabel": "Collect on handover",
@@ -1464,7 +1466,21 @@
       "reasonCancelled": "Cancelled",
       "reasonWaybillDeleted": "Waybill deleted",
       "cancelledHint": "Order cancelled — don't hand it to the courier. Unpack it to put the pieces back in stock.",
-      "deletedHint": "Waybill deleted in Bosta — unpack it so the order can be packed again on its next waybill."
+      "deletedHint": "Waybill deleted in Bosta — unpack it so the order can be packed again on its next waybill.",
+      "reasonRepack": "Repack needed",
+      "repackHint": "Changed in Shopify after packing — unpack and repack it, don't hand it over."
+    },
+    "repack": {
+      "banner_one": "⚠ {{count}} packed order was changed in Shopify and needs repacking",
+      "banner_other": "⚠ {{count}} packed orders were changed in Shopify and need repacking",
+      "review": "Review & repack",
+      "filterOn": "Showing only orders that need repacking",
+      "showAll": "Show all packed orders",
+      "filterEmpty": "No packed order needs repacking right now.",
+      "drawerTitle": "Changed in Shopify after packing — unpack and repack it, don't hand it over.",
+      "boxHas": "Box has:",
+      "orderNow": "Order now:",
+      "nothing": "nothing"
     },
     "unpack": {
       "button": "Unpack",
@@ -3907,6 +3923,7 @@
       "AMBIGUOUS": "This waybill matches two shipments — give it to a manager.",
       "ALREADY_WITH_COURIER": "Already with the courier — Bosta has this parcel, nothing to do.",
       "ORDER_CANCELLED": "Order cancelled — unpack it, don't hand it over.",
+      "REPACK_NEEDED": "Order changed in Shopify — unpack and repack, don't hand over.",
       "LEG_ENDED_NEUTRAL": "This waybill is cancelled (or deleted in Bosta) — don't hand it to the courier."
     },
     "manifestTitle": "Handover Manifest",
@@ -3921,7 +3938,8 @@
     "leftOut": {
       "title": "{{count}} waybill(s) left out of the handover",
       "body": "Cancelled or deleted in Bosta, or the order was cancelled, after it was scanned — not handed over. Keep these parcels; their pieces are still packed.",
-      "orderCancelled": "Order cancelled — unpack it, don't hand it over"
+      "orderCancelled": "Order cancelled — unpack it, don't hand it over",
+      "repackNeeded": "Order changed in Shopify — unpack and repack, don't hand over"
     },
     "pieceExceptions": "{{count}} piece(s) had custody gaps — check Alerts",
     "noScans": "No packages scanned yet",
@@ -4399,6 +4417,7 @@
   },
   "exc": {
     "clearsWhen": {
+      "ORDER_REPACKED": "Clears when the order is unpacked and repacked to match it, the edit is undone in Shopify, or the parcel leaves. Open Pick & Pack (Go →) and unpack it.",
       "SHOPIFY_RETURN_SYNC_CHECKED": "Clears when you open the request (Go →), check its return in Shopify, then choose \"I checked it in Shopify\" or \"Try again\".",
       "BOSTA_LEG_ENDED": "Clears when Bosta reports this delivery cancelled or delivered, or when Traced confirms it was deleted in Bosta (checked every few hours). Cancel it in Bosta to stop a courier coming.",
       "ORDER_UNPACKED": "Clears when this order's packed pieces are unpacked and back in stock. Open the order (Go →) and unpack them.",

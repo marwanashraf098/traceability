@@ -199,6 +199,14 @@ public class ApiExceptionHandler {
             .body(new ReturnSessionErrorBody(ex.code().name(), ex.messageEn(), ex.messageAr(), ex.details()));
     }
 
+    // ClickUp 123ru7v2cc2 — hand-over refused, the order needs a repack: {code, message_en, message_ar, details}.
+    @ExceptionHandler(com.traceability.inventory.RepackNeededException.class)
+    ResponseEntity<LabelCodeErrorBody> handleRepackNeeded(com.traceability.inventory.RepackNeededException ex) {
+        return ResponseEntity.status(ex.httpStatus())
+            .body(new LabelCodeErrorBody(com.traceability.inventory.RepackNeededException.CODE, ex.messageEn(),
+                ex.messageAr(), ex.details()));
+    }
+
     record LabelCodeErrorBody(
             String code,
             @JsonProperty("message_en") String messageEn,
