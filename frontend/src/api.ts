@@ -780,6 +780,8 @@ export interface PieceLookupResult {
   canUndoSold?: boolean
   /** B1: out on a transfer it left damaged (present only then). */
   sentDamaged?: boolean
+  /** B3: damaged at another location, taken there by a one-way move (present only then). */
+  damagedAway?: boolean
   /** C2 — Lookup's Exchange is offered (available piece, store ships with its own courier, no Bosta account). */
   canExchange?: boolean
   /** C2 — the piece is reserved to this Lookup exchange (its return request). */
@@ -1683,6 +1685,8 @@ export interface InventoryLocationStock {
   /** null for a location other than the main warehouse (onHand = pieces physically there). */
   available: number | null
   onHand: number
+  /** B3: damaged pieces there (a non-main location; absent when none) — never in onHand. */
+  damaged?: number
 }
 
 export interface InventoryVariantMovement {
@@ -3317,6 +3321,8 @@ export interface ReturnablePiece {
   sku: string | null
   variant_title: string
   product_title: string
+  /** B3: a damaged piece a one-way move took there (present only then). */
+  damaged?: boolean
 }
 
 /** transferred_out pieces sitting at the given (non-fulfillment) location — the Return

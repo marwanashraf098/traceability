@@ -594,6 +594,12 @@ function ReturnTransferForm({ onCreated, onCancel }: {
                       {p.product_title} · {p.variant_title}
                       {p.sku && <span className="font-mono text-caption text-muted ms-2">{p.sku}</span>}
                     </span>
+                    {p.damaged && (
+                      // B3: a damaged piece moved here one-way — it comes back damaged.
+                      <span data-testid={`returnable-damaged-${p.id}`}>
+                        <Badge tone="critical" label={t('transfers.scanOut.damagedBadge')} />
+                      </span>
+                    )}
                   </div>
                 ))}
               </div>

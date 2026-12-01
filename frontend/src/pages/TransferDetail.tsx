@@ -192,6 +192,13 @@ export default function TransferDetail() {
         <div data-testid="relocate-lines-card">
           <Card className="space-y-3">
             <h2 className="text-body font-semibold text-primary">{t('transfers.detail.piecesTitle')}</h2>
+            {/* B3: pieces that left damaged stay damaged at the destination (never "moved" stock). */}
+            {transfer.lines.some(l => !!l.qty_sent_damaged) && (
+              <p className="text-small font-semibold text-danger" data-testid="relocate-moved-damaged">
+                {t('transfers.detail.movedDamaged', {
+                  count: transfer.lines.reduce((n, l) => n + (l.qty_sent_damaged ?? 0), 0) })}
+              </p>
+            )}
             <div className="overflow-x-auto">
               <table className="min-w-full">
                 <thead>

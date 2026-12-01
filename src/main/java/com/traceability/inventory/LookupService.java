@@ -47,6 +47,8 @@ public class LookupService {
         if ("lost_at_vendor".equals(eventType))          return "lost_at_vendor";
         // B2 (2026-12-01): a piece that left damaged came back still damaged (never "condemned at vendor").
         if ("transfer_returned_damaged".equals(eventType)) return "transfer_returned_damaged";
+        // B3 (2026-12-01): a piece that left damaged on a one-way move, when the move closed (damaged at the destination).
+        if ("moved_damaged".equals(eventType))           return "moved_damaged";
         if ("label_reprinted".equals(eventType))         return "label_reprinted";
         // Flexible labeling slice 3 — a label code bound to an untagged piece (Tag stock / packing).
         if ("label_bound".equals(eventType))             return "label_bound";
@@ -269,6 +271,14 @@ public class LookupService {
                     "  AND tp.outcome IS NULL AND tp.status_at_send = 'damaged')",
                     Boolean.class, piece.get("id").toString(), tenantId))) {
             result.put("sentDamaged", true);
+        }
+        // B3 (2026-12-01): damaged at another location, taken there by a one-way move — "Damaged · <location>". Present
+        // only then; every other response is unchanged.
+        if ("damaged".equals(Objects.toString(piece.get("status"), null))
+                && Boolean.TRUE.equals(jdbc.queryForObject(
+                    "SELECT " + TransferService.movedDamagedHereSql("p") + " FROM pieces p WHERE p.id = ? AND p.tenant_id = ?",
+                    Boolean.class, piece.get("id").toString(), tenantId))) {
+            result.put("damagedAway", true);
         }
         // C1: "Not sold" is offered only for a Lookup sale (sold_offline) — never for a transfer's
         // off-book sale. Present only on sold pieces; every other response is unchanged.

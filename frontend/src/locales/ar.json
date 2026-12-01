@@ -223,6 +223,7 @@
       "colLocation": "الموقع",
       "colAvailable": "متاح",
       "colOnHand": "متوفر",
+      "damagedHere": "{{count}} تالفة",
       "total": "الإجمالي",
       "recentMovements": "آخر الحركات",
       "noMovements": "لا توجد حركات حديثة لهذا الخيار"
@@ -1695,7 +1696,8 @@
       "place_cleared": "أُزيل المكان (كانت في {{fromPlace}})",
       "box_moved": "نُقل الصندوق {{box}} من {{fromPlace}} إلى {{toPlace}}",
       "unpacked_order": "فُكّ من الطلب {{orderNumber}} لإعادة التغليف — {{reason}}",
-      "transfer_returned_damaged": "عادت من النقل — لا تزال تالفة"
+      "transfer_returned_damaged": "عادت من النقل — لا تزال تالفة",
+      "moved_damaged": "نُقلت نقلًا نهائيًا وهي تالفة — تبقى تالفة هناك"
     },
     "pieceStatus": {
       "available": "متاح",
@@ -4433,6 +4435,7 @@
         "outstanding": "معلّق"
       },
       "stillDamagedCount": "+ {{count}} لا تزال تالفة",
+      "movedDamaged": "{{count}} نُقلت تالفة",
       "markSent": "تأكيد الإرسال",
       "markSentDisabledTooltip": "امسح قطعة واحدة على الأقل أولاً",
       "markSentDone": "تم تأكيد الإرسال",

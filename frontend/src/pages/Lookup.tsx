@@ -288,6 +288,12 @@ function PieceView({ result, onRefresh }: { result: PieceLookupResult; onRefresh
               <Badge status={result.status} />
               <span className="text-small font-semibold text-danger">· {t('lookup.sentDamaged')}</span>
             </span>
+          ) : result.damagedAway ? (
+            // B3: damaged at another location (moved there one-way) — "Damaged · <location>".
+            <span className="flex-shrink-0 mt-1 flex items-center gap-1.5" data-testid="piece-damaged-away">
+              <Badge status={result.status} />
+              <span className="text-small font-semibold text-danger">· {result.currentLocation?.name}</span>
+            </span>
           ) : (
             <Badge status={result.status} className="flex-shrink-0 mt-1" />
           )}
