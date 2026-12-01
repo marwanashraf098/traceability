@@ -223,6 +223,7 @@
       "colLocation": "Location",
       "colAvailable": "Avail.",
       "colOnHand": "On hand",
+      "damagedHere": "{{count}} damaged",
       "total": "Total",
       "recentMovements": "Recent movements",
       "noMovements": "No recent movements for this variant"
@@ -1608,7 +1609,8 @@
       "place_cleared": "Place cleared (was {{fromPlace}})",
       "box_moved": "Box {{box}} moved from {{fromPlace}} to {{toPlace}}",
       "unpacked_order": "Unpacked from order {{orderNumber}} to pack again — {{reason}}",
-      "transfer_returned_damaged": "Back from transfer — still damaged"
+      "transfer_returned_damaged": "Back from transfer — still damaged",
+      "moved_damaged": "Moved one-way while damaged — stays damaged there"
     },
     "pieceStatus": {
       "available": "Available",
@@ -4295,6 +4297,7 @@
         "outstanding": "Outstanding"
       },
       "stillDamagedCount": "+ {{count}} still damaged",
+      "movedDamaged": "{{count}} moved as damaged",
       "markSent": "Mark as sent",
       "markSentDisabledTooltip": "Scan at least one piece first",
       "markSentDone": "Marked as sent",

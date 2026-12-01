@@ -118,7 +118,15 @@ export default function VariantDrawer({
                             <tr key={loc.locationId} className="border-t border-line">
                               <td className="px-3 py-2 text-primary">{loc.locationName}</td>
                               <td className="px-3 py-2 text-end text-muted">{loc.available == null ? '—' : loc.available.toLocaleString()}</td>
-                              <td className="px-3 py-2 text-end text-muted">{loc.onHand.toLocaleString()}</td>
+                              <td className="px-3 py-2 text-end text-muted">
+                                {loc.onHand.toLocaleString()}
+                                {!!loc.damaged && (
+                                  // B3: damaged pieces there — never in On hand.
+                                  <span className="block text-caption text-danger" data-testid={`loc-damaged-${loc.locationId}`}>
+                                    {t('inventory.drawer.damagedHere', { count: loc.damaged })}
+                                  </span>
+                                )}
+                              </td>
                             </tr>
                           ))}
                           <tr className="border-t border-line font-semibold">
