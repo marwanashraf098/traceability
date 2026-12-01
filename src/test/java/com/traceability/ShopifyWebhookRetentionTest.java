@@ -203,16 +203,16 @@ class ShopifyWebhookRetentionTest {
     }
 
     @Test
-    void rt6_cap_20000PerRun_theRestNextRun() {
+    void rt6_cap_80000PerRun_theRestNextRun() {
         T a = tenant("rt6");
         jdbc.update("INSERT INTO shopify_webhook_events (tenant_id, topic, shop_domain, webhook_id, payload_raw, " +
             "received_at, processed_at) SELECT ?, 'inventory_levels/update', ?, 'wh-rt6-' || g, '{}'::jsonb, " +
             "now() - interval '10 days' - g * interval '1 second', now() - interval '10 days' " +
-            "FROM generate_series(1, 20500) g", a.id(), a.shop());
+            "FROM generate_series(1, 80500) g", a.id(), a.shop());
         UUID young = processed(a, "orders/updated", gid("1"), days(1));
 
         ShopifyWebhookRetention.Result first = retention.run();
-        assertThat(first.total()).isEqualTo(20_000);
+        assertThat(first.total()).isEqualTo(80_000);
         assertThat(count(a)).isEqualTo(501);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM shopify_webhook_events WHERE tenant_id = ? " +
             "AND webhook_id LIKE 'wh-rt6-%' AND (substring(webhook_id from 8))::int <= 500", Integer.class, a.id()))

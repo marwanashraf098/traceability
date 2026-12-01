@@ -231,9 +231,12 @@ traced:
   # (Shopify redelivers for up to 48 h). Batches of batch-size, pause-ms apart, at most max-per-run a night.
   webhook-retention:
     days: ${TRACED_WEBHOOK_RETENTION_DAYS:7}
-    batch-size: 1000
-    max-per-run: 20000
-    pause-ms: 200
+    # Chunked catch-up (2026-12-01, DB perf follow-ups): one DELETE of at most batch-size rows per statement,
+    # pause-ms between chunks. Prod inflow is 20–34k rows a day; 80000 a night clears the backlog.
+    # TRACED_WEBHOOK_RETENTION_MAX_PER_RUN stays as an override.
+    batch-size: ${TRACED_WEBHOOK_RETENTION_BATCH_SIZE:5000}
+    max-per-run: ${TRACED_WEBHOOK_RETENTION_MAX_PER_RUN:80000}
+    pause-ms: ${TRACED_WEBHOOK_RETENTION_PAUSE_MS:1000}
   # Review mode S5 — shared secret for the ops endpoints (/api/v1/ops/**, X-Ops-Secret header,
   # constant-time compare). Blank / unset → every ops endpoint answers 404 (they don't exist).
   ops-secret: ${TRACED_OPS_SECRET:}

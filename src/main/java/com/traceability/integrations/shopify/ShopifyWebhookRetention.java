@@ -12,6 +12,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
+import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,9 +39,10 @@ import java.util.UUID;
  *
  * <p>Mechanics: the tenant list is a cross-tenant read of tenant ids only, on the owner pool (the
  * RefundDetailsPurgeJob pattern); every read and delete then runs per tenant in TenantContext.runAs under RLS.
- * The ids are collected first (oldest first), then deleted by primary key in batches of {@code batchSize}, one short
- * transaction per batch with a pause between, at most {@code maxPerRun} rows per run — the backlog clears over
- * several nights instead of one long transaction. customer_data_requests.webhook_event_id has no FK on purpose
+ * Deletes run in chunks (2026-12-01, DB perf follow-ups): one DELETE statement of at most {@code batchSize} rows
+ * (the tenant's oldest qualifying rows, cutoff re-evaluated per chunk), one short transaction each, {@code pauseMs}
+ * between chunks so the catch-up never spikes disk IO, tenants taken round-robin one chunk at a time, at most
+ * {@code maxPerRun} rows per run — a backlog clears over several nights instead of one long transaction. customer_data_requests.webhook_event_id has no FK on purpose
  * (V143): a data request outlives its event, and the GDPR export / redact find webhook rows by order or customer,
  * never by that id. Logs counts only.
  */
@@ -77,9 +80,9 @@ public class ShopifyWebhookRetention {
                                    PlatformTransactionManager txm,
                                    @FlywayDataSource DataSource ownerDs,
                                    @Value("${traced.webhook-retention.days:7}") int days,
-                                   @Value("${traced.webhook-retention.batch-size:1000}") int batchSize,
-                                   @Value("${traced.webhook-retention.max-per-run:20000}") int maxPerRun,
-                                   @Value("${traced.webhook-retention.pause-ms:200}") long pauseMs) {
+                                   @Value("${traced.webhook-retention.batch-size:5000}") int batchSize,
+                                   @Value("${traced.webhook-retention.max-per-run:80000}") int maxPerRun,
+                                   @Value("${traced.webhook-retention.pause-ms:1000}") long pauseMs) {
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(txm);
         this.ownerJdbc = new JdbcTemplate(ownerDs);
@@ -99,41 +102,49 @@ public class ShopifyWebhookRetention {
             "SELECT DISTINCT tenant_id FROM shopify_webhook_events " +
             "WHERE processed_at IS NOT NULL AND received_at < now() - (? * INTERVAL '1 day')", UUID.class, days);
         Map<UUID, Integer> perTenant = new LinkedHashMap<>();
+        // Round-robin, one chunk per tenant per round: a big tenant's backlog can't starve the others of the cap,
+        // and every chunk is its own short DELETE statement + transaction, with a pause between chunks.
+        List<UUID> active = new ArrayList<>(tenants);
         int total = 0;
-        for (UUID tenantId : tenants) {
-            if (total >= maxPerRun) break;
-            try {
-                int n = purgeTenant(tenantId, maxPerRun - total);
-                total += n;
-                if (n > 0) {
-                    perTenant.put(tenantId, n);
-                    log.info("Shopify webhook retention tenant={} deleted={}", tenantId, n);
+        boolean first = true;
+        try {
+            while (!active.isEmpty() && total < maxPerRun) {
+                for (Iterator<UUID> it = active.iterator(); it.hasNext() && total < maxPerRun; ) {
+                    UUID tenantId = it.next();
+                    int want = Math.min(batchSize, maxPerRun - total);
+                    if (!first && pauseMs > 0) Thread.sleep(pauseMs);
+                    first = false;
+                    int n;
+                    try {
+                        n = deleteChunk(tenantId, want);
+                    } catch (Exception e) {
+                        log.warn("Shopify webhook retention failed for tenant {}: {}", tenantId, e.getClass().getSimpleName());
+                        it.remove();
+                        continue;
+                    }
+                    total += n;
+                    if (n > 0) perTenant.merge(tenantId, n, Integer::sum);
+                    if (n < want) it.remove();   // nothing more qualifies for this tenant
                 }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
-            } catch (Exception e) {
-                log.warn("Shopify webhook retention failed for tenant {}: {}", tenantId, e.getClass().getSimpleName());
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
-        log.info("Shopify webhook retention run: deleted={} tenants={} (keep {} days, cap {} per run{})",
-            total, perTenant.size(), days, maxPerRun, total >= maxPerRun ? " — cap reached, the rest next run" : "");
+        perTenant.forEach((t, n) -> log.info("Shopify webhook retention tenant={} deleted={}", t, n));
+        log.info("Shopify webhook retention run: deleted={} tenants={} (keep {} days, cap {} per run, chunk {}{})",
+            total, perTenant.size(), days, maxPerRun, batchSize, total >= maxPerRun ? " — cap reached, the rest next run" : "");
         return new Result(false, total, perTenant);
     }
 
-    private int purgeTenant(UUID tenantId, int limit) throws InterruptedException {
-        List<UUID> ids = TenantContext.runAs(tenantId, () -> tx.execute(s ->
-            jdbc.queryForList(QUALIFYING_IDS, UUID.class, tenantId, days, tenantId, limit)));
-        if (ids == null || ids.isEmpty()) return 0;
-        int deleted = 0;
-        for (int from = 0; from < ids.size(); from += batchSize) {
-            if (from > 0 && pauseMs > 0) Thread.sleep(pauseMs);
-            UUID[] batch = ids.subList(from, Math.min(ids.size(), from + batchSize)).toArray(new UUID[0]);
-            Integer n = TenantContext.runAs(tenantId, () -> tx.execute(s -> jdbc.update(
-                "DELETE FROM shopify_webhook_events WHERE tenant_id = ? AND id = ANY(?::uuid[]) AND processed_at IS NOT NULL",
-                tenantId, batch)));
-            deleted += n == null ? 0 : n;
-        }
-        return deleted;
+    /**
+     * One chunk: the tenant's oldest qualifying rows, at most {@code limit}, in ONE statement and one short
+     * transaction under RLS. The cutoff (and so every safety rule) is re-evaluated for every chunk.
+     */
+    private int deleteChunk(UUID tenantId, int limit) {
+        Integer n = TenantContext.runAs(tenantId, () -> tx.execute(s -> jdbc.update(
+            "DELETE FROM shopify_webhook_events WHERE tenant_id = ? AND processed_at IS NOT NULL " +
+            "AND id IN (" + QUALIFYING_IDS + ")",
+            tenantId, tenantId, days, tenantId, limit)));
+        return n == null ? 0 : n;
     }
 }

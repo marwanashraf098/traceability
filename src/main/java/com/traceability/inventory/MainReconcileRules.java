@@ -395,7 +395,10 @@ public final class MainReconcileRules {
         "  SELECT x.order_id, v.variant_id, x.f_main " +
         "  FROM fu_main x JOIN v ON v.external_id = x.external_id " +
         "  WHERE EXISTS (SELECT 1 FROM merchant_orders o WHERE o.id = x.order_id AND o.tenant_id = :t AND " + AWAITING_PICK_SQL + ") " +
-        "), fu AS ( " +
+        // fu is MATERIALIZED too (2026-12-01, DB perf follow-ups): when the planner estimates v at one row it put fu's
+        // GroupAggregate (with its piece_events / allocations subplans) on the inner side of a nested loop and re-ran
+        // it per variant — 387 → 97 ms for 25 ids on a 12.6k-order tenant (synthetic copy). Same rows.
+        "), fu AS MATERIALIZED ( " +
         "  SELECT x.variant_id, SUM(GREATEST(0, x.f_main " +
         "           - shopify_restocked_units(o.raw, o.tenant_id, o.id, vv.external_id, :mainGid) " +
         "           - (SELECT COUNT(DISTINCT e.piece_id) FROM piece_events e " +

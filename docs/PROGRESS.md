@@ -13,6 +13,91 @@
 - `PortalOnDemandLookupTest.e1` red on main (whole class; known flake).
 - Frontend `bazarC1` flake (intermittent).
 
+**DB perf follow-ups — STEP 2 (2026-12-01, same branch; approved, committed + PR open; NOT merged, NOT deployed).**
+- **D:** the retention cap default is 80000 in code and application.yml (`TRACED_WEBHOOK_RETENTION_MAX_PER_RUN`
+  stays an override; approved). `ShopifyWebhookRetentionTest.rt6` now asserts 80,000 (approved edit). The @Value fallbacks
+  match the yml (5000 / 80000 / 1000). No `.env` step is needed at deploy.
+- **E:** EVALUATE_SQL's `fu` is `AS MATERIALIZED`; nothing else changed (no predicate change, no fu_main narrowing,
+  no order_items index — deferred).
+  - New `MainReconcileEvaluateFuMaterializedEquivalenceTest`: old vs new, as app_user + RLS + custom plans, 3 tenant
+    shapes × 11 variant sets × settle on/off; identical rows. The perfrepro copy matched too: 28 random sets over
+    7 tenants, diff 0.
+  - Regression run (`scripts/dev/db-perf-repro/partE*.py`): order-heavy, 25 ids 372 → 91 ms; small tenant (t5),
+    25 ids 1,127 → 338 ms; 530 / 1,000 ids and 17k, 25 ids unchanged.
+  - **Accepted (approved 2026-12-01):** 17k-variant tenant, 1,000 ids 17.0 → 17.5 ms median (min 16.6 → 17.2,
+    11 interleaved runs, same buffers; top join merge → hash).
+- **Deferred:** fu_main narrowing + `order_items (tenant_id, variant_id)` index; the supersede check's gid not being an
+  index condition under RLS; `webhook_events_tenant_idx` (446 tuples/scan); the shipment_status_history EXISTS hotspot.
+
+**DB perf follow-ups — STEP 1 (ClickUp 123ru7v3m73, 2026-12-01; branch `perf/db-followups` from origin/main
+f86b02e7; V255–V257; NOT merged, NOT deployed).** Step 0 diagnosis was read-only. In Step 1 (approved with
+corrections) the code is migrations + retention chunking only; EVALUATE_SQL is unchanged.
+- **Migrations.** Each is ONE `CREATE INDEX CONCURRENTLY IF NOT EXISTS` with its own `.conf`
+  (`executeInTransaction=false`) and NO DROP.
+  - V255 `webhook_events_external_event_id_idx`: the exact prod definition of the hand-made index, so a no-op on prod.
+    It serves the Bosta dedupe, which stays cross-source by design.
+  - V256 `variants_tenant_inventory_item_idx` (tenant_id, shopify_inventory_item_id).
+  - V257 `variants_tenant_external_id_idx` (tenant_id, external_id).
+  - Not added: the pre-connect tracking index, and any index on shopify_webhook_events.
+  - `WebhookPerfIndexesTest`: exists + indisvalid + indisready + exact definition; it proves an INVALID leftover
+    survives a re-run of IF NOT EXISTS and is caught; one statement per file, no DROP.
+- **Shopify webhook retention, chunked.**
+  - One DELETE per chunk (`batch-size`, default now 5000) with the cutoff re-evaluated per chunk, `pause-ms` (now
+    1000) between chunks, tenants round-robin one chunk at a time.
+  - Window still 7 days (3-day decision pending). Cap default: 80,000 since Step 2 (inflow 20–34k/day). Env-backed:
+    `TRACED_WEBHOOK_RETENTION_MAX_PER_RUN`, `_BATCH_SIZE`, `_PAUSE_MS`.
+  - New `ShopifyWebhookRetentionChunkingTest` (app_user, RLS): a backlog over the cap drains over runs oldest first;
+    round-robin; safety rules hold on every chunk.
+  - No Bosta `webhook_events` retention.
+- **Tests.** Count gates bumped (pre-approved): MigrationSmokeTest 253→256, NotTracedBackfillTest 198→201. Full
+  backend suite: 5430 run, 1 failure (ExchangeBackfillTest, documented red), 4 skipped — baseline.
+- **Local repro.** `scripts/dev/db-perf-repro/` (README): PG17, synthetic, prod-sized, app_user + RLS +
+  force_custom_plan, prepared statements. Warm before → after on the 17k-variant tenant:
+
+  | Query | Before | After |
+  |---|---|---|
+  | MARK_SQL inventory | 6.0 ms / 2,176 hits (cold 60 ms, 2,164 reads) | 0.39 ms / 32 hits |
+  | MARK_SQL order | 43 ms / 1,046 hits | 0.48 ms / 32 hits |
+  | LOOKUP_VARIANT | 1.6 ms / 1,024 hits | 0.03 ms / 7 hits |
+  | Bosta dedupe without its index (prod already has it) | 13 ms / 6,751 hits | 0.014 ms / 5 hits |
+  | TRACED_MARK_SQL | unchanged (pkey) | unchanged (pkey) |
+
+  - LOOKUP_VARIANT: verified that the RLS tenant qual becomes an Index Cond.
+  - Supersede check: unchanged by design (~0.5 ms / 420 hits for a fresh event). Prod gid_applied_idx averages
+    0 tuples per scan.
+- **Finding: the supersede check's gid is not an index condition under RLS.** `payload_raw->>'…'` is not leakproof,
+  so the gid is never used as an Index Cond (as postgres it is). An old event (reprocess, 9 days) walks the tenant's
+  whole window: ~27–39 ms warm, 66k hits; 240–290 ms cold. Not fixed (no shopify_webhook_events index in this ticket).
+- **EVALUATE_SQL breakdown (BEFORE only, unchanged in code).**
+  - The 17k-variant tenant is cheap: 15–20 ms for 25 or 1,000 ids.
+  - The cost follows the tenant's live unpacked orders. The order-heavy tenant (12.6k orders) shows 387 ms / 232k
+    hits for 25 ids, which matches prod's ~400–700 ms / ~98k hits.
+    - fu_main (detoast of every live order's raw): ~81k hits, ~50 ms.
+    - The dominant part is `fu`. It is not materialized, and v is estimated at 1 row, so its GroupAggregate (with the
+      piece_events / allocations subplans per line) re-runs once per variant: 25 × 232 rows = 5,783 subplan runs,
+      ~330 ms.
+    - With 530 ids the planner hash-joins and it is 193 ms.
+  - Local-only experiments:
+    - `fu AS MATERIALIZED`: 387 → 97 ms, no regression in any other case.
+    - fu_main narrowed to orders with an order_items line for a variant in v: a regression as an EXISTS (no
+      order_items variant index: 406k reads). Written v-driven with a temporary
+      `order_items (tenant_id, variant_id) INCLUDE (order_id)` index, both together give 77 ms. Narrowing alone makes
+      the 530-id case worse (202 → 395 ms).
+  - Proposal for the next step:
+    1. `fu AS MATERIALIZED` first.
+    2. Narrowing only with that index and a differential test (old vs new on randomized data). Cases: unmapped
+       fulfillment variant, multi-line orders, internal:exchange orders, partial fulfillment, restocked / cancelled
+       lines.
+- **Deploy (when approved).**
+  - Window 02:00–04:00 Cairo, clear of the 04:40 retention run. `--no-cache` (no `.env` change — 80k is the default
+    since Step 2).
+  - Check: `SELECT indexrelid::regclass, indisvalid FROM pg_index WHERE indexrelid::regclass::text IN (…3 names…)`.
+  - pg_stat_statements snapshot deltas over a fixed window for MARK_SQL (both forms), ShopifySyncService:293 and the
+    Bosta dedupe, and EVALUATE_SQL.
+  - JobRunr heartbeat; the next 04:40 retention log ("chunk 5000", up to 80k deleted).
+- **Not in scope, seen on prod:** `webhook_events_tenant_idx` reads 446 tuples per scan (1.76 billion in total). The
+  shipment_status_history EXISTS queries are the top total-time statements.
+
 **Bosta-deleted waybills S1 — suspected = not packable + Shopify-cancel check (ClickUp 123ru7v34j5, 2026-12-01;
 branch `fix/bosta-suspected-not-packable` from origin/main e42374f, worktree ../traceability-bosta-suspected; NO
 migration; merged to main, DEPLOYED 2026-12-01 16:50 Cairo (722c0d74); ClickUp ticket closed).** Step 0 (2026-12-01, read-only): every pack path checked CONFIRMED deletions
