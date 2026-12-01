@@ -4,12 +4,23 @@
 
 ## Current state
 
+**Open follow-ups (logged in ClickUp, 2026-12-01):**
+- **URGENT:** Bosta state 41 unmapped for EXCHANGE (type 30).
+- Reconcile custody query takes up to 75 s.
+- Portal serves a stale bundle after a deploy.
+- Area guess can pick a district from the wrong city.
+- A single-item exchange writes no `exchange_items`.
+- `PortalOnDemandLookupTest.e1` red on main (whole class; known flake).
+- Frontend `bazarC1` flake (intermittent).
+
 **CLOSED — Damaged pieces on transfers (B1–B3) + Main reconcile damaged-bucket fix: deployed 2026-12-01, live-tested at The Snouts.** Merges fcd9d14e, 19dc81f6, a313444b. Repair script applied (61 rows). Storm's 5 pieces in DAMAGED left as is. Accepted gaps: Shopify damaged bucket on damaged→lost and while damaged away from Main. Branches fix/reconcile-damaged-bucket, feat/transfer-damaged, feat/transfer-damaged-oneway and their worktrees removed.
 
 **PROD INCIDENT fix — every portal exchange refused with the generic 400 (2026-12-01; branch `fix/portal-submit-400` from
-main 174e358b, worktree ../traceability-portal-fix; NO migration; PR #12 MERGED to main 2026-12-01 as a98e893d; NOT deployed).**
-**Incident window:** prod portal exchanges refused from 2026-12-01 10:24 (deploy of 174e358b) until the deploy of a98e893d
-(time to be recorded at deploy); prod was rolled back to 0e5b0ed3 meanwhile with V253 applied. Root cause: `PortalController.parseSubmitBody` (the hand parser behind /quote, /requests and
+main 174e358b; NO migration; PR #12 MERGED to main 2026-12-01 as a98e893d; DEPLOYED and live-verified 2026-12-01 ~11:45).**
+**Incident window:** prod portal exchanges refused 2026-12-01 10:24 (deploy of 174e358b) → ~11:45 (deploy of a98e893d);
+prod was rolled back to 0e5b0ed3 meanwhile with V253 applied. **Live check (The Snouts):** RR-T9UN77 1-item exchange,
+waybill 6567016883; RR-PPKJQH 2-item exchange, waybill 6643385921 — one EXC order with 2 lines, COD 360 = 350 price
+difference + one 10 fee (fee charged once per request). Worktree ../traceability-portal-fix and branch removed. Root cause: `PortalController.parseSubmitBody` (the hand parser behind /quote, /requests and
 /requests/{reference}/items) built each line with the old 5-arg `SubmitLine` and dropped the line's own
 `replacementVariantId`; PR #11's portal sends the replacement on the line for every Bosta-order exchange → no replacement
 → InvalidSubmission (quoteInTenant swap == null / validExchanges replacement == null). Refunds and the old single-item
@@ -66,9 +77,12 @@ MERGED to main 2026-12-01, NOT deployed).**
   no Shopify write. Not run — the merchant's call.
 
 **Merge exchange requests S1 + S2 + close fixes A/B/C (ClickUp 123ru7v3ptb / 123ru7v3ptc; 2026-12-01; branch
-`feat/merge-exchange-requests` from origin/main 7ef3bdc7, worktree ../traceability-merge-exchanges; MIGRATION V253 (renumbered from V252 —
+`feat/merge-exchange-requests` from origin/main 7ef3bdc7; MIGRATION V253 (renumbered from V252 —
 feat/transfer-damaged merged V252 first; prod at V251, the next deploy applies V252 then V253); PR #11, rebased onto
-0e5b0ed3 and merged to main 2026-12-01, NOT deployed; S3 / Amendment #4 PARKED).** Approved by Marawan 2026-12-01 (decisions 1–9 + corrections
+0e5b0ed3 and merged to main 2026-12-01 as 174e358b; DEPLOYED with the PR #12 fix 2026-12-01 ~11:45).**
+**Status:** S1 (Approve together) deployed — live check PENDING. S2 (portal multi-item + add-to-existing) DONE — live-verified
+2026-12-01 (see the incident entry above). S3 PARKED pending the Bosta terminate test + MODE B Amendment #4. Worktree
+../traceability-merge-exchanges and branch removed. Approved by Marawan 2026-12-01 (decisions 1–9 + corrections
 + additions A/B/C).
 - **V253:** close_reason + 'merged'; `return_requests.merged_into_request_id` (composite FK on the new UNIQUE (id, tenant_id),
   CHECK merged ⇔ close_reason 'merged', never self); app_user may UPDATE item_value / original_unit_price /
