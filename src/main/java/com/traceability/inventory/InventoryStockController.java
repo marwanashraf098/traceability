@@ -89,6 +89,24 @@ public class InventoryStockController {
     static final String AT_OTHER_LOCATION_STATUSES_SQL =
         "('available', 'out_on_transfer', 'transferred_out')";
 
+    /**
+     * B3 (2026-12-01): a piece out on a transfer it LEFT DAMAGED (B1 round trip or B3 one-way move, row still open) is
+     * at the other location but damaged — never in its "At location" (good) count; the breakdown shows it as damaged,
+     * with the damaged pieces a one-way move left there (status 'damaged', not in the statuses above anyway).
+     */
+    static String sentDamagedOpenSql(String p) {
+        return "EXISTS (SELECT 1 FROM transfer_pieces tpsd WHERE tpsd.piece_id = " + p + ".id AND tpsd.tenant_id = " + p
+            + ".tenant_id AND tpsd.outcome IS NULL AND tpsd.status_at_send = 'damaged')";
+    }
+
+    /** The piece-status predicate of a location-scoped count: the main warehouse (and "All locations") count
+     *  'available'; any other location what is physically there and good. */
+    static String atLocationPredicate(String p, boolean otherLocation) {
+        return otherLocation
+            ? p + ".status::text IN " + AT_OTHER_LOCATION_STATUSES_SQL + " AND NOT " + sentDamagedOpenSql(p)
+            : p + ".status = 'available'::piece_status";
+    }
+
     public record StockVariant(
         String id, String title, String sku, BigDecimal price,
         long onHand, Long committed, Long available, String shopifySync) {}
@@ -146,9 +164,6 @@ public class InventoryStockController {
             boolean otherLocation = locationId != null && !Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT is_fulfillment FROM locations WHERE id = ? AND tenant_id = ?",
                 Boolean.class, locationId, tenantId));
-            String pieceStatusPredicate = otherLocation
-                ? "status::text IN " + AT_OTHER_LOCATION_STATUSES_SQL
-                : "status = 'available'::piece_status";
             // Warehouse places S5 — the place filter (a chosen location only): only pieces in that place.
             PlaceFilter place = placeFilter(tenantId, locationId, placeId, noPlace);
 
@@ -211,7 +226,7 @@ public class InventoryStockController {
 
             String sql = "WITH avail AS (" +
                 "SELECT p.variant_id, COUNT(*) AS available_count FROM pieces p " +
-                "WHERE p.tenant_id = ? AND p." + pieceStatusPredicate + " " + availLocPredicate + " " +
+                "WHERE p.tenant_id = ? AND " + atLocationPredicate("p", otherLocation) + " " + availLocPredicate + " " +
                 "GROUP BY p.variant_id) " +
                 "SELECT DISTINCT pr.id, pr.title, pr.image_url, pr.status FROM products pr " +
                 "JOIN variants v ON v.product_id = pr.id " +
@@ -267,7 +282,7 @@ public class InventoryStockController {
                     var ps = con.prepareStatement(
                         "SELECT variant_id, COUNT(*) AS on_hand FROM pieces " +
                         "WHERE tenant_id = ? AND current_location_id = ? " +
-                        "  AND " + pieceStatusPredicate + " AND variant_id = ANY(?) " +
+                        "  AND " + atLocationPredicate("pieces", otherLocation) + " AND variant_id = ANY(?) " +
                         (place == null ? "" : "  AND " + place.sql("pieces")) +
                         "GROUP BY variant_id");
                     ps.setObject(1, tenantId);
@@ -361,7 +376,10 @@ public class InventoryStockController {
     // ═══════════════════════════════════════════════════════════════════════
 
     /** available is null for a non-main location — see AT_OTHER_LOCATION_STATUSES_SQL. */
-    public record LocationStock(String locationId, String locationName, Long available, long onHand) {}
+    public record LocationStock(String locationId, String locationName, Long available, long onHand,
+                                /** B3: damaged pieces there (a non-main location only) — absent when 0. */
+                                @com.fasterxml.jackson.annotation.JsonInclude(
+                                    com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) long damaged) {}
 
     public record VariantMovement(
         String id, String triggerType, Integer delta, String status,
@@ -404,14 +422,21 @@ public class InventoryStockController {
             List<LocationStock> locations = jdbc.query(
                 """
                 SELECT l.id, l.name, l.is_fulfillment,
-                       COALESCE(CASE WHEN l.is_fulfillment THEN cnt.available ELSE cnt.at_location END, 0) AS on_hand
+                       COALESCE(CASE WHEN l.is_fulfillment THEN cnt.available ELSE cnt.at_location END, 0) AS on_hand,
+                       COALESCE(CASE WHEN l.is_fulfillment THEN 0 ELSE cnt.damaged END, 0) AS damaged
                 FROM locations l
                 LEFT JOIN (
                     SELECT current_location_id,
                            COUNT(*) FILTER (WHERE status = 'available'::piece_status) AS available,
-                           COUNT(*) AS at_location
-                    FROM pieces
-                    WHERE tenant_id = ? AND variant_id = ? AND status::text IN """ + AT_OTHER_LOCATION_STATUSES_SQL + """
+                           COUNT(*) FILTER (WHERE """ + " " + atLocationPredicate("pc", true) + " " + """
+                           ) AS at_location,
+                           COUNT(*) FILTER (WHERE status = 'damaged'::piece_status
+                                              OR (status = 'out_on_transfer'::piece_status AND """ + " " + sentDamagedOpenSql("pc") + " " + """
+                                              )) AS damaged
+                    FROM pieces pc
+                    WHERE tenant_id = ? AND variant_id = ?
+                      AND (status::text IN """ + " " + AT_OTHER_LOCATION_STATUSES_SQL + " " + """
+                           OR status = 'damaged'::piece_status)
                     GROUP BY current_location_id
                 ) cnt ON cnt.current_location_id = l.id
                 WHERE l.tenant_id = ?
@@ -420,7 +445,7 @@ public class InventoryStockController {
                 (rs, i) -> {
                     long onHand = rs.getLong("on_hand");
                     return new LocationStock(rs.getString("id"), rs.getString("name"),
-                        rs.getBoolean("is_fulfillment") ? onHand : null, onHand);
+                        rs.getBoolean("is_fulfillment") ? onHand : null, onHand, rs.getLong("damaged"));
                 },
                 tenantId, variantId, tenantId);
 

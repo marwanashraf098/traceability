@@ -113,14 +113,38 @@ public class TransferService {
     private static final String GENERIC_UNAVAILABLE_AR =
         "هذا الإجراء غير متاح لعملية النقل هذه حاليًا. حدّث الصفحة.";
 
-    /** Damaged pieces on transfers (B1, 2026-12-01): only a "send out and back" transfer takes a damaged piece. */
+    /** Damaged pieces on transfers (B1 + B3, 2026-12-01): a "send out and back" transfer and a one-way move take a
+     *  damaged piece; a bazar never does. */
     static final String PIECE_DAMAGED = "PIECE_DAMAGED";
     private static final ScanOutResult DAMAGED_NOT_TO_BAZAR = ScanOutResult.rejected(PIECE_DAMAGED,
         "This piece is damaged — damaged pieces can't go to a bazar.",
         "هذه القطعة تالفة — لا يمكن إرسال القطع التالفة إلى البازار.");
-    private static final ScanOutResult DAMAGED_NOT_ONE_WAY = ScanOutResult.rejected(PIECE_DAMAGED,
-        "Damaged pieces can't be moved one-way yet — use Send out and back.",
-        "لا يمكن نقل القطع التالفة نقلًا نهائيًا بعد — استخدم «إرسال واسترجاع».");
+    /** A bring-back takes its pieces through returnScanOut (which takes a damaged piece moved there one-way), never
+     *  through the send-out scan. */
+    private static final ScanOutResult DAMAGED_NOT_ON_THIS_TRANSFER = ScanOutResult.rejected(PIECE_DAMAGED,
+        "This piece is damaged — it can't be added to this transfer.",
+        "هذه القطعة تالفة — لا يمكن إضافتها إلى عملية النقل هذه.");
+
+    /** B3 (approved 2026-12-01): the event of a piece that LEFT DAMAGED on a one-way move, when the move closes —
+     *  out_on_transfer → damaged at the destination (never transferred_out). */
+    static final String MOVED_DAMAGED_EVENT = "moved_damaged";
+
+    /**
+     * B3 (approved 2026-12-01) — THE rule for "a damaged piece a one-way move took to another location": damaged, at a
+     * location that isn't the main warehouse, and its latest transfer row is a closed one-way move ('relocated',
+     * relocate_out) TO that location that it left damaged. The bring-back scan (returnScanOut), the bring-back picker
+     * and Lookup's "Damaged · location" all use it. {@code p} is the pieces alias.
+     */
+    public static String movedDamagedHereSql(String p) {
+        return "(" + p + ".status = 'damaged' " +
+            "AND EXISTS (SELECT 1 FROM locations lmd WHERE lmd.id = " + p + ".current_location_id " +
+            "            AND lmd.tenant_id = " + p + ".tenant_id AND NOT lmd.is_fulfillment) " +
+            "AND (SELECT tpmd.status_at_send = 'damaged' AND tpmd.outcome = 'relocated' " +
+            "            AND tmd.transfer_mode = 'relocate_out' AND tmd.destination_location_id = " + p + ".current_location_id " +
+            "     FROM transfer_pieces tpmd JOIN transfers tmd ON tmd.id = tpmd.transfer_id AND tmd.tenant_id = tpmd.tenant_id " +
+            "     WHERE tpmd.piece_id = " + p + ".id AND tpmd.tenant_id = " + p + ".tenant_id " +
+            "     ORDER BY tpmd.created_at DESC, tpmd.id DESC LIMIT 1) IS TRUE)";
+    }
 
     /** Existing 5-arg signature, unchanged — every pre-Relocate caller keeps compiling and
      *  keeps creating ordinary round-trip transfers with no behavior change. */
@@ -317,9 +341,10 @@ public class TransferService {
         String transferType          = (String) transfer.get("transfer_type");
 
         // 2–3. The piece, refused exactly as before (shared with the bazar top-up list — resolveSendPiece). A damaged
-        //      piece (B1, 2026-12-01) only on a "send out and back" transfer: a bazar or a one-way move refuses it.
+        //      piece (B1 + B3, 2026-12-01) on a "send out and back" transfer or a one-way move; a bazar refuses it.
+        String sendMode = (String) transfer.get("transfer_mode");
         ScanOutResult damagedRefusal = bazarCaller ? DAMAGED_NOT_TO_BAZAR
-            : "round_trip".equals(transfer.get("transfer_mode")) ? null : DAMAGED_NOT_ONE_WAY;
+            : ("round_trip".equals(sendMode) || "relocate_out".equals(sendMode)) ? null : DAMAGED_NOT_ON_THIS_TRANSFER;
         SendPiece sp = resolveSendPiece(tenantId, barcode, damagedRefusal);
         if (sp.rejected() != null) return sp.rejected();
         String pieceId   = sp.pieceId();
@@ -1295,8 +1320,12 @@ public class TransferService {
         UUID   pieceLocationId = (UUID) piece.get("current_location_id");
 
         // 3. WRONG_STATUS: piece must be transferred_out (the terminal Relocate close leaves
-        //    it in — not 'available', which is scanOut()'s precondition, not this one's).
-        if (!"transferred_out".equals(status)) {
+        //    it in — not 'available', which is scanOut()'s precondition, not this one's). B3 (2026-12-01): or a damaged
+        //    piece a one-way move took there (movedDamagedHereSql) — it comes back as "left damaged" (status_at_send).
+        boolean movedDamaged = "damaged".equals(status) && Boolean.TRUE.equals(jdbc.queryForObject(
+            "SELECT " + movedDamagedHereSql("p") + " FROM pieces p WHERE p.id = ? AND p.tenant_id = ?",
+            Boolean.class, pieceId, tenantId));
+        if (!"transferred_out".equals(status) && !movedDamaged) {
             return ScanOutResult.rejected("WRONG_STATUS",
                 "Piece is not transferred_out (status: " + status + ")",
                 "القطعة ليست في حالة النقل النهائي (الحالة الحالية: " + status + ")");
@@ -1326,10 +1355,13 @@ public class TransferService {
         //    why this must be a plain JdbcTemplate call in this method body, not a call into
         //    another @Transactional bean).
         try {
+            // B3: a damaged piece leaves "damaged" (status_at_send) — the reconcile then decides it exactly as B2
+            // (Back good → Back to good's Shopify decision; Still damaged → no write). A transferred_out piece: NULL,
+            // exactly as before.
             jdbc.update(
-                "INSERT INTO transfer_pieces (id, tenant_id, transfer_id, line_id, piece_id, from_location_id) " +
-                "VALUES (gen_random_uuid(), ?, ?, ?, ?, ?)",
-                tenantId, transferId, lineId, pieceId, pieceLocationId);
+                "INSERT INTO transfer_pieces (id, tenant_id, transfer_id, line_id, piece_id, from_location_id, status_at_send) " +
+                "VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, ?)",
+                tenantId, transferId, lineId, pieceId, pieceLocationId, movedDamaged ? "damaged" : null);
         } catch (DuplicateKeyException e) {
             return ScanOutResult.rejected("ALREADY_ON_TRANSFER",
                 "Piece was claimed by a concurrent scan",
@@ -1338,9 +1370,17 @@ public class TransferService {
 
         // 7. Transition transferred_out → out_on_transfer — the one legal exit from
         //    terminal. Left uncaught by design, same reasoning as scanOut()'s step 6.
-        ledger.transition(pieceId, PieceStatus.TRANSFERRED_OUT, PieceStatus.OUT_ON_TRANSFER,
-            "return_transfer_out", actorUserId,
-            new TransitionContext(null, null, destinationLocationId, null, transferMeta(transferId, transferType, viaPhone, null)));
+        //    B3 (approved 2026-12-01): a damaged piece moved there one-way → damaged → out_on_transfer, the ledger
+        //    edge's second named caller (the first is claimAndSend).
+        if (movedDamaged) {
+            ledger.transition(pieceId, PieceStatus.DAMAGED, PieceStatus.OUT_ON_TRANSFER,
+                "return_transfer_out", actorUserId,
+                new TransitionContext(null, null, destinationLocationId, null, withSentDamaged(transferMeta(transferId, transferType, viaPhone, null))));
+        } else {
+            ledger.transition(pieceId, PieceStatus.TRANSFERRED_OUT, PieceStatus.OUT_ON_TRANSFER,
+                "return_transfer_out", actorUserId,
+                new TransitionContext(null, null, destinationLocationId, null, transferMeta(transferId, transferType, viaPhone, null)));
+        }
 
         // 8. Explicit location update — transition() does not touch current_location_id
         //    (same pattern as scanOut()). The piece is physically still at B until it's
@@ -1354,7 +1394,8 @@ public class TransferService {
             "UPDATE transfer_lines SET qty_out = qty_out + 1 WHERE id = ? RETURNING qty_out",
             Integer.class, lineId);
 
-        return ScanOutResult.success(pieceId, barcode, variantId, lineId, qtyOut);
+        ScanOutResult ok = ScanOutResult.success(pieceId, barcode, variantId, lineId, qtyOut);
+        return movedDamaged ? ok.markSentDamaged() : ok;
     }
 
     // ── Return piece picker (FR-22.11 / B2) ─────────────────────────────────
@@ -1365,15 +1406,20 @@ public class TransferService {
     @Transactional(readOnly = true)
     public List<Map<String, Object>> listReturnablePieces(UUID sourceLocationId) {
         UUID tenantId = TenantContext.require();
-        return jdbc.queryForList(
+        // B3 (2026-12-01): also the damaged pieces a one-way move took there (movedDamagedHereSql), marked damaged.
+        List<Map<String, Object>> rows = jdbc.queryForList(
             "SELECT p.id, p.barcode, p.short_code, p.variant_id, v.sku, v.title AS variant_title, " +
-            "       pr.title AS product_title " +
+            "       pr.title AS product_title, (p.status = 'damaged') AS damaged " +
             "FROM pieces p " +
             "JOIN variants v  ON v.id  = p.variant_id " +
             "JOIN products pr ON pr.id = v.product_id " +
-            "WHERE p.status = 'transferred_out' AND p.current_location_id = ? AND p.tenant_id = ? " +
+            "WHERE (p.status = 'transferred_out' OR " + movedDamagedHereSql("p") + ") " +
+            "  AND p.current_location_id = ? AND p.tenant_id = ? " +
             "ORDER BY pr.title ASC, v.title ASC",
             sourceLocationId, tenantId);
+        // The key is present only on a damaged piece — every other row is exactly as before.
+        for (Map<String, Object> r : rows) if (!Boolean.TRUE.equals(r.get("damaged"))) r.remove("damaged");
+        return rows;
     }
 
     // ── Mark as sent ─────────────────────────────────────────────────────────
@@ -2131,12 +2177,22 @@ public class TransferService {
 
         // FIFO claim: lock every outstanding row on this transfer — mirrors
         // classifyShortfall()'s FOR UPDATE shape.
-        List<String> pieceIds = jdbc.query(
-            "SELECT piece_id FROM transfer_pieces " +
+        List<String> pieceIds = new ArrayList<>();
+        // B3: the pieces that LEFT DAMAGED (status_at_send), with where each left from (recorded at scan-out).
+        Map<String, UUID> leftDamaged = new LinkedHashMap<>();
+        jdbc.query(
+            "SELECT piece_id, status_at_send, from_location_id FROM transfer_pieces " +
             "WHERE transfer_id = ? AND tenant_id = ? AND outcome IS NULL " +
             "ORDER BY created_at ASC FOR UPDATE",
-            (rs, rowNum) -> rs.getString("piece_id"),
+            (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
+                pieceIds.add(rs.getString("piece_id"));
+                if ("damaged".equals(rs.getString("status_at_send"))) {
+                    leftDamaged.put(rs.getString("piece_id"), rs.getObject("from_location_id", UUID.class));
+                }
+            },
             transferId, tenantId);
+        UUID toLocationId = leftDamaged.isEmpty() ? null : jdbc.queryForObject(
+            "SELECT destination_location_id FROM transfers WHERE id = ? AND tenant_id = ?", UUID.class, transferId, tenantId);
 
         for (String pieceId : pieceIds) {
             // Write #1 — NOT optional (see method javadoc): frees the one-active-transfer
@@ -2147,6 +2203,18 @@ public class TransferService {
                 "WHERE transfer_id = ? AND piece_id = ? AND outcome IS NULL",
                 actorUserId, transferId, pieceId);
 
+            // B3 (approved 2026-12-01): a piece that LEFT DAMAGED is never transferred_out — it stays damaged at the
+            // destination (out_on_transfer → damaged, the existing edge; its location is already the destination since
+            // the scan). Event moved_damaged, no vendor attribution, no Shopify write (Main's damaged bucket keeps the
+            // unit — an accepted v1 gap). Every piece that left good: exactly as before.
+            if (leftDamaged.containsKey(pieceId)) {
+                ledger.transition(pieceId, PieceStatus.OUT_ON_TRANSFER, PieceStatus.DAMAGED,
+                    MOVED_DAMAGED_EVENT, actorUserId,
+                    new TransitionContext(null, null, null, null,
+                        movedDamagedMeta(transferId, leftDamaged.get(pieceId), toLocationId)));
+                jdbc.update("UPDATE pieces SET condition = 'damaged' WHERE id = ? AND tenant_id = ?", pieceId, tenantId);
+                continue;
+            }
             // Write #2 — the un-pickable terminal transition. Left uncaught by design (same
             // reasoning as every other call site in this class): the FOR UPDATE lock above
             // already gives this call exclusive access to the piece row for the duration of
@@ -2168,6 +2236,17 @@ public class TransferService {
         }
         // Issue 2: a permanent move is "sent" when it closes — same claim as markSent.
         shopifySync.claimSend(tenantId, transferId);
+    }
+
+    /** B3: transfer_id (the departure rule sees through the move's legs by it) + where it went from / to. */
+    private String movedDamagedMeta(UUID transferId, UUID fromLocationId, UUID toLocationId) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("transfer_id", transferId.toString());
+        m.put("verified", true);
+        m.put("reconciliation", "one_shot");
+        if (fromLocationId != null) m.put("from_location_id", fromLocationId.toString());
+        if (toLocationId != null) m.put("to_location_id", toLocationId.toString());
+        return writeJson(m);
     }
 
     private String relocatedOutMeta(UUID transferId) {

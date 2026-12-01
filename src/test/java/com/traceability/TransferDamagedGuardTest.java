@@ -13,9 +13,10 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Damaged pieces on transfers (B1, approved by Marawan 2026-12-01) — the ledger edge damaged → out_on_transfer has ONE
- * caller, TransferService.claimAndSend (source scan of src/main/java), which writes transfer_pieces.status_at_send in
- * the same transaction. And status_at_send is written only there.
+ * Damaged pieces on transfers (B1, approved by Marawan 2026-12-01; B3 2026-12-01) — the ledger edge damaged →
+ * out_on_transfer has exactly TWO named callers (source scan of src/main/java): TransferService.claimAndSend (the send)
+ * and TransferService.returnScanOut (B3: a bring-back of a piece moved damaged one-way), each writing
+ * transfer_pieces.status_at_send in the same transaction. And status_at_send is written only by those two.
  */
 class TransferDamagedGuardTest {
 
@@ -41,30 +42,35 @@ class TransferDamagedGuardTest {
     }
 
     @Test
-    void g2_theEdge_hasOneCaller_insideClaimAndSend() throws IOException {
+    void g2_theEdge_hasTwoCallers_claimAndSend_and_returnScanOut() throws IOException {
         assertThat(filesMatching(EDGE)).containsExactly("TransferService.java");
         String src = Files.readString(Path.of("src/main/java/com/traceability/inventory/TransferService.java"));
         Matcher m = EDGE.matcher(src);
-        int n = 0;
-        while (m.find()) {
-            n++;
-            // The enclosing method is the claimAndSend overload that takes sentDamaged.
-            int method = src.lastIndexOf("private Claimed claimAndSend(", m.start());
-            assertThat(method).as("the edge is used inside claimAndSend").isGreaterThan(0);
-            String between = src.substring(method, m.start());
-            assertThat(between).as("no other method starts between claimAndSend and the edge")
-                .doesNotContainPattern("\\n    (private|public|protected|static)[^\\n]*\\(");
-            assertThat(between).contains("boolean sentDamaged");
-        }
-        assertThat(n).isEqualTo(1);
+        List<String> callers = new java.util.ArrayList<>();
+        while (m.find()) callers.add(enclosingMethod(src, m.start()));
+        assertThat(callers).containsExactly("claimAndSend", "returnScanOut");
+        // claimAndSend: the overload that takes sentDamaged.
+        int send = src.lastIndexOf("private Claimed claimAndSend(", src.indexOf("PieceStatus.DAMAGED, PieceStatus.OUT_ON_TRANSFER"));
+        assertThat(src.substring(send, src.indexOf("PieceStatus.DAMAGED, PieceStatus.OUT_ON_TRANSFER"))).contains("boolean sentDamaged");
+    }
+
+    /** The name of the method declaration that encloses {@code at} (the last declaration line starting before it). */
+    private static String enclosingMethod(String src, int at) {
+        Matcher decl = Pattern.compile("\\n    (?:private|public|protected|static)[^\\n=;]*?\\s(\\w+)\\(").matcher(src.substring(0, at));
+        String name = null;
+        while (decl.find()) name = decl.group(1);
+        return name;
     }
 
     @Test
-    void g3_statusAtSend_writtenOnlyByClaimAndSend() throws IOException {
+    void g3_statusAtSend_writtenOnlyByClaimAndSend_andReturnScanOut() throws IOException {
         assertThat(filesMatching(Pattern.compile("(?i)INSERT\\s+INTO\\s+transfer_pieces[^;]*status_at_send|SET\\s+status_at_send")))
             .containsExactly("TransferService.java");
         String src = Files.readString(Path.of("src/main/java/com/traceability/inventory/TransferService.java"));
-        assertThat(Pattern.compile("status_at_send, created_at").matcher(src).results().count()).isEqualTo(1);
+        Matcher w = Pattern.compile("INSERT INTO transfer_pieces \\([^)]*status_at_send").matcher(src);
+        List<String> writers = new java.util.ArrayList<>();
+        while (w.find()) writers.add(enclosingMethod(src, w.start()));
+        assertThat(writers).containsExactly("claimAndSend", "returnScanOut");
         assertThat(src).doesNotContainPattern("(?i)SET\\s+status_at_send");
     }
 }

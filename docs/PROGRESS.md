@@ -4,6 +4,32 @@
 
 ## Current state
 
+**Damaged pieces on one-way moves — B3 (2026-12-01; branch `feat/transfer-damaged-oneway` from origin/main 174e358b,
+worktree ../traceability-transfer-oneway; NO migration (uses V252's status_at_send); approved by Marawan 2026-12-01;
+NOT merged, NOT deployed).**
+- **Send:** a one-way move (relocate_out) takes a damaged piece like B1 (claimAndSend, status_at_send 'damaged', out of the
+  −N as `sent_damaged`, out of away_counted). A bazar still refuses. A bring-back's send-out scan path (scanOut on a
+  relocate_return) refuses a damaged piece ("can't be added to this transfer") — bring-backs go through returnScanOut.
+- **Close:** `closeOneWay` → pieces that left damaged go out_on_transfer → damaged AT THE DESTINATION (event
+  `moved_damaged` — new name, no existing event fit: `condemned_at_vendor` carries vendor blame, `transfer_returned_damaged`
+  means "back at Main"; metadata transfer_id + from_location_id + to_location_id; no attributed_to; condition damaged;
+  outcome 'relocated'). Good pieces unchanged. No Shopify write (accepted v1 gap: Main's damaged bucket keeps the unit).
+- **One rule:** `TransferService.movedDamagedHereSql` — bring-back scan + picker (`damaged` key), Lookup `damagedAway`
+  ("Damaged · location"), Back to good's refusal there (409 — not asked for in the brief: Back to good at another location
+  would make it available somewhere nothing picks from; bring it back first).
+- **Bring back:** `returnScanOut` is the edge's second named caller (damaged → out_on_transfer, status_at_send 'damaged'),
+  so its reconcile is B2's unchanged (Back good → claimPieceRestore; Still damaged → damaged at Main, no write).
+- **Stock by location:** `InventoryStockController.atLocationPredicate` — a piece out on a trip it left damaged (B1 round
+  trip too) is never "At location" good stock; breakdown `damaged` (present when > 0) counts it + the damaged pieces there.
+- **Main reconcile:** target unchanged and correct (a damaged piece elsewhere is neither custody nor away). Report-only
+  side effect: `traced_damaged` counts damaged at Main only, so the variant reads `damaged_only` (Shopify's bucket 1,
+  Traced 0) while the unit is away — the accepted gap, no write. Same during a B1 round trip of a damaged piece.
+- **Tests:** TransferDamagedOneWayTest o1–o8 (8 backend reverts: 7 red as intended; dropping transfer_id from
+  moved_damaged stays green — the close lands on 'damaged', which the departure walk passes through anyway; the send
+  leg's transfer_id is the load-bearing one, B2-tested). Edited: TransferDamagedGuardTest g2 / g3 (two callers / writers),
+  TransferDamagedTest s3 (refusal → takes it). Frontend transferDamagedOneWay.test.tsx ow1–ow7 (4 UI reverts red),
+  browser layout test (Chromium + WebKit, EN + AR).
+
 **Merge exchange requests S1 + S2 + close fixes A/B/C (ClickUp 123ru7v3ptb / 123ru7v3ptc; 2026-12-01; branch
 `feat/merge-exchange-requests` from origin/main 7ef3bdc7, worktree ../traceability-merge-exchanges; MIGRATION V253 (renumbered from V252 —
 feat/transfer-damaged merged V252 first; prod at V251, the next deploy applies V252 then V253); PR #11, rebased onto

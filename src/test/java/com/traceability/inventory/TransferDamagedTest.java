@@ -44,7 +44,8 @@ import static org.mockito.Mockito.*;
  *   s1  send out and back takes a damaged piece: damaged → out_on_transfer, status_at_send 'damaged', sentDamaged in
  *       the answer, the send event marked sent_damaged; a good piece is 'available'
  *   s2  a bazar refuses a damaged piece (scan, top-up list, top-up send of a piece damaged after listing)
- *   s3  a one-way move refuses a damaged piece
+ *   s3  a one-way move takes a damaged piece (B3, 2026-12-01 — it refused it before); its close is
+ *       TransferDamagedOneWayTest
  *   s4  remove mode: a damage-move piece and an inspection-damaged piece are NOT in the −N (payload.excluded
  *       sent_damaged); only the good piece is decremented. All damaged → skipped 'sent_damaged', no call. Leave mode
  *       → nothing.
@@ -190,17 +191,15 @@ class TransferDamagedTest {
     // ── s3 ────────────────────────────────────────────────────────────────────
 
     @Test
-    void s3_oneWayMoveRefusesDamaged() throws Exception {
+    void s3_oneWayMoveTakesDamaged() throws Exception {
         T t = tenant("s3");
         String d = damagedByLookup(t, t.shirt());
         UUID tr = create(t, "relocate_out");
         TransferService.ScanOutResult r = scanOut(t, tr, d);
-        assertThat(r.success()).isFalse();
-        assertThat(r.code()).isEqualTo("PIECE_DAMAGED");
-        assertThat(r.messageEn()).isEqualTo("Damaged pieces can't be moved one-way yet — use Send out and back.");
-        assertThat(r.messageAr()).contains("إرسال واسترجاع");
-        assertThat(pieceStatus(d)).isEqualTo("damaged");
-        assertThat(count("SELECT COUNT(*) FROM transfer_pieces WHERE transfer_id = ?", tr)).isZero();
+        assertThat(r.success()).isTrue();
+        assertThat(r.sentDamaged()).isTrue();
+        assertThat(pieceStatus(d)).isEqualTo("out_on_transfer");
+        assertThat(statusAtSend(tr, d)).isEqualTo("damaged");
     }
 
     // ── s4 ────────────────────────────────────────────────────────────────────
