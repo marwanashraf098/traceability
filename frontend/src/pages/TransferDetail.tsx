@@ -251,7 +251,16 @@ export default function TransferDetail() {
                       </td>
                       <td className="tbl-cell text-primary">{line.qty_out}</td>
                       <td className="tbl-cell text-muted">{line.qty_returned_good}</td>
-                      <td className="tbl-cell text-muted">{line.qty_condemned}</td>
+                      {/* B2: pieces that left damaged and came back still damaged sit inside qty_condemned (for the
+                          balance) but are not condemned — shown apart, never as a vendor loss. */}
+                      <td className="tbl-cell text-muted" data-testid={`detail-condemned-${line.id}`}>
+                        {line.qty_condemned - (line.qty_still_damaged ?? 0)}
+                        {!!line.qty_still_damaged && (
+                          <span className="block text-caption text-warning-text" data-testid={`detail-still-damaged-${line.id}`}>
+                            {t('transfers.detail.stillDamagedCount', { count: line.qty_still_damaged })}
+                          </span>
+                        )}
+                      </td>
                       <td className="tbl-cell text-muted">{line.qty_sold}</td>
                       <td className="tbl-cell text-muted">{line.qty_lost}</td>
                       <td className={`tbl-cell font-semibold ${lineOutstanding > 0 ? 'text-warning' : 'text-success'}`}>{lineOutstanding}</td>

@@ -298,11 +298,15 @@ public class StockAnalyticsService {
                COALESCE(SUM(v.price) FILTER (WHERE p.status = 'available' AND a.age BETWEEN 61 AND 90), 0) AS v3,
                COALESCE(SUM(v.price) FILTER (WHERE p.status = 'available' AND a.age > 90), 0)         AS v4,
                COUNT(*) FILTER (WHERE p.status = 'on_hold')                                            AS on_hold,
-               COUNT(*) FILTER (WHERE p.status = 'damaged')                                            AS damaged,
-               SUM(v.unit_cost) FILTER (WHERE p.status = 'damaged' AND v.unit_cost > 0)        AS damaged_cost,
-               COUNT(*) FILTER (WHERE p.status = 'damaged' AND v.unit_cost > 0)                AS damaged_costed
+               COUNT(*) FILTER (WHERE p.status = 'damaged' OR sd.sent_damaged)                        AS damaged,
+               SUM(v.unit_cost) FILTER (WHERE (p.status = 'damaged' OR sd.sent_damaged) AND v.unit_cost > 0) AS damaged_cost,
+               COUNT(*) FILTER (WHERE (p.status = 'damaged' OR sd.sent_damaged) AND v.unit_cost > 0) AS damaged_costed
         FROM pieces p
         JOIN variants v ON v.id = p.variant_id
+        -- B1 (2026-12-01): a piece out on a transfer it LEFT DAMAGED stays on the damaged-at-cost line (never sellable).
+        CROSS JOIN LATERAL (SELECT p.status = 'out_on_transfer' AND EXISTS (SELECT 1 FROM transfer_pieces tp
+            WHERE tp.piece_id = p.id AND tp.tenant_id = p.tenant_id AND tp.outcome IS NULL
+              AND tp.status_at_send = 'damaged') AS sent_damaged) sd
         CROSS JOIN LATERAL (SELECT floor(EXTRACT(EPOCH FROM (?::timestamptz - p.created_at)) / 86400)::int AS age) a
         WHERE p.tenant_id = ?
         """;

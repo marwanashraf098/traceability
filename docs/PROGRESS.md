@@ -4,6 +4,45 @@
 
 ## Current state
 
+**Damaged pieces on transfers — B1 + B2 + F1 (2026-12-01; branch `feat/transfer-damaged` FROM
+`fix/reconcile-damaged-bucket`, worktree ../traceability-transfer-damaged; MIGRATION V252 (the unpushed
+merge-exchange-requests worktree ALSO uses V252 — whichever merges second renumbers; MigrationVersionGuardTest forbids
+a gap, so V253 with no V252 fails; prod max 251); approved by Marawan 2026-12-01; NOT merged,
+NOT deployed — merge order: fix/reconcile-damaged-bucket first).**
+- **V252:** `transfer_pieces.status_at_send` (CHECK available | damaged, NULL = before V252) + outcome CHECK gains
+  `returned_damaged`. No RLS change (table already ENABLE + FORCE, plain grants).
+- **Ledger:** `damaged:out_on_transfer`, one caller `TransferService.claimAndSend` (the full overload, `sentDamaged`),
+  which writes status_at_send. Still 2 definitions + 1 delegation + 4 calls (BazarSetupSendTest.g2 unchanged).
+- **Scan-out:** `resolveSendPiece(…, damagedRefusal)` — round_trip takes it (`ScanOutResult.sentDamaged`, NON_DEFAULT);
+  bazar (scan, top-up list) and one-way refuse `PIECE_DAMAGED` (EN + AR); the top-up SEND names pieces damaged since listing.
+  Count / receipt sends unchanged (available-only SQL).
+- **Shopify send:** `TransferShopifySync.claim` leaves sent-damaged pieces out (payload.excluded `sent_damaged`; all
+  damaged → skipped `sent_damaged`). Leave mode unchanged (nothing).
+- **Reconcile:** Good → `backFromDamagedTrip` (location to Main first, `claimPieceRestore(piece, transferId)`, ledger →
+  available, condition good, reason "Returned good from transfer to <destination> (<id8>)"), never onTransferReturn.
+  Damaged → `returned_damaged` / `transfer_returned_damaged`, no attributed_to, qty_condemned +1. Normal condemned (scan
+  and shortfall) now sets condition damaged. Shortfall: Sold / Condemned refused (`SHORTFALL_SENT_DAMAGED`) beyond the
+  good pieces; Lost takes damaged first; order sold → lost → condemned kept (a line with no damaged piece resolves the
+  same pieces as before).
+- **Rules:** `PieceShopifyRules.departure()` skips the two legs of a trip whose row says damaged; `reach()` treats a piece
+  out on such a trip as damaged (latest transfer row — the reconcile resolves the row just before asking).
+  `MainReconcileRules` away_p excludes them; `StockAnalyticsService` damaged line includes them; Lookup `sentDamaged`
+  + phrase `transfer_returned_damaged`; detail lines `qty_sent_damaged` / `outstanding_sent_damaged` / `qty_still_damaged`.
+- **F1:** scan-out Damaged badge (via useScanner's existing `data`, the hook untouched); reconcile badge "N sent
+  damaged", hint, toggle Good / Damaged when any line was sent damaged, Lost-only cells when every outstanding piece of
+  a line left damaged, scan labels Back good / Still damaged; Lookup "Out on Transfer · sent damaged". EN + AR.
+- **InventoryStockController:** unchanged — available at a non-main location is already null; a damaged piece out on a
+  round trip counts in that location's "At location" (it is physically there). One-way refused, so no transferred_out
+  damaged piece exists.
+- **Repair script:** `scripts/ops/2026-12-01-damaged-condition-repair.sql` (dry run; `-v apply=yes`). Prod count
+  2026-12-01 (read-only): Nuvira 54, storm-eg 3, marwan 2, Traced Demo Store 2 = 61. NOT run. Note: DemoSeeder.reseed
+  recreates the demo's condemned pieces with condition good (fixture; not changed).
+- **Tests:** TransferDamagedTest s1–s12, TransferDamagedGuardTest g1–g3, DamagedConditionRepairScriptTest c1–c2;
+  frontend transferDamaged.test.tsx td1–td5, transferDamagedLayout.browser.test.tsx (Chromium + WebKit, EN + AR).
+  Existing tests edited: only MigrationSmokeTest (250 → 251) and NotTracedBackfillTest (195 → 196), pre-approved.
+- **Follow-up:** the reconcile table's "Condemned (not returned)" column HEADER stays (cells read "Sent damaged — Lost
+  only"); B3 (one-way moves of damaged pieces) not started.
+
 **Main reconcile — Shopify's damaged bucket (2026-12-01; branch `fix/reconcile-damaged-bucket` from origin/main
 7ef3bdc7, worktree ../traceability-reconcile-damaged; NO migration; approved by Marawan 2026-12-01; NOT merged, NOT
 deployed — merges BEFORE feat/transfer-damaged).**

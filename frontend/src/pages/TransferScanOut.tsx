@@ -6,7 +6,7 @@ import { usePhoneScanTarget } from '../phone/usePhoneScanTarget'
 import { PhoneScanButton } from '../phone/PhoneScanButton'
 import { ScanShell } from '../components/ScanShell'
 import { PageTour, TourHelpButton } from '../tours/TourCard'
-import { Button, Spinner } from '../components/ui'
+import { Badge, Button, Spinner } from '../components/ui'
 import {
   getTransfer, getVariantPickPlaces, scanOutTransferPiece, returnScanOutTransferPiece, TransferDetail, TransferLine,
   VariantPickPlaces,
@@ -101,7 +101,10 @@ export default function TransferScanOut({ bazar }: { bazar?: BazarScanOutTarget 
         // the scan response alone doesn't carry a variant display name for a
         // line that was just created by this very scan.
         await load()
-        return { success: true, label: `${t('transfers.scanOut.progress')}: ${result.qtyOut}` }
+        // B1: a damaged piece left on a "send out and back" transfer — the line shows a Damaged badge.
+        const sentDamaged = 'sentDamaged' in result && result.sentDamaged === true
+        return { success: true, label: `${t('transfers.scanOut.progress')}: ${result.qtyOut}`,
+          ...(sentDamaged ? { data: { sentDamaged: true } } : {}) }
       }
 
       // Rejected — render the backend's own bilingual message verbatim, never
@@ -272,6 +275,9 @@ export default function TransferScanOut({ bazar }: { bazar?: BazarScanOutTarget 
                 >
                   <span className="font-mono text-small text-primary">{entry.barcode.slice(-10)}</span>
                   <span className="flex items-center gap-2">
+                    {entry.success && (entry.data as { sentDamaged?: boolean } | undefined)?.sentDamaged && (
+                      <span data-testid="scan-damaged-badge"><Badge tone="critical" label={t('transfers.scanOut.damagedBadge')} /></span>
+                    )}
                     <span className={`text-caption ${entry.success ? 'text-success' : 'text-danger'}`}>
                       {entry.label}
                     </span>
