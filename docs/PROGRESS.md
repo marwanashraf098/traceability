@@ -203,7 +203,8 @@ don't set pieces.condition. Decisions approved 2026-12-01 → build `feat/transf
 
 **Kashier billing S2 — Kashier client, test mode, no callers (2026-12-01; branch `feat/kashier-s2-client` from
 origin/main e42374f4, worktree ../traceability-kashier-s2; NO migration; approved by Marawan 2026-12-01 with the
-real-shapes fix; merged to main, NOT deployed).** New package
+real-shapes fix; merged to main 7ef3bdc7; **Deployed 2026-12-01** ~02:30 Cairo — post-deploy DB check clean: Flyway
+still V251 (no migration), 0 subscriptions, jobs normal, billing off).** New package
 `billing.kashier` + config guard + tests. No endpoint, job, UI or caller from existing code; no Spring bean (S3 wires it).
 - **Config:** `KashierMode` (hosts from the mode only), `KashierConfig` (+ `problems()`), `KashierConfigPostProcessor`
   (spring.factories, after TracedEnvironmentPostProcessor). application.yml `traced.billing.kashier.*`, .env.example
@@ -271,7 +272,10 @@ real-shapes fix; merged to main, NOT deployed).** New package
   for those tenants); added KASHIER_SERVER_WEBHOOK_URL / KASHIER_MERCHANT_REDIRECT_URL (defaults from
   SHOPIFY_WEBHOOK_BASE_URL + /api/v1/billing/kashier/webhook and SHOPIFY_APP_URL + /billing/return — S3 must serve that
   webhook path) and KASHIER_CONNECT_TIMEOUT / KASHIER_READ_TIMEOUT.
-- **Next up:** deploy (Marawan) → run the contract check once a TEST secret key exists → S3.
+- **Open follow-ups:** (a) agreement `numberOfPayments` = 60 → change to Kashier's max or omit (being done in S3);
+  (b) run `KashierContractCheck` with a new TEST secret key before S4 (confirm the Kashier-Hash over "999.00");
+  (c) Kashier pending: live non-3DS enablement, webhook IPs, `session_expired` signing, decline test path.
+- **Next up:** S3.
 
 **Kashier billing S1 — billing schema (2026-11-30; branch `feat/kashier-s1-billing-schema` from origin/main 80fe5f1b,
 worktree ../traceability-kashier-s1; MIGRATION V251; approved by Marawan 2026-11-30 with two changes; merged to main, NOT deployed).** Schema + RLS +
