@@ -7,7 +7,11 @@ import java.util.List;
  * as SQL, for what Shopify's Traced Main Warehouse should hold for a variant, why a variant is not checked this run,
  * and Part 1 (fulfillments shipped from another Shopify location). Never re-derive these anywhere else.
  *
- * <h3>Target (per variant, at the tenant's main warehouse — compared with Shopify ON-HAND, never available)</h3>
+ * <h3>Target (per variant, at the tenant's main warehouse — compared with Shopify ON-HAND MINUS DAMAGED, never available)</h3>
+ * Shopify's on_hand includes its damaged bucket, which the target never counts (damaged is compared separately,
+ * report-only), so the base is {@link #comparedOnHand}: on_hand − damaged (2026-12-01, prod storm-eg 2026-11-21 — a
+ * Lookup damage move made the old on_hand comparison write −1 to available). Other unavailable states (quality_control,
+ * safety_stock, reserved) are not read and stay inside on_hand, unchanged.
  * <pre>
  *   target = MAX(0, custody_at_main + away_counted − fulfilled_from_main − fulfilled_unpicked + part1_owed
  *                   + unfulfilled_shipped)
@@ -162,6 +166,15 @@ public final class MainReconcileRules {
     public static final String P1_IN_FLIGHT_STATUSES_SQL = "('queued', 'pending', 'failed', 'failed_ambiguous')";
 
     static final String CUSTODY_SQL = "('available', 'reserved', 'packed', 'awaiting_pickup')";
+
+    /**
+     * THE base the target is compared with (2026-12-01): Shopify's on_hand at Main minus its damaged quantity. The
+     * delta, the big-change brake's on_hand and the writer's "has Shopify changed since the read" check all use it —
+     * never the raw on_hand. Damaged only: the other unavailable states stay inside on_hand.
+     */
+    static int comparedOnHand(int onHand, int damaged) {
+        return onHand - damaged;
+    }
 
     /** The order's stored fulfillments as an array (anything else → empty). */
     static String fulfillmentsSql(String orderAlias) {
