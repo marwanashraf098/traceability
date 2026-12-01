@@ -293,20 +293,29 @@ public final class PieceShopifyRules {
                      String reason, String sessionId, boolean viaDamaged, String soldEventId) {}
 
     /** The earliest event of the trailing run of events landing on a "bad" status; viaDamaged when
-     *  that run passed through 'damaged' after its entry (e.g. available → damaged → lost). */
+     *  that run passed through 'damaged' after its entry (e.g. available → damaged → lost).
+     *  B2 (approved 2026-12-01): the legs of a transfer the piece LEFT DAMAGED (its transfer_pieces row has
+     *  status_at_send = 'damaged') are seen through — damaged → out_on_transfer (the send) and out_on_transfer →
+     *  damaged (back still damaged) are skipped, so the run stays the damage it was in before the trip and a later
+     *  Back to good still finds its damage move. Only those legs: every other event (and every piece that never left
+     *  damaged) walks exactly as before. */
     static Departure departure(JdbcTemplate jdbc, UUID tenantId, String pieceId) {
-        List<Departure> events = jdbc.query(
-            "SELECT id, from_status::text, to_status::text, event_type, occurred_at, " +
-            "       metadata->>'hold_event_id', metadata->>'write_off_event_id', metadata->>'reason', " +
-            "       metadata->>'session_id', metadata->>'sold_event_id' " +
-            "FROM piece_events WHERE piece_id = ? AND tenant_id = ? ORDER BY occurred_at DESC, id DESC",
-            (rs, i) -> new Departure(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4),
+        List<Object[]> events = jdbc.query(
+            "SELECT pe.id, pe.from_status::text, pe.to_status::text, pe.event_type, pe.occurred_at, " +
+            "       pe.metadata->>'hold_event_id', pe.metadata->>'write_off_event_id', pe.metadata->>'reason', " +
+            "       pe.metadata->>'session_id', pe.metadata->>'sold_event_id', " +
+            "       EXISTS (SELECT 1 FROM transfer_pieces tp WHERE tp.piece_id = pe.piece_id AND tp.tenant_id = pe.tenant_id " +
+            "               AND tp.transfer_id::text = pe.metadata->>'transfer_id' AND tp.status_at_send = 'damaged') " +
+            "FROM piece_events pe WHERE pe.piece_id = ? AND pe.tenant_id = ? ORDER BY pe.occurred_at DESC, pe.id DESC",
+            (rs, i) -> new Object[]{new Departure(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4),
                 rs.getTimestamp(5), rs.getString(6), rs.getString(7), rs.getString(8), rs.getString(9), false,
-                rs.getString(10)),
+                rs.getString(10)), rs.getBoolean(11)},
             pieceId, tenantId);
         Departure entry = null;
         boolean damagedLater = false;
-        for (Departure e : events) {
+        for (Object[] row : events) {
+            Departure e = (Departure) row[0];
+            if ((Boolean) row[1] && damagedTripLeg(e)) continue;
             if (e.toStatus() == null || !BAD.contains(e.toStatus())) break;
             if (entry != null && "damaged".equals(entry.toStatus())) damagedLater = true;
             entry = e;
@@ -315,6 +324,13 @@ public final class PieceShopifyRules {
         return new Departure(entry.eventId(), entry.fromStatus(), entry.toStatus(), entry.eventType(),
             entry.occurredAt(), entry.holdEventId(), entry.writeOffEventId(), entry.reason(), entry.sessionId(),
             damagedLater, entry.soldEventId());
+    }
+
+    /** A leg of a transfer the piece left damaged: the send (damaged → out_on_transfer) or the return still damaged
+     *  (out_on_transfer → damaged). */
+    private static boolean damagedTripLeg(Departure e) {
+        return ("damaged".equals(e.fromStatus()) && "out_on_transfer".equals(e.toStatus()))
+            || ("out_on_transfer".equals(e.fromStatus()) && "damaged".equals(e.toStatus()));
     }
 
     /**
@@ -369,8 +385,15 @@ public final class PieceShopifyRules {
         if (p == null) throw new IllegalStateException("piece not found: " + pieceId);
         Departure d = departure(jdbc, tenantId, pieceId);
         if (d == null) return Reach.no(DEPARTURE_NOT_REACHED);
+        // B2: a piece out on a transfer it LEFT DAMAGED is still damaged as far as Shopify is concerned (the
+        // transfer took nothing out of Shopify's count) — the reconcile's Back good decides it as Back to good would.
         String currentStatus = jdbc.queryForObject(
-            "SELECT status::text FROM pieces WHERE id = ? AND tenant_id = ?", String.class, pieceId, tenantId);
+            // The piece's latest transfer row is its current trip while it is out_on_transfer (the reconcile's Back
+            // good resolves that row just before it asks — so never filter on outcome here).
+            "SELECT CASE WHEN p.status = 'out_on_transfer' AND (SELECT tp.status_at_send FROM transfer_pieces tp " +
+            "         WHERE tp.piece_id = p.id AND tp.tenant_id = p.tenant_id " +
+            "         ORDER BY tp.created_at DESC, tp.id DESC LIMIT 1) = 'damaged' THEN 'damaged' ELSE p.status::text END " +
+            "FROM pieces p WHERE p.id = ? AND p.tenant_id = ?", String.class, pieceId, tenantId);
 
         if ("return_pending_inspection".equals(d.fromStatus()) && "damaged".equals(d.toStatus())
                 && "damaged".equals(currentStatus)) {

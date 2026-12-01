@@ -23,7 +23,8 @@ import java.util.List;
  *       (compared separately, report-only), return_pending_inspection (the +1 comes at restock) and everything that
  *       left custody are not in it. Internal exchange / Lookup replacement orders never exist in Shopify: their reserved
  *       piece stays in the target (Shopify still holds it) until it leaves, when the exchange-dispatch −1 applies.</li>
- *   <li><b>away_counted</b>: a piece away from the main warehouse (out_on_transfer, or in custody at another location)
+ *   <li><b>away_counted</b>: a piece away from the main warehouse (out_on_transfer, or in custody at another location;
+ *       never one out on a transfer it LEFT DAMAGED — transfer_pieces.status_at_send, B1 2026-12-01)
  *       still counts at Main while the departure that took it from Main did not leave Shopify's count —
  *       NOT {@link TransferShopifySync#RETURN_COUNTED_SQL} (the one rule for "did this departure leave Shopify"): 'leave'
  *       mode, a skipped / exhausted / pre-V157 send, or a piece the send left out. Same verdicts as
@@ -322,6 +323,10 @@ public final class MainReconcileRules {
         "  WHERE p.tenant_id = :t " +
         "    AND (p.status = 'out_on_transfer' " +
         "         OR (p.status::text IN " + CUSTODY_SQL + " AND p.current_location_id IS DISTINCT FROM :main)) " +
+        // B1 (2026-12-01): a piece out on a transfer it LEFT DAMAGED is never in the target — damaged at Main isn't
+        // either (Shopify holds it in its damaged bucket, which the compared base already subtracts, or never counted it).
+        "    AND NOT EXISTS (SELECT 1 FROM transfer_pieces tpd WHERE tpd.piece_id = p.id AND tpd.tenant_id = p.tenant_id " +
+        "                    AND tpd.outcome IS NULL AND tpd.status_at_send = 'damaged') " +
         "), away AS ( " +
         "  SELECT variant_id, COUNT(*) FILTER (WHERE counted AND NOT in_flight) AS away_counted, bool_or(in_flight) AS in_flight " +
         "  FROM away_p GROUP BY variant_id " +

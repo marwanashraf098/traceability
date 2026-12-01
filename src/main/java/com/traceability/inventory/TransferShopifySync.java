@@ -51,6 +51,8 @@ public class TransferShopifySync {
 
     private static final Logger log = LoggerFactory.getLogger(TransferShopifySync.class);
     static final int MAX_ATTEMPTS = 5;
+    /** B1: the reason a piece that left damaged is left out of the send's −N (payload.excluded / a skipped claim). */
+    static final String SENT_DAMAGED = "sent_damaged";
 
     private final JdbcTemplate         jdbc;
     private final TransactionTemplate  tx;
@@ -170,7 +172,7 @@ public class TransferShopifySync {
 
         // Pieces that left the MAIN warehouse on this trip (a bring-back's never did).
         List<Map<String, Object>> leaving = jdbc.queryForList(
-            "SELECT tp.piece_id, p.variant_id FROM transfer_pieces tp JOIN pieces p ON p.id = tp.piece_id " +
+            "SELECT tp.piece_id, p.variant_id, tp.status_at_send FROM transfer_pieces tp JOIN pieces p ON p.id = tp.piece_id " +
             "WHERE tp.transfer_id = ? AND tp.tenant_id = ? AND tp.from_location_id = ? " +
             "  AND (tp.outcome IS NULL OR tp.outcome = 'relocated') " +
             "  AND tp.batch_id IS NOT DISTINCT FROM ? " +
@@ -185,6 +187,13 @@ public class TransferShopifySync {
         List<Map<String, String>> excluded = new ArrayList<>();
         for (Map<String, Object> r : leaving) {
             String pieceId = (String) r.get("piece_id");
+            // B1 (2026-12-01): a piece that left DAMAGED is not in Shopify's available count (its damage move put it in
+            // the damaged bucket, or it was damaged at return inspection and never counted) — never in the −N.
+            if ("damaged".equals(r.get("status_at_send"))) {
+                excluded.add(Map.of("piece_id", pieceId, "variant_id", r.get("variant_id").toString(),
+                    "reason", SENT_DAMAGED));
+                continue;
+            }
             // The same per-piece arrival rule as every Lookup departure: a piece Shopify never counted
             // at main (its receiving +1 never applied) is not taken out of that count.
             PieceShopifyRules.Verdict arrival = PieceShopifyRules.arrival(jdbc, tenantId, pieceId, setup);
@@ -198,7 +207,10 @@ public class TransferShopifySync {
         }
         String payload = excluded.isEmpty() ? "{}" : json(Map.of("excluded", excluded));
         if (pieceIds.isEmpty()) {
-            skip(tenantId, transferId, batchId, mainId, PieceShopifyRules.ARRIVAL_NOT_COUNTED, payload); return;
+            boolean allDamaged = excluded.stream().allMatch(e -> SENT_DAMAGED.equals(e.get("reason")));
+            skip(tenantId, transferId, batchId, mainId, allDamaged ? SENT_DAMAGED : PieceShopifyRules.ARRIVAL_NOT_COUNTED,
+                payload);
+            return;
         }
         UUID syncId = jdbc.query(
             "INSERT INTO transfer_shopify_syncs (tenant_id, transfer_id, batch_id, location_id, status, deltas, piece_ids, payload) " +
@@ -206,7 +218,7 @@ public class TransferShopifySync {
             rs -> rs.next() ? rs.getObject(1, UUID.class) : null,
             tenantId, transferId, batchId, mainId, json(deltas), json(pieceIds), payload);
         if (!excluded.isEmpty()) {
-            log.info("Transfer {} Shopify decrement leaves out {} piece(s) whose arrival never reached Shopify",
+            log.info("Transfer {} Shopify decrement leaves out {} piece(s) (sent damaged, or their arrival never reached Shopify)",
                 transferId, excluded.size());
         }
         if (syncId != null) {

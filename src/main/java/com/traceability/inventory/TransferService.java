@@ -1,5 +1,6 @@
 package com.traceability.inventory;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -111,6 +112,15 @@ public class TransferService {
         "This action isn't available for this transfer right now. Refresh the page.";
     private static final String GENERIC_UNAVAILABLE_AR =
         "هذا الإجراء غير متاح لعملية النقل هذه حاليًا. حدّث الصفحة.";
+
+    /** Damaged pieces on transfers (B1, 2026-12-01): only a "send out and back" transfer takes a damaged piece. */
+    static final String PIECE_DAMAGED = "PIECE_DAMAGED";
+    private static final ScanOutResult DAMAGED_NOT_TO_BAZAR = ScanOutResult.rejected(PIECE_DAMAGED,
+        "This piece is damaged — damaged pieces can't go to a bazar.",
+        "هذه القطعة تالفة — لا يمكن إرسال القطع التالفة إلى البازار.");
+    private static final ScanOutResult DAMAGED_NOT_ONE_WAY = ScanOutResult.rejected(PIECE_DAMAGED,
+        "Damaged pieces can't be moved one-way yet — use Send out and back.",
+        "لا يمكن نقل القطع التالفة نقلًا نهائيًا بعد — استخدم «إرسال واسترجاع».");
 
     /** Existing 5-arg signature, unchanged — every pre-Relocate caller keeps compiling and
      *  keeps creating ordinary round-trip transfers with no behavior change. */
@@ -282,7 +292,8 @@ public class TransferService {
         //    FOR SHARE: held until this scan commits, so markSent/cancel/closeOneWay (FOR UPDATE)
         //    can't change the status underneath it — see the class javadoc.
         List<Map<String, Object>> transferRows = jdbc.queryForList(
-            "SELECT status, destination_location_id, transfer_type FROM transfers WHERE id = ? AND tenant_id = ? FOR SHARE",
+            "SELECT status, destination_location_id, transfer_type, transfer_mode FROM transfers " +
+            "WHERE id = ? AND tenant_id = ? FOR SHARE",
             transferId, tenantId);
         if (transferRows.isEmpty()) {
             return ScanOutResult.rejected("TRANSFER_NOT_FOUND",
@@ -305,8 +316,11 @@ public class TransferService {
         UUID   destinationLocationId = (UUID)   transfer.get("destination_location_id");
         String transferType          = (String) transfer.get("transfer_type");
 
-        // 2–3. The piece, refused exactly as before (shared with the bazar top-up list — resolveSendPiece).
-        SendPiece sp = resolveSendPiece(tenantId, barcode);
+        // 2–3. The piece, refused exactly as before (shared with the bazar top-up list — resolveSendPiece). A damaged
+        //      piece (B1, 2026-12-01) only on a "send out and back" transfer: a bazar or a one-way move refuses it.
+        ScanOutResult damagedRefusal = bazarCaller ? DAMAGED_NOT_TO_BAZAR
+            : "round_trip".equals(transfer.get("transfer_mode")) ? null : DAMAGED_NOT_ONE_WAY;
+        SendPiece sp = resolveSendPiece(tenantId, barcode, damagedRefusal);
         if (sp.rejected() != null) return sp.rejected();
         String pieceId   = sp.pieceId();
         UUID   variantId = sp.variantId();
@@ -315,7 +329,7 @@ public class TransferService {
 
         // 4–8. Claim and send (shared with the bazar's send-by-count — claimAndSend).
         Claimed claimed = claimAndSend(tenantId, transferId, destinationLocationId, pieceId, variantId, fromLocationId,
-            actorUserId, transferMeta(transferId, transferType, viaPhone, null));
+            actorUserId, transferMeta(transferId, transferType, viaPhone, null), null, sp.damaged());
         if (claimed == null) {
             // No further DB access on this path: Postgres aborts the transaction on the
             // violation, and COMMIT on an aborted transaction is a silent, no-error
@@ -324,20 +338,25 @@ public class TransferService {
                 "Piece was claimed by a concurrent scan",
                 "تم حجز القطعة بواسطة عملية مسح متزامنة");
         }
-        return ScanOutResult.success(pieceId, barcode, variantId, claimed.lineId(), claimed.qtyOut());
+        ScanOutResult ok = ScanOutResult.success(pieceId, barcode, variantId, claimed.lineId(), claimed.qtyOut());
+        return sp.damaged() ? ok.markSentDamaged() : ok;
     }
 
-    /** A piece a send-out scan may take (steps 2–3 of {@link #scanOutCore}), or the refusal. */
-    private record SendPiece(ScanOutResult rejected, String pieceId, UUID variantId, UUID fromLocationId) {
-        static SendPiece no(ScanOutResult r) { return new SendPiece(r, null, null, null); }
+    /** A piece a send-out scan may take (steps 2–3 of {@link #scanOutCore}), or the refusal. {@code damaged}: the
+     *  piece is damaged (only ever true when the caller allowed damaged pieces). */
+    private record SendPiece(ScanOutResult rejected, String pieceId, UUID variantId, UUID fromLocationId,
+                             boolean damaged) {
+        static SendPiece no(ScanOutResult r) { return new SendPiece(r, null, null, null, false); }
     }
 
     /**
      * Steps 2–3 of every send-out SCAN — ONE copy, used by {@link #scanOutCore} and the bazar top-up list
      * ({@link #addScannedToBatchForBazar}): the piece by barcode / id / short code (normalized), an unused printed label,
-     * an untagged piece (PIECE_UNTAGGED), a piece that isn't available (WRONG_STATUS).
+     * an untagged piece (PIECE_UNTAGGED), a piece that isn't available (WRONG_STATUS). A DAMAGED piece (B1,
+     * 2026-12-01) is refused with {@code damagedRefusal} (bazar / one-way move) or, when that is null (a "send out and
+     * back" transfer), taken — {@link SendPiece#damaged()}.
      */
-    private SendPiece resolveSendPiece(UUID tenantId, String barcode) {
+    private SendPiece resolveSendPiece(UUID tenantId, String barcode, ScanOutResult damagedRefusal) {
         // 2. Look up piece by barcode — same triple-match as FulfillService.scan()
         //    (new-format raw ULID, or old-format "PC-<ULID>", or short_code). The lookup value is
         //    normalized (Caps Lock / Arabic layout — ScanInputNormalizer); the result echoes the raw scan.
@@ -371,14 +390,19 @@ public class TransferService {
         String status    = (String) piece.get("status");
         UUID   fromLocationId = (UUID) piece.get("current_location_id");
 
-        // 3. WRONG_STATUS: piece must be available.
+        // 3. A damaged piece: refused by a bazar / one-way move, taken by a "send out and back" transfer.
+        if ("damaged".equals(status)) {
+            if (damagedRefusal != null) return SendPiece.no(damagedRefusal);
+            return new SendPiece(null, pieceId, variantId, fromLocationId, true);
+        }
+        // WRONG_STATUS: otherwise the piece must be available.
         if (!"available".equals(status)) {
             return SendPiece.no(ScanOutResult.rejected("WRONG_STATUS",
                 "Piece is not available (status: " + status + ")",
                 "القطعة غير متاحة (الحالة الحالية: " + status + ")"));
         }
 
-        return new SendPiece(null, pieceId, variantId, fromLocationId);
+        return new SendPiece(null, pieceId, variantId, fromLocationId, false);
     }
 
     /** The line and the line's running total after one piece was claimed and sent. */
@@ -393,12 +417,19 @@ public class TransferService {
     private Claimed claimAndSend(UUID tenantId, UUID transferId, UUID destinationLocationId, String pieceId,
                                  UUID variantId, UUID fromLocationId, UUID actorUserId, String meta) {
         return claimAndSend(tenantId, transferId, destinationLocationId, pieceId, variantId, fromLocationId,
-            actorUserId, meta, null);
+            actorUserId, meta, null, false);
     }
 
-    /** {@code batchId}: the bazar top-up batch the piece is sent in (V245; null = the transfer's first send). */
+    /**
+     * {@code batchId}: the bazar top-up batch the piece is sent in (V245; null = the transfer's first send).
+     * {@code sentDamaged} (B1, 2026-12-01): the piece is DAMAGED and leaves on a "send out and back" transfer — only
+     * scanOutCore passes true, after resolveSendPiece took the damaged piece. The claim records
+     * {@code status_at_send} ('damaged' | 'available', V252) and the piece moves damaged → out_on_transfer: the ONLY
+     * caller of that ledger edge (TransferDamagedGuardTest).
+     */
     private Claimed claimAndSend(UUID tenantId, UUID transferId, UUID destinationLocationId, String pieceId,
-                                 UUID variantId, UUID fromLocationId, UUID actorUserId, String meta, UUID batchId) {
+                                 UUID variantId, UUID fromLocationId, UUID actorUserId, String meta, UUID batchId,
+                                 boolean sentDamaged) {
         // 4. Ensure the line row exists (create-if-absent, qty_out untouched — only bumped
         //    once the claim + transition below both succeed). ON CONFLICT DO UPDATE with a
         //    harmless self-assignment is the standard get-or-create-and-RETURNING idiom.
@@ -418,9 +449,10 @@ public class TransferService {
             // created_at = clock_timestamp(), not now(): a count send claims many pieces in ONE transaction, and
             // "newest added first" (remove by count) / "oldest open first" (B7a's pickPiece) must still order them.
             jdbc.update(
-                "INSERT INTO transfer_pieces (id, tenant_id, transfer_id, line_id, piece_id, from_location_id, batch_id, created_at) " +
-                "VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, ?, clock_timestamp())",
-                tenantId, transferId, lineId, pieceId, fromLocationId, batchId);
+                "INSERT INTO transfer_pieces (id, tenant_id, transfer_id, line_id, piece_id, from_location_id, batch_id, " +
+                "  status_at_send, created_at) " +
+                "VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, ?, ?, clock_timestamp())",
+                tenantId, transferId, lineId, pieceId, fromLocationId, batchId, sentDamaged ? "damaged" : "available");
         } catch (DuplicateKeyException e) {
             return null;   // the transaction is aborted — see the caller
         }
@@ -430,9 +462,15 @@ public class TransferService {
         //    uncaught deliberately — if it ever fires (an unrelated concurrent mutation),
         //    the whole transaction rolls back, undoing the claim rather than leaving it
         //    orphaned.
-        ledger.transition(pieceId, PieceStatus.AVAILABLE, PieceStatus.OUT_ON_TRANSFER,
-            "transferred_out", actorUserId,
-            new TransitionContext(null, null, destinationLocationId, null, meta));
+        if (sentDamaged) {
+            ledger.transition(pieceId, PieceStatus.DAMAGED, PieceStatus.OUT_ON_TRANSFER,
+                "transferred_out", actorUserId,
+                new TransitionContext(null, null, destinationLocationId, null, withSentDamaged(meta)));
+        } else {
+            ledger.transition(pieceId, PieceStatus.AVAILABLE, PieceStatus.OUT_ON_TRANSFER,
+                "transferred_out", actorUserId,
+                new TransitionContext(null, null, destinationLocationId, null, meta));
+        }
 
         // 7. Explicit location update — transition() does not touch current_location_id
         //    (same pattern as ReturnService).
@@ -446,6 +484,18 @@ public class TransferService {
         return new Claimed(lineId, qtyOut);
     }
 
+
+    /** The send event's metadata, marked {"sent_damaged": true} (B1). */
+    private String withSentDamaged(String meta) {
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> m = new LinkedHashMap<>(mapper.readValue(meta, Map.class));
+            m.put("sent_damaged", true);
+            return writeJson(m);
+        } catch (Exception e) {
+            throw new IllegalStateException("send metadata unreadable", e);
+        }
+    }
 
     private String transferMeta(UUID transferId, String transferType, boolean viaPhone, String clientRequestId) {
         return transferMeta(transferId, transferType, viaPhone, clientRequestId, "count");
@@ -876,7 +926,7 @@ public class TransferService {
         UUID tenantId = TenantContext.require();
         ScanOutResult closed = openBatchOrRefusal(tenantId, transferId, batchId);
         if (closed != null) return closed;
-        SendPiece sp = resolveSendPiece(tenantId, barcode);
+        SendPiece sp = resolveSendPiece(tenantId, barcode, DAMAGED_NOT_TO_BAZAR);
         if (sp.rejected() != null) return sp.rejected();
         if (onOpenTransfer(sp.pieceId())) {
             return ScanOutResult.rejected("ALREADY_ON_TRANSFER", "This piece is already on a transfer.",
@@ -1052,10 +1102,20 @@ public class TransferService {
                 "أضف قطعة واحدة على الأقل قبل الإرسال.");
         }
         List<String> blocked = new ArrayList<>();
+        List<String> damaged = new ArrayList<>();
         for (Map<String, Object> it : items) {
-            if (!"available".equals(it.get("status")) || Boolean.TRUE.equals(it.get("on_transfer"))) {
-                blocked.add(it.get("short_code") != null ? (String) it.get("short_code") : (String) it.get("id"));
+            String code = it.get("short_code") != null ? (String) it.get("short_code") : (String) it.get("id");
+            if ("damaged".equals(it.get("status")) && !Boolean.TRUE.equals(it.get("on_transfer"))) {
+                damaged.add(code);   // B1: listed while good, damaged since — never to a bazar
+            } else if (!"available".equals(it.get("status")) || Boolean.TRUE.equals(it.get("on_transfer"))) {
+                blocked.add(code);
             }
+        }
+        if (!damaged.isEmpty()) {
+            String codes = String.join(", ", damaged);
+            return BatchSendResult.rejected(PIECE_DAMAGED,
+                "Damaged pieces can't go to a bazar — remove " + codes + " from this list, then send.",
+                "لا يمكن إرسال القطع التالفة إلى البازار — احذف " + codes + " من هذه القائمة ثم أرسل.");
         }
         if (!blocked.isEmpty()) {
             return BatchSendResult.blocked(blocked);
@@ -1078,7 +1138,7 @@ public class TransferService {
         for (Map<String, Object> it : ordered) {
             String pieceId = (String) it.get("piece_id");
             Claimed c = claimAndSend(tenantId, transferId, destination, pieceId, (UUID) it.get("variant_id"),
-                (UUID) it.get("current_location_id"), actorUserId, meta, batchId);
+                (UUID) it.get("current_location_id"), actorUserId, meta, batchId, false);
             if (c == null) {
                 throw new TransferException(TransferException.Code.TRANSFER_SEND_CONFLICT,
                     "The stock changed while sending — nothing was sent. Try again.",
@@ -1595,7 +1655,14 @@ public class TransferService {
         UUID   variantId = (UUID)   pieceRows.get(0).get("variant_id");
 
         boolean good = "good".equals(condition);
-        String outcome = good ? "returned_good" : "condemned";
+        // B2 (2026-12-01): a piece that LEFT DAMAGED (status_at_send, V252 — written once by claimAndSend, never
+        // changed, so reading it before the claim below is safe). Good → Back good (Back to good's Shopify decision);
+        // condemned → Still damaged (returned_damaged — never condemned_at_vendor, no vendor attribution).
+        boolean sentDamaged = Boolean.TRUE.equals(jdbc.query(
+            "SELECT status_at_send = 'damaged' FROM transfer_pieces " +
+            "WHERE transfer_id = ? AND piece_id = ? AND tenant_id = ? AND outcome IS NULL",
+            rs -> rs.next() ? rs.getBoolean(1) : null, transferId, pieceId, tenantId));
+        String outcome = good ? "returned_good" : sentDamaged ? "returned_damaged" : "condemned";
         PieceStatus targetStatus = good ? PieceStatus.AVAILABLE : PieceStatus.DAMAGED;
 
         // 3. CLAIM — resolve the outstanding transfer_pieces row for THIS transfer+piece.
@@ -1609,27 +1676,34 @@ public class TransferService {
                 "القطعة ليست معلقة على عملية النقل هذه");
         }
 
-        // 4. Transition. Left uncaught by design (see scanOut()) — the claim above already
-        //    uniquely won resolution of this piece on this transfer.
         UUID fulfillmentLocationId = fulfillmentLocationId(tenantId);
-        ledger.transition(pieceId, PieceStatus.OUT_ON_TRANSFER, targetStatus,
-            good ? "returned_from_transfer" : "condemned_at_vendor", actorUserId,
-            new TransitionContext(null, null, fulfillmentLocationId, null,
-                reconcileScanMeta(good, transferId, viaPhone, clientRequestId, byCount)));
+        if (sentDamaged) {
+            backFromDamagedTrip(tenantId, transferId, pieceId, good, fulfillmentLocationId, actorUserId, viaPhone);
+        } else {
+            // 4. Transition. Left uncaught by design (see scanOut()) — the claim above already
+            //    uniquely won resolution of this piece on this transfer.
+            ledger.transition(pieceId, PieceStatus.OUT_ON_TRANSFER, targetStatus,
+                good ? "returned_from_transfer" : "condemned_at_vendor", actorUserId,
+                new TransitionContext(null, null, fulfillmentLocationId, null,
+                    reconcileScanMeta(good, transferId, viaPhone, clientRequestId, byCount)));
 
-        // 5. Physical unit is back at the warehouse either way — move current_location_id.
-        jdbc.update("UPDATE pieces SET current_location_id = ? WHERE id = ?",
-            fulfillmentLocationId, pieceId);
+            // 5. Physical unit is back at the warehouse either way — move current_location_id.
+            jdbc.update("UPDATE pieces SET current_location_id = ? WHERE id = ?",
+                fulfillmentLocationId, pieceId);
+            // B1 decision 7: the Lookup "Condition" follows the status, as on every other path into damaged.
+            if (!good) jdbc.update("UPDATE pieces SET condition = 'damaged' WHERE id = ? AND tenant_id = ?", pieceId, tenantId);
 
-        // Issue 2: back sellable at the main warehouse → +1 there when its departure had left
-        // Shopify's count (decided by ShopifyInventoryService.onTransferReturn). Condemned → no write:
-        // the unit already left Shopify at send and isn't sellable.
-        if (good) {
-            ShopifyInventoryService.afterCommit(() ->
-                shopifyInventory.onTransferReturn(tenantId, pieceId, transferId, fulfillmentLocationId));
+            // Issue 2: back sellable at the main warehouse → +1 there when its departure had left
+            // Shopify's count (decided by ShopifyInventoryService.onTransferReturn). Condemned → no write:
+            // the unit already left Shopify at send and isn't sellable. Never for a piece that left damaged —
+            // backFromDamagedTrip decides those (never both).
+            if (good) {
+                ShopifyInventoryService.afterCommit(() ->
+                    shopifyInventory.onTransferReturn(tenantId, pieceId, transferId, fulfillmentLocationId));
+            }
         }
 
-        // 6. Bump the matching line counter.
+        // 6. Bump the matching line counter (Still damaged counts as qty_condemned — "came back damaged").
         if (good) {
             jdbc.update("UPDATE transfer_lines SET qty_returned_good = qty_returned_good + 1 " +
                 "WHERE transfer_id = ? AND variant_id = ?", transferId, variantId);
@@ -1638,8 +1712,53 @@ public class TransferService {
                 "WHERE transfer_id = ? AND variant_id = ?", transferId, variantId);
         }
 
-        return ScanBackResult.success(pieceId, barcode, variantId, outcome);
+        return sentDamaged ? ScanBackResult.successSentDamaged(pieceId, barcode, variantId, outcome)
+                           : ScanBackResult.success(pieceId, barcode, variantId, outcome);
     }
+
+    /**
+     * B2 (approved 2026-12-01) — a piece that left DAMAGED is scanned back at the main warehouse:
+     *   good → out_on_transfer → available ("Back good"); Shopify uses Back to good's own decision,
+     *     ShopifyInventoryService.claimPieceRestore keyed piece:transfer (damage_restore move when the damage move
+     *     had applied; +1 damaged_restore_increment with the refund double-count guard when it was damaged at return
+     *     inspection; else a skipped row with its reason). onTransferReturn is NEVER called for it (the transfer
+     *     never took it out of Shopify's available). Reason "Returned good from transfer to <destination> (<id>)".
+     *   still damaged → out_on_transfer → damaged, event transfer_returned_damaged — NOT condemned_at_vendor, no
+     *     attributed_to (never a vendor loss). No Shopify write.
+     * The piece is moved to the main warehouse BEFORE the restore decision, so it decides exactly as Back to good
+     * does for a damaged piece at main. Claim-before-call in this transaction; sent after commit.
+     */
+    private void backFromDamagedTrip(UUID tenantId, UUID transferId, String pieceId, boolean good, UUID mainId,
+                                     UUID actorUserId, boolean viaPhone) {
+        jdbc.update("UPDATE pieces SET current_location_id = ? WHERE id = ?", mainId, pieceId);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("transfer_id", transferId.toString());
+        m.put("verified", true);
+        m.put("reconciliation", "scan");
+        m.put("sent_damaged", true);
+        if (viaPhone) m.put("via", "phone");
+        if (good) {
+            String destination = jdbc.queryForObject(
+                "SELECT l.name FROM transfers t JOIN locations l ON l.id = t.destination_location_id " +
+                "WHERE t.id = ? AND t.tenant_id = ?", String.class, transferId, tenantId);
+            m.put("reason", "Returned good from transfer to " + destination + " (" + transferId.toString().substring(0, 8) + ")");
+            m.put("restore_event_id", transferId.toString());
+            Long claimId = shopifyInventory.claimPieceRestore(tenantId, pieceId, transferId.toString());
+            ledger.transition(pieceId, PieceStatus.OUT_ON_TRANSFER, PieceStatus.AVAILABLE, "returned_from_transfer",
+                actorUserId, new TransitionContext(null, null, mainId, null, writeJson(m)));
+            jdbc.update("UPDATE pieces SET condition = 'good' WHERE id = ? AND tenant_id = ?", pieceId, tenantId);
+            if (claimId != null) {
+                ShopifyInventoryService.afterCommit(() -> shopifyInventory.pushPieceClaim(tenantId, claimId));
+            }
+        } else {
+            ledger.transition(pieceId, PieceStatus.OUT_ON_TRANSFER, PieceStatus.DAMAGED, RETURNED_DAMAGED_EVENT,
+                actorUserId, new TransitionContext(null, null, mainId, null, writeJson(m)));
+            jdbc.update("UPDATE pieces SET condition = 'damaged' WHERE id = ? AND tenant_id = ?", pieceId, tenantId);
+        }
+    }
+
+    /** B2: the event of a piece that left damaged and came back still damaged (never condemned_at_vendor). */
+    static final String RETURNED_DAMAGED_EVENT = "transfer_returned_damaged";
 
     /** Exactly one is_fulfillment=true row per tenant, guaranteed by V61's partial unique index. */
     private UUID fulfillmentLocationId(UUID tenantId) {
@@ -1793,45 +1912,37 @@ public class TransferService {
                 HttpStatus.UNPROCESSABLE_ENTITY);
         }
 
-        // FIFO claim: lock the exact pieces this call will resolve.
-        List<String> pieceIds = exactPieces == null
-            ? jdbc.query(
-                "SELECT piece_id FROM transfer_pieces " +
-                "WHERE transfer_id = ? AND line_id = ? AND tenant_id = ? AND outcome IS NULL " +
-                "ORDER BY created_at ASC LIMIT ? FOR UPDATE",
-                (rs, rowNum) -> rs.getString("piece_id"),
-                transferId, lineId, tenantId, totalRequested)
-            : jdbc.query(
+        // FIFO claim: lock the exact pieces this call will resolve. B2 (2026-12-01): a piece that left DAMAGED
+        // (status_at_send) can only be Lost — never Sold, never "condemned, not returned" — so Sold and Condemned take
+        // pieces that left good (oldest first) and Lost takes pieces that left damaged first, then the rest.
+        if (exactPieces != null) {
+            List<String> pieceIds = jdbc.query(
                 "SELECT piece_id FROM transfer_pieces " +
                 "WHERE transfer_id = ? AND line_id = ? AND tenant_id = ? AND outcome IS NULL AND piece_id = ANY(?) " +
                 "ORDER BY created_at ASC LIMIT ? FOR UPDATE",
                 (rs, rowNum) -> rs.getString("piece_id"),
                 transferId, lineId, tenantId, exactPieces.toArray(new String[0]), totalRequested);
-
-        if (pieceIds.size() < totalRequested) {
-            // Shouldn't happen given the balance check above (same transaction — no
-            // concurrent writer could have shrunk the outstanding set since the counts
-            // were read) — defensive, not expected to fire.
-            throw new TransferException(TransferException.Code.SHORTFALL_RACE_CONFLICT,
-                "Fewer outstanding pieces than requested — reload and retry",
-                "عدد القطع المتبقية أقل من المطلوب — يرجى إعادة التحميل والمحاولة مرة أخرى",
-                HttpStatus.CONFLICT);
-        }
-
-        int idx = 0;
-        for (int i = 0; i < counts.sold(); i++) {
-            // A sale is not a vendor loss — omit attributed_to so it never pollutes the
-            // Phase-3 vendor-loss report (unlike lost/condemned_not_returned below).
-            closeShortfallPiece(pieceIds.get(idx++), transferId, lineId,
-                "sold", PieceStatus.SOLD, "sold_offbook", actorUserId, false);
-        }
-        for (int i = 0; i < counts.lost(); i++) {
-            closeShortfallPiece(pieceIds.get(idx++), transferId, lineId,
-                "lost", PieceStatus.LOST, "lost_at_vendor", actorUserId, true);
-        }
-        for (int i = 0; i < counts.condemnedNotReturned(); i++) {
-            closeShortfallPiece(pieceIds.get(idx++), transferId, lineId,
-                "condemned", PieceStatus.DAMAGED, "condemned_at_vendor", actorUserId, true);
+            if (pieceIds.size() < totalRequested) throw shortfallRace();
+            closeShortfall(pieceIds, List.of(), counts, transferId, lineId, actorUserId);
+        } else {
+            List<String> leftGood = new ArrayList<>(), leftDamaged = new ArrayList<>();
+            jdbc.query(
+                "SELECT piece_id, status_at_send = 'damaged' AS sent_damaged FROM transfer_pieces " +
+                "WHERE transfer_id = ? AND line_id = ? AND tenant_id = ? AND outcome IS NULL " +
+                "ORDER BY created_at ASC FOR UPDATE",
+                rs -> { (rs.getBoolean("sent_damaged") ? leftDamaged : leftGood).add(rs.getString("piece_id")); },
+                transferId, lineId, tenantId);
+            if (leftGood.size() + leftDamaged.size() < totalRequested) throw shortfallRace();
+            int goodOnly = counts.sold() + counts.condemnedNotReturned();
+            if (goodOnly > leftGood.size()) {
+                throw new TransferException(TransferException.Code.SHORTFALL_SENT_DAMAGED,
+                    "Pieces sent damaged can only be marked Lost — " + leftDamaged.size() + " of this line's outstanding "
+                        + "pieces left damaged, so at most " + leftGood.size() + " can be Sold or Condemned.",
+                    "القطع المرسلة تالفة يمكن تسجيلها «مفقودة» فقط — " + leftDamaged.size() + " من القطع المتبقية في هذا "
+                        + "البند أُرسلت تالفة، لذا يمكن تسجيل " + leftGood.size() + " كحد أقصى «مُباعة» أو «تالفة».",
+                    HttpStatus.UNPROCESSABLE_ENTITY);
+            }
+            closeShortfall(leftGood, leftDamaged, counts, transferId, lineId, actorUserId);
         }
 
         jdbc.update(
@@ -1840,9 +1951,48 @@ public class TransferService {
             counts.sold(), counts.lost(), counts.condemnedNotReturned(), lineId);
     }
 
+    private TransferException shortfallRace() {
+        // Shouldn't happen given the balance check (same transaction — no concurrent writer could have shrunk the
+        // outstanding set since the counts were read) — defensive, not expected to fire.
+        return new TransferException(TransferException.Code.SHORTFALL_RACE_CONFLICT,
+            "Fewer outstanding pieces than requested — reload and retry",
+            "عدد القطع المتبقية أقل من المطلوب — يرجى إعادة التحميل والمحاولة مرة أخرى",
+            HttpStatus.CONFLICT);
+    }
+
+    /**
+     * Resolves the shortfall on the locked pieces in the original order — Sold, Lost, Condemned-not-returned, oldest
+     * first (a line with no damaged piece resolves exactly the pieces it did before B2). Sold and Condemned take only
+     * {@code leftGood}; Lost takes {@code leftDamaged} first (B2 — a piece that left damaged can only be Lost), then
+     * {@code leftGood}. The caller checked Sold + Condemned ≤ leftGood, so Lost never starves them. A Lost piece that left damaged is marked {"sent_damaged": true}; no Shopify write either way
+     * (the accepted v1 gap: Shopify's damaged bucket keeps the unit, as for Lookup damaged → lost).
+     */
+    private void closeShortfall(List<String> leftGood, List<String> leftDamaged, ShortfallCounts counts,
+                                UUID transferId, UUID lineId, UUID actorUserId) {
+        int g = 0, d = 0;
+        for (int i = 0; i < counts.sold(); i++) {
+            // A sale is not a vendor loss — omit attributed_to so it never pollutes the
+            // Phase-3 vendor-loss report (unlike lost/condemned_not_returned below).
+            closeShortfallPiece(leftGood.get(g++), transferId, lineId,
+                "sold", PieceStatus.SOLD, "sold_offbook", actorUserId, false, false);
+        }
+        for (int i = 0; i < counts.lost(); i++) {
+            boolean fromDamaged = d < leftDamaged.size();
+            closeShortfallPiece(fromDamaged ? leftDamaged.get(d++) : leftGood.get(g++), transferId, lineId,
+                "lost", PieceStatus.LOST, "lost_at_vendor", actorUserId, true, fromDamaged);
+        }
+        for (int i = 0; i < counts.condemnedNotReturned(); i++) {
+            String pieceId = leftGood.get(g++);
+            closeShortfallPiece(pieceId, transferId, lineId,
+                "condemned", PieceStatus.DAMAGED, "condemned_at_vendor", actorUserId, true, false);
+            // B1 decision 7: the Lookup "Condition" follows the status.
+            jdbc.update("UPDATE pieces SET condition = 'damaged' WHERE id = ?", pieceId);
+        }
+    }
+
     private void closeShortfallPiece(String pieceId, UUID transferId, UUID lineId,
                                      String outcome, PieceStatus target, String eventType,
-                                     UUID actorUserId, boolean vendorAttributed) {
+                                     UUID actorUserId, boolean vendorAttributed, boolean sentDamaged) {
         jdbc.update(
             "UPDATE transfer_pieces SET outcome = ?, outcome_verified = false, outcome_at = now(), outcome_by = ? " +
             "WHERE transfer_id = ? AND line_id = ? AND piece_id = ? AND outcome IS NULL",
@@ -1852,10 +2002,10 @@ public class TransferService {
         // classifyShortfall() already gives this call exclusive access to the piece row
         // for the duration of this transaction.
         ledger.transition(pieceId, PieceStatus.OUT_ON_TRANSFER, target, eventType, actorUserId,
-            new TransitionContext(null, null, null, null, shortfallMeta(transferId, vendorAttributed)));
+            new TransitionContext(null, null, null, null, shortfallMeta(transferId, vendorAttributed, sentDamaged)));
     }
 
-    private String shortfallMeta(UUID transferId, boolean vendorAttributed) {
+    private String shortfallMeta(UUID transferId, boolean vendorAttributed, boolean sentDamaged) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("transfer_id", transferId.toString());
         m.put("verified", false);
@@ -1864,6 +2014,7 @@ public class TransferService {
         // (see the "sold" call site in classifyShortfall) so it never pollutes the Phase-3
         // vendor-loss report; lost/condemned_not_returned are genuine vendor-attributed loss.
         if (vendorAttributed) m.put("attributed_to", "vendor");
+        if (sentDamaged) m.put("sent_damaged", true);   // B2: it had left damaged
         return writeJson(m);
     }
 
@@ -2133,6 +2284,14 @@ public class TransferService {
         transfer.put("lines", jdbc.queryForList(
             "SELECT tl.id, tl.variant_id, v.sku, v.title AS variant_title, pr.title AS product_title, " +
             "       tl.qty_out, tl.qty_returned_good, tl.qty_condemned, tl.qty_sold, tl.qty_lost, " +
+            // B1/B2 (2026-12-01): pieces of this line that left damaged; of them, still outstanding and back still
+            // damaged (counted in qty_condemned — the screens show them as "Still damaged", never "Condemned").
+            "       (SELECT COUNT(*) FROM transfer_pieces d WHERE d.line_id = tl.id AND d.tenant_id = tl.tenant_id " +
+            "          AND d.status_at_send = 'damaged') AS qty_sent_damaged, " +
+            "       (SELECT COUNT(*) FROM transfer_pieces d WHERE d.line_id = tl.id AND d.tenant_id = tl.tenant_id " +
+            "          AND d.status_at_send = 'damaged' AND d.outcome IS NULL) AS outstanding_sent_damaged, " +
+            "       (SELECT COUNT(*) FROM transfer_pieces d WHERE d.line_id = tl.id AND d.tenant_id = tl.tenant_id " +
+            "          AND d.outcome = 'returned_damaged') AS qty_still_damaged, " +
             // Q1b: how many of this line's scans (out and back) came from a paired phone —
             // piece_events is the history; a phone scan's event carries {"via":"phone"}.
             "       (SELECT COUNT(*) FROM piece_events pe " +
@@ -2262,14 +2421,20 @@ public class TransferService {
             String  barcode,
             UUID    variantId,
             UUID    lineId,
-            int     qtyOut) {
+            int     qtyOut,
+            // B1 (2026-12-01): the piece left damaged. Only present when true — every other answer is unchanged.
+            @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean sentDamaged) {
 
         static ScanOutResult success(String pieceId, String barcode, UUID variantId, UUID lineId, int qtyOut) {
-            return new ScanOutResult(true, "SCANNED", null, null, pieceId, barcode, variantId, lineId, qtyOut);
+            return new ScanOutResult(true, "SCANNED", null, null, pieceId, barcode, variantId, lineId, qtyOut, false);
         }
 
         static ScanOutResult rejected(String code, String messageEn, String messageAr) {
-            return new ScanOutResult(false, code, messageEn, messageAr, null, null, null, null, 0);
+            return new ScanOutResult(false, code, messageEn, messageAr, null, null, null, null, 0, false);
+        }
+
+        ScanOutResult markSentDamaged() {
+            return new ScanOutResult(success, code, messageEn, messageAr, pieceId, barcode, variantId, lineId, qtyOut, true);
         }
     }
 
@@ -2281,14 +2446,21 @@ public class TransferService {
             String  pieceId,
             String  barcode,
             UUID    variantId,
-            String  outcome) {
+            String  outcome,
+            // B2 (2026-12-01): the piece had left damaged (outcome returned_good = "Back good", returned_damaged =
+            // "Still damaged"). Only present when true — every other answer is unchanged.
+            @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean sentDamaged) {
 
         static ScanBackResult success(String pieceId, String barcode, UUID variantId, String outcome) {
-            return new ScanBackResult(true, "SCANNED", null, null, pieceId, barcode, variantId, outcome);
+            return new ScanBackResult(true, "SCANNED", null, null, pieceId, barcode, variantId, outcome, false);
+        }
+
+        static ScanBackResult successSentDamaged(String pieceId, String barcode, UUID variantId, String outcome) {
+            return new ScanBackResult(true, "SCANNED", null, null, pieceId, barcode, variantId, outcome, true);
         }
 
         static ScanBackResult rejected(String code, String messageEn, String messageAr) {
-            return new ScanBackResult(false, code, messageEn, messageAr, null, null, null, null);
+            return new ScanBackResult(false, code, messageEn, messageAr, null, null, null, null, false);
         }
     }
 
