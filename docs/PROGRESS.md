@@ -30,15 +30,31 @@
   - (d) **Renewals dry run stays ON until S10**; flip `TRACED_BILLING_RENEWALS_DRY_RUN=false` at go-live.
   - (e) **S10:** ops script to reset tenant "marwan"'s test-mode billing to free — subscription, test card
     (soft-delete + deleteToken at Kashier), and now also its 2 paid periods + renewal attempts.
-  - (g) **S5b receipts:** the VAT wording is a placeholder until the accountant answers (`TRACED_RECEIPT_VAT_NOTE`);
-    seller legal name / tax number not on the receipt yet; view / resend receipt is a later slice.
+  - (g) **S5b receipts (deployed 2026-12-03):** follow-ups (a) receipt_issued ledger row, (b) history polish, (c) VAT
+    wording — see the S5b entry; seller legal name / tax number not on the receipt yet; view / resend is a later slice.
   - (f) Kashier pending: live non-3DS enablement, webhook IPs, `session_expired` signing recipe, a decline test path,
     the dashboard webhook ("temporarily disabled"; optional — every session carries serverWebhook).
 
 **Kashier billing S5b — payment receipts + payment history (2026-12-02; branch `feat/kashier-s5b-receipts` from
 origin/main 9cd4b195, REBASED 2026-12-03 onto origin/main 69983e41 (the banner's V262 merged + deployed); MIGRATION
-V263 (built as V262, renamed; V263 free on origin/main and every origin branch on 2026-12-03); NOT merged, NOT
-deployed).** See CLAUDE.md "Billing (Kashier)" S5b.
+V263 (built as V262, renamed; V263 free on origin/main and every origin branch on 2026-12-03); merged to main as
+49c1008d; **DEPLOYED + LIVE-TESTED 2026-12-03**).**
+- **Live (2026-12-03 ~01:29 Cairo, checked by Marawan):** V263 applied (receipts + counters, RLS forced), the
+  `billing-receipts-sweep` job registered. A test-mode renew-now succeeded → receipt TRC-TEST-2026-000001 (counter
+  test-2026 = 1), sent after 1 attempt, exactly one email in Resend: bilingual, [TEST] band, amount incl. VAT, period
+  2 Feb – 1 Mar 2027, card + payment reference correct, no token. Payment history: 4 rows with the right statuses
+  (incl. "Not charged" for the resolved 500); only the new charge carries a receipt number.
+- **Follow-ups:**
+  - (a) **No `receipt_issued` ledger row** — deliberate in the build, but it differs from the Step 0 design. The
+    receipt row (`billing_receipts`) is the record; `BillingReceipts` writes no `billing_events` row, because
+    `BillingRenewalHttpAppUserTest.r1` (and the S4 activation tests) assert the EXACT ledger sequence
+    (`renewal_claimed`, `renewal_succeeded`) and editing them needed approval that wasn't asked for. Adding it later:
+    no migration (`billing_events.type` is free text), write it inside the same savepoint as the receipt insert
+    (never outside it — it must not be able to fail the settle), details = receipt number + series only, and update
+    those exact-sequence assertions (approval needed).
+  - (b) **History polish:** a "Not charged" row shows its amount like a payment — grey or strike it; the status pill
+    wraps to two lines.
+  - (c) **VAT wording** pending the accountant (`TRACED_RECEIPT_VAT_NOTE` / `_AR`). See CLAUDE.md "Billing (Kashier)" S5b.
 - **Decisions (Marawan, 2026-12-02):** ONE bilingual email (Arabic first, then English), subject
   "إيصال دفع / Payment receipt TRC-2026-000001 · Traced" ("[TEST] " in front for test mode); recipient = the oldest
   active owner only; seller "Traced", no tax number; the VAT line is a setting (`TRACED_RECEIPT_VAT_NOTE` /
