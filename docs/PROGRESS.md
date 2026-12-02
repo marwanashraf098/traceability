@@ -15,10 +15,13 @@
 - **Kashier billing (from S4, 2026-12-02):**
   - (a) ~~Card expiry is NOT captured~~ — done in S5: saved at activation from `sourceOfFunds.expiryMonth/expiryYear`;
     existing cards via `POST /api/v1/ops/billing/card-expiry-backfill` (dry run, then `{"apply":true}`).
-  - (b) **S10:** ops script to reset tenant "marwan" (9051048a-48bc-4dc9-ba56-86bb3e89bd5d)'s test-mode subscription
-    to free, soft-delete its test card, and delete the token at Kashier (deleteToken).
-  - (c) Kashier pending: live non-3DS enablement, webhook IPs, `session_expired` signing recipe, a decline test path,
-    the dashboard webhook (could not be created; optional — every session carries serverWebhook).
+  - (b) **Kashier asked about the 2026-12-02 14:23 HTTP 500** (Pay with Token, test-fep) — awaiting an answer.
+  - (c) **Live decline test deferred to S6** (needs a declined card for the Free-at-3AM + Pay now path).
+  - (d) **Renewals dry run stays ON until S10**; flip `TRACED_BILLING_RENEWALS_DRY_RUN=false` at go-live.
+  - (e) **S10:** ops script to reset tenant "marwan"'s test-mode billing to free — subscription, test card
+    (soft-delete + deleteToken at Kashier), and now also its 2 paid periods + renewal attempts.
+  - (f) Kashier pending: live non-3DS enablement, webhook IPs, `session_expired` signing recipe, a decline test path,
+    the dashboard webhook ("temporarily disabled"; optional — every session carries serverWebhook).
 
 **Main reconcile — fulfilled_elsewhere_unshipped (E) (2026-12-02; branch `feat/main-reconcile-elsewhere` from
 origin/main a149d5ff, worktree `../traceability-elsewhere`; MIGRATION V261 (V260 latest on main, prod at V259); MERGED to
@@ -96,7 +99,8 @@ branch); MERGED to main as 2b093f19 (branch head 504a625e); **DEPLOYED 2026-12-0
 - **Not changed (flag):** anon keeps USAGE on schema public through PUBLIC (stock PG15+); with no object privilege it
   can only call INVOKER functions as itself. service_role (Supabase, BYPASSRLS) untouched — out of scope.
 **Kashier billing S5.1 — ops resolve for stuck renewal attempts (2026-12-02; branch `feat/kashier-s5-1-ops-resolve`
-from main a149d5ff; NO migration; approved by Marawan 2026-12-02; merged to main (fast-forward); NOT DEPLOYED).**
+from main a149d5ff; NO migration; approved by Marawan 2026-12-02; merged to main as 37723bfe (fast-forward);
+**DEPLOYED + LIVE-TESTED 2026-12-02** (~22:00 Cairo, confirmed by Marawan)).**
 - **Incident (2026-12-02, prod, Kashier TEST mode, tenant "marwan"):** `POST /api/v1/ops/billing/renew-now` →
   payWithToken answered HTTP 500 `server_error` after ~15 s → classified AMBIGUOUS → `failed_ambiguous`, never re-sent
   (correct). Reconciler + a manual exact-reference lookup of the attempt's reference
@@ -136,12 +140,17 @@ from main a149d5ff; NO migration; approved by Marawan 2026-12-02; merged to main
   ShadowOrderLeakTest += the same entry (approved 2026-12-02; class 10/10 green). CLAUDE.md billing section: S5.1 note.
 - **Full suite (from `mvn clean`, 2026-12-02):** 5,516 run, 2 failures, 0 errors, 4 skipped — ExchangeBackfillTest
   (expected) and ShadowOrderLeakTest.a_everyApiEndpointIsClassified (the registry entry, since approved and added).
-- **Next up:** deploy; resolve "marwan"'s stuck attempt (dry run, then
-  apply) → then renew-now again (test); Kashier's answer on the 500.
+- **Live test (prod, Kashier TEST mode, tenant "marwan", 2026-12-02):** resolve dry run → lookup NOT_FOUND, wouldDo
+  mark_failed_not_charged; apply → attempt failed (ops_resolved_not_charged), period freed. 22:06 renew-now →
+  SUCCEEDED, code 00; period 2 Jan → 2 Feb 2027 paid; subscription advanced to 2 Feb 2027; webhook read-back confirmed;
+  ledger renewal_ops_resolved → renewal_claimed → renewal_succeeded → webhook_verified. Same card and same server as
+  the 14:23 500 — so that 500 was transient on Kashier's side.
+- **Follow-ups:** see "Open follow-ups" → Kashier billing.
 
 **Kashier billing S5 — renewal engine (2026-12-02; branch `feat/kashier-s5-renewals`, rebased onto main 30751357
 (V259 A1a); MIGRATION V260 (V259 is the latest on origin/main; prod at V259); MERGED to main (fast-forward,
-2026-12-02); NOT DEPLOYED).** See CLAUDE.md "Billing (Kashier)" S5 paragraph.
+2026-12-02); **DEPLOYED + LIVE-TESTED 2026-12-02** (14:21 Cairo, V260; confirmed by Marawan)).** See CLAUDE.md
+"Billing (Kashier)" S5 paragraph.
 - **Step 0 (Kashier TEST, 2026-12-02, fresh card paid by Marawan, then deleteToken 200):** payWithToken CONTAUTH 999.00
   → 200 SUCCESS / CAPTURED / 00; `serverWebhook` + `reconciliation.webhookUrl` accepted. getOrderByReference finds it
   167 ms later (status CAPTURED, order.amount, totalCapturedAmount, transactions[].operation pay / SUCCESS / 00;
@@ -185,8 +194,11 @@ from main a149d5ff; NO migration; approved by Marawan 2026-12-02; merged to main
   RlsTableCoverageTest, RlsHardeningHttpAppUserTest, migration guards, BillingSchemaTest, Kashier / webhook / leak /
   zone tests); revert checks R1–R8 all red again (R7 = the debug body logged unsanitised as a String); full suite from
   `mvn clean` 13:38–13:56 Cairo: 5,504 run, 1 failure (ExchangeBackfillTest, expected), 0 errors, 4 skipped.
-- **Next up:** deploy, card-expiry backfill, one dry-run day,
-  live test renew-now on "marwan" (success, then deleted token → decline); then S5b receipts + payment history.
+- **Live test (prod, Kashier TEST mode, tenant "marwan", 2026-12-02):** 14:21 deploy (V260 applied). Card-expiry
+  backfill: dry run 1 card would fill → apply filled 1 (06/2027). 14:23 renew-now → Kashier HTTP 500 after ~15 s →
+  failed_ambiguous, never re-sent; the reconciler's lookup NOT_FOUND (nothing charged) — resolved by S5.1, then a
+  successful renewal (see S5.1 above). Renewals enabled (`KASHIER_RENEWALS_ENABLED=true`) with dry run ON.
+- **Next up:** S5b receipts + payment history (needed by 10 Dec, "incl. VAT").
 
 **Kashier billing S4 — first payment flow (2026-12-01; branch `feat/kashier-s4-checkout` from main 92a3ac26;
 MIGRATION V258 (V257 is the latest on origin/main; prod confirmed at V257 by Marawan 2026-12-02 — V258 is the only S4
