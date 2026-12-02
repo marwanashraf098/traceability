@@ -516,6 +516,7 @@
       "stuck_shipment": "No courier update for days",
       "delivery_limbo": "On hold at the courier's hub",
       "exchange_unmapped_state": "Unknown courier status",
+      "exchange_return_refused": "Bosta is holding the exchange return",
       "ndr_failed": "Delivery attempt failed",
       "high_attempts": "Several delivery attempts",
       "cancelled_live_shipment": "Cancelled, shipment still active",

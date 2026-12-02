@@ -72,15 +72,28 @@ public class ExchangeStateInterpreter {
     );
 
     /**
+     * D4 (2026-12-02) — Bosta's "on_hold" step (state 105) on an exchange: after the doorstep swap the merchant refused
+     * the returned item (state.exception "Business refused to receive the shipment", attemptType return) and Bosta is
+     * holding it. A KNOWN step that never moves the leg (no transition, no piece move, not "delivered" — the leg keeps
+     * the state it has); the webhook job records it as {@code exchange_on_hold} instead of
+     * {@code unlinked:exchange_unmapped_state}, and ExceptionService raises {@code exchange_return_refused} for it.
+     * Not part of {@link com.traceability.inventory.ExchangeBostaStep#PROGRESS} (it's not a step forward).
+     */
+    public static final String ON_HOLD = "on_hold";
+
+    /**
      * The exchange forward-leg states Traced handles — the ONE definition. The
      * {@code exchange_unmapped_state} alert (ExceptionService) raises only for a value outside it,
-     * so a state this interpreter knows never raises it.
+     * so a state this interpreter knows never raises it. The steps that move the leg plus {@link #ON_HOLD}.
      */
-    public static final Set<String> KNOWN_FORWARD_LEG_STATES = FORWARD_LEG_STATES.keySet();
+    public static final Set<String> KNOWN_FORWARD_LEG_STATES;
 
     static {
-        // ExchangeBostaStep.PROGRESS orders exactly this vocabulary (commit-time reading) — never let them drift.
-        if (!KNOWN_FORWARD_LEG_STATES.equals(Set.copyOf(com.traceability.inventory.ExchangeBostaStep.PROGRESS))) {
+        java.util.Set<String> known = new java.util.HashSet<>(FORWARD_LEG_STATES.keySet());
+        known.add(ON_HOLD);
+        KNOWN_FORWARD_LEG_STATES = Set.copyOf(known);
+        // ExchangeBostaStep.PROGRESS orders exactly the steps that move the leg (commit-time reading) — never let them drift.
+        if (!FORWARD_LEG_STATES.keySet().equals(Set.copyOf(com.traceability.inventory.ExchangeBostaStep.PROGRESS))) {
             throw new IllegalStateException("ExchangeBostaStep.PROGRESS differs from the type-30 forward-leg states");
         }
     }
@@ -95,6 +108,30 @@ public class ExchangeStateInterpreter {
         String value = latestCompletedTimelineValue(raw);
         if (value == null) return Optional.empty();
         return Optional.ofNullable(FORWARD_LEG_STATES.get(value));
+    }
+
+    /**
+     * D4: true when the most recently completed timeline step is {@link #ON_HOLD} — Bosta is holding the exchange's
+     * returned item. {@link #interpretForwardLeg} is empty for it (no transition); the caller records it as known.
+     */
+    public boolean isOnHold(JsonNode raw) {
+        return ON_HOLD.equals(latestCompletedTimelineValue(raw));
+    }
+
+    /**
+     * D4: the SQL form of {@link #isOnHold} over a stored raw — {@code rawExpr} is a jsonb expression. Same reading
+     * (done:true entries with an ISO date, the latest date wins, value trimmed + lowercased). Used by
+     * ExceptionService's exchange_return_refused detector; ExchangeOnHoldSqlParityTest keeps the two in step.
+     */
+    public static String onHoldSql(String rawExpr) {
+        // Instant.parse needs a zone (Z / offset): a zoneless date is skipped in both. On equal dates the FIRST entry
+        // wins (Java keeps the earlier one: strict isAfter).
+        return "(SELECT lower(trim(e ->> 'value')) FROM jsonb_array_elements(" +
+            "CASE WHEN jsonb_typeof(" + rawExpr + " -> 'timeline') = 'array' THEN " + rawExpr + " -> 'timeline' ELSE '[]'::jsonb END) " +
+            "WITH ORDINALITY AS t(e, n) " +
+            "WHERE e ->> 'done' = 'true' " +
+            "  AND (e ->> 'date') ~ '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$' " +
+            "ORDER BY (e ->> 'date')::timestamptz DESC, n ASC LIMIT 1) = '" + ON_HOLD + "'";
     }
 
     /**

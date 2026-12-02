@@ -476,6 +476,22 @@ public class BostaWebhookJob implements com.traceability.inventory.ExchangeLegAd
                     applyMappedState(webhookEventId, tenantId, delivery,
                         interpreted.get(), existingForward);
                     markProcessed(webhookEventId, idemKey, "exchange_forward: " + trackingNumber);
+                } else if (exchangeStateInterpreter.isOnHold(delivery.raw())) {
+                    // D4 (2026-12-02): Bosta holds the exchange's returned item (the merchant refused it). Known, never a
+                    // transition: the leg keeps its state, no piece moves; raw + provider_state + last_synced_at follow
+                    // Bosta (provider_state too, so the poll's "unchanged" guard stops re-queuing the same 105).
+                    // ExceptionService raises exchange_return_refused from the stored raw.
+                    final ShipmentRow forward = existingForward;
+                    tx.execute(s -> {
+                        jdbc.update(
+                            "UPDATE shipments SET raw = ?::jsonb, provider_state = ?, last_synced_at = now() WHERE id = ?",
+                            delivery.raw().toString(), delivery.stateCode(), forward.id());
+                        ShipmentSettlement.apply(jdbc, forward.id(), delivery.raw());
+                        return null;
+                    });
+                    log.info("Exchange tracking {} on hold at Bosta (returned item held) — no transition applied",
+                        trackingNumber);
+                    markProcessed(webhookEventId, idemKey, "exchange_on_hold: " + trackingNumber);
                 } else {
                     final ShipmentRow forward = existingForward;
                     tx.execute(s -> {
@@ -682,7 +698,10 @@ public class BostaWebhookJob implements com.traceability.inventory.ExchangeLegAd
         final BostaAttentionExtractor.AttentionFields af =
             BostaAttentionExtractor.extract(delivery.raw());
         final UUID[] endedLegOrder = {null};   // a forward leg Bosta ended (48 / 49 / 104) → re-link after commit
+        // D3 (2026-12-02): a delivered type-30 forward leg stays delivered — ExchangeDeliveredLeg is THE rule.
+        final boolean[] frozen = {false};
         tx.execute(s -> {
+            frozen[0] = ExchangeDeliveredLeg.isFrozen(jdbc, resolvedShipment.id(), delivery.typeCode());
             // Custody-lock guard (FR-16):
             //   - HOLD: shipment_leg='forward', custody_locked_by_scan=true, incoming='created'
             //     (Bosta pre-transit codes 10/11/20 arriving after physical handover)
@@ -705,9 +724,13 @@ public class BostaWebhookJob implements com.traceability.inventory.ExchangeLegAd
             // is read here (append-only, unaffected by this very guard), never the live
             // internal_state column — reading the column would be circular, since it's
             // exactly the value this guard corrects.
+            // Delivered exchange leg (ExchangeDeliveredLeg, D3): the FIRST branch — internal_state is kept whatever
+            // Bosta reports next; raw / provider_state / last_synced_at and the history row below still record it.
             jdbc.update("""
                 UPDATE shipments
                 SET internal_state = CASE
+                        WHEN %s
+                        THEN internal_state
                         WHEN custody_locked_by_scan = true
                          AND shipment_leg = 'forward'
                          AND ?::shipment_internal_state = 'created'
@@ -745,7 +768,9 @@ public class BostaWebhookJob implements com.traceability.inventory.ExchangeLegAd
                     exception_code           = COALESCE(?, exception_code),
                     exception_reason         = COALESCE(?, exception_reason)
                 WHERE id = ?
-                """,
+                """.formatted(ExchangeDeliveredLeg.FROZEN_CASE_SQL),
+                // delivered exchange leg branch param (internal_state CASE arg 0)
+                delivery.typeCode(),
                 // custody-lock hold branch param (internal_state CASE arg 1)
                 mapped.shipmentInternalState(),
                 // monotonic-vs-created guard branch param (internal_state CASE arg 2)
@@ -844,7 +869,11 @@ public class BostaWebhookJob implements com.traceability.inventory.ExchangeLegAd
             log.debug("Return leg {} — courier state {} applied to shipment only, no piece moves",
                 resolvedShipment.id(), delivery.stateCode());
         }
-        if (targetDb != null && !"return".equals(leg)) {
+        if (targetDb != null && frozen[0]) {
+            log.info("Exchange leg {} is delivered — Bosta state {} recorded, internal state and pieces unchanged",
+                resolvedShipment.id(), delivery.stateCode());
+        }
+        if (targetDb != null && !"return".equals(leg) && !frozen[0]) {
             PieceStatus targetStatus = PieceStatus.fromDb(targetDb);
             String metaJson = String.format(
                 "{\"provider_state\":%d,\"order_type\":\"%s\",\"attempts\":%d}",
@@ -997,14 +1026,19 @@ public class BostaWebhookJob implements com.traceability.inventory.ExchangeLegAd
     public LegRepair repairExchangeLeg(UUID tenantId, String trackingNumber, boolean apply) {
         return txNew.execute(st -> {
             record Leg(UUID id, UUID orderId, String state, boolean onHold, boolean movedHistory, boolean reserved,
-                       String shipRaw, String exRaw) {}
+                       String shipRaw, String exRaw, boolean regressed, boolean piecesNotDelivered) {}
             Leg leg = jdbc.query(
                 "SELECT s.id, s.order_id, s.internal_state::text AS state, o.on_hold, " +
                 "  EXISTS (SELECT 1 FROM shipment_status_history h WHERE h.shipment_id = s.id " +
                 "          AND h.internal_state <> 'created') AS moved_history, " +
                 "  EXISTS (SELECT 1 FROM order_items oi JOIN allocations a ON a.order_item_id = oi.id " +
                 "          WHERE oi.order_id = o.id AND oi.tenant_id = o.tenant_id AND a.status IN ('active','packed')) AS reserved, " +
-                "  s.raw::text AS ship_raw, e.raw::text AS ex_raw " +
+                "  s.raw::text AS ship_raw, e.raw::text AS ex_raw, " +
+                "  (" + ExchangeDeliveredLeg.regressedSql("s") + ") AS regressed, " +
+                "  EXISTS (SELECT 1 FROM order_items oi JOIN allocations a ON a.order_item_id = oi.id " +
+                "          JOIN pieces p ON p.id = a.piece_id " +
+                "          WHERE oi.order_id = o.id AND oi.tenant_id = o.tenant_id AND a.status IN ('active','packed') " +
+                "            AND p.status <> 'delivered') AS pieces_not_delivered " +
                 "FROM merchant_orders o " +
                 "JOIN shipments s ON s.order_id = o.id AND s.tenant_id = o.tenant_id AND s.shipment_leg = 'forward' " +
                 "LEFT JOIN exchanges e ON e.tenant_id = o.tenant_id AND e.tracking_number = ? " +
@@ -1012,12 +1046,30 @@ public class BostaWebhookJob implements com.traceability.inventory.ExchangeLegAd
                 "ORDER BY s.created_at DESC, s.id DESC LIMIT 1",
                 rs -> rs.next() ? new Leg(rs.getObject("id", UUID.class), rs.getObject("order_id", UUID.class),
                     rs.getString("state"), rs.getBoolean("on_hold"), rs.getBoolean("moved_history"),
-                    rs.getBoolean("reserved"), rs.getString("ship_raw"), rs.getString("ex_raw")) : null,
+                    rs.getBoolean("reserved"), rs.getString("ship_raw"), rs.getString("ex_raw"),
+                    rs.getBoolean("regressed"), rs.getBoolean("pieces_not_delivered")) : null,
                 trackingNumber, tenantId, "internal:exchange:" + trackingNumber);
             if (leg == null) return new LegRepair("NOT_FOUND", null, null, "no replacement order with a Bosta leg for this AWB");
             JsonNode raw = newerRaw(leg.shipRaw(), leg.exRaw());
             Integer code = raw == null ? null : raw.path("state").path("code").asInt(-1);
-            if (!"created".equals(leg.state())) return new LegRepair("ALREADY_PLACED", leg.state(), code, null);
+            // D3 (2026-12-02): a delivered exchange leg that went back before ExchangeDeliveredLeg existed is put back to
+            // 'delivered' through the same writer — no piece target (its pieces must already be delivered, else a
+            // person looks), so no ledger write and no exchange-dispatch claim.
+            if (leg.regressed()) {
+                String hold = raw != null && exchangeStateInterpreter.isOnHold(raw)
+                    ? "on hold at Bosta — exchange_return_refused raised from the stored raw" : null;
+                if (leg.piecesNotDelivered()) return new LegRepair("LEFT_FOR_PERSON", leg.state(), code,
+                    "was delivered, went back to " + leg.state() + ", but a piece of the order isn't delivered");
+                if (raw == null) return new LegRepair("LEFT_FOR_PERSON", leg.state(), code, "no stored Bosta raw");
+                if (!apply) return new LegRepair("WOULD_RESTORE_DELIVERED", "delivered", code, hold);
+                applyMappedState(null, tenantId, BostaDelivery.fromRaw(trackingNumber, raw),
+                    BostaStateMapper.MappedState.of("delivered", null), new ShipmentRow(leg.id(), leg.orderId()));
+                String now = jdbc.queryForObject("SELECT internal_state::text FROM shipments WHERE id = ?", String.class, leg.id());
+                return new LegRepair("RESTORED_DELIVERED", now, code, hold);
+            }
+            if (!"created".equals(leg.state())) return new LegRepair("ALREADY_PLACED", leg.state(), code,
+                raw != null && exchangeStateInterpreter.isOnHold(raw)
+                    ? "on hold at Bosta — exchange_return_refused raised from the stored raw" : null);
             if (leg.movedHistory()) return new LegRepair("LEFT_FOR_PERSON", leg.state(), code, "history past 'created' but the leg is 'created'");
             if (leg.reserved()) return new LegRepair("LEFT_FOR_PERSON", leg.state(), code, "pieces reserved / packed for the replacement");
             if (raw == null) return new LegRepair("LEFT_FOR_PERSON", leg.state(), code, "no stored Bosta raw");

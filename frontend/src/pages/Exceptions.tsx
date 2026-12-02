@@ -129,6 +129,7 @@ const TYPE_LABELS: Record<string, { en: string; ar: string }> = {
   exchange_replacement_returned: { en: 'Customer Didn’t Get The Replacement', ar: 'لم يستلم العميل البديل' },
   exchange_needs_mapping:   { en: 'Exchange Needs Its Items',        ar: 'الاستبدال يحتاج تحديد منتجاته' },
   exchange_unmapped_state:  { en: 'Unknown Exchange Status',         ar: 'حالة استبدال غير معروفة' },
+  exchange_return_refused:  { en: 'Exchange Return Held By Bosta',   ar: 'بوسطة تحتجز مرتجع الاستبدال' },
   void_hold_sync_failed:    { en: 'Shopify Stock Update Failed',     ar: 'فشل تحديث مخزون شوبيفاي' },
   generic_bosta_conflict:   { en: 'Bosta Waybill On Another Courier’s Order', ar: 'بوليصة بوسطة على طلب شركة شحن أخرى' },
   generic_multiple_parcels: { en: 'More Than One Parcel',            ar: 'أكثر من طرد' },

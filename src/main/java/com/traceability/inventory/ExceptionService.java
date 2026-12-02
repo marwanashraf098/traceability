@@ -239,6 +239,7 @@ public class ExceptionService {
         all.addAll(detectExchangeReplacementReturned(tenantId));
         all.addAll(detectExchangeNeedsMapping(tenantId));
         all.addAll(detectExchangeUnmappedState(tenantId));
+        all.addAll(detectExchangeReturnRefused(tenantId));
         all.addAll(detectVoidHoldSyncFailed(tenantId));
         all.addAll(detectIncrementSyncFailed(tenantId));
         all.addAll(detectRestockedTwice(tenantId));
@@ -423,7 +424,8 @@ public class ExceptionService {
         Map.entry("shipped_without_scan/shipment",             OrderLink.VIA_SHIPMENT),
         Map.entry("delivered_not_fulfilled_in_shopify/order",  OrderLink.DIRECT),
         Map.entry("shipped_outside_traced/order",              OrderLink.DIRECT),
-        Map.entry("closed_exchange_replacement_live/order",    OrderLink.DIRECT));        // order_id = the replacement order
+        Map.entry("closed_exchange_replacement_live/order",    OrderLink.DIRECT),         // order_id = the replacement order
+        Map.entry("exchange_return_refused/shipment",          OrderLink.VIA_SHIPMENT));
 
     /**
      * Orders "Needs attention" reason groups (2026-10-30): what the merchant has to do, in display priority — an
@@ -473,6 +475,7 @@ public class ExceptionService {
         Map.entry("shopify_return_open_after_intake",  "return_to_handle"),
         Map.entry("shopify_return_ended_after_intake", "return_to_handle"),
         Map.entry("exchange_replacement_returned",    "return_to_handle"),
+        Map.entry("exchange_return_refused",          "return_to_handle"),
         Map.entry("blocked_customer",                 "other"),
         Map.entry("shopify_edit_conflict",            "other"),
         Map.entry("generic_delivered_without_pickup", "other"),
@@ -2451,6 +2454,34 @@ public class ExceptionService {
             .sorted().map(v -> "'" + v.replace("'", "''") + "'")
             .collect(java.util.stream.Collectors.joining(", "));
 
+    /**
+     * D4 (2026-12-02) — HIGH: Bosta is holding an exchange's returned item. A Bosta exchange (type 30) forward leg whose
+     * most recent completed timeline step is "on_hold" (ExchangeStateInterpreter.onHoldSql — the one reading of it):
+     * after the doorstep swap the merchant refused the item the courier brought back (Bosta's state.exception: "Business
+     * refused to receive the shipment"), so Bosta keeps it. Delivered or not, the leg itself doesn't move (D3 / the
+     * interpreter); this is the only signal. One alert per shipment (subject_key per shipment — the immediate email is
+     * sent once through exception_notifications); clears when Bosta's timeline moves past on_hold; a manager can
+     * resolve it (keyed on the shipment). Carries Bosta's latest exception reason.
+     */
+    private List<Map<String, Object>> detectExchangeReturnRefused(UUID tid) {
+        return jdbc.queryForList(
+            "SELECT 'exchange_return_refused' AS type, 'HIGH' AS severity, 'shipment' AS subject_type, " +
+            "       s.id AS shipment_id, s.tracking_number, s.order_id, o.number AS order_number, " +
+            "       s.internal_state::text AS leg_state, " +
+            "       s.raw #>> '{state,exception,-1,reason}' AS bosta_reason, " +
+            "       s.last_synced_at AS occurred_at, " +
+            "       'exchange_return_refused:' || s.id AS subject_key " +
+            "FROM shipments s " +
+            "LEFT JOIN merchant_orders o ON o.id = s.order_id AND o.tenant_id = s.tenant_id " +
+            "WHERE s.tenant_id = ? AND s.provider = 'bosta' AND s.shipment_leg = 'forward' " +
+            "  AND s.raw #>> '{type,code}' = '" + com.traceability.integrations.bosta.ExchangeDeliveredLeg.EXCHANGE_TYPE_CODE + "' " +
+            "  AND " + com.traceability.integrations.bosta.ExchangeStateInterpreter.onHoldSql("s.raw") + " " +
+            "  AND NOT EXISTS (SELECT 1 FROM exception_resolutions er WHERE er.tenant_id = s.tenant_id " +
+            "        AND er.exception_type = 'exchange_return_refused' " +
+            "        AND er.subject_key = 'exchange_return_refused:' || s.id) " +
+            "ORDER BY s.last_synced_at, s.id", tid);
+    }
+
     private List<Map<String, Object>> detectExchangeUnmappedState(UUID tid) {
         return jdbc.queryForList(
             "SELECT 'exchange_unmapped_state' AS type, 'MEDIUM' AS severity, 'exchange' AS subject_type, " +
@@ -3431,6 +3462,21 @@ public class ExceptionService {
                 item.put("descriptionAr", "الاستبدال " + t + " يحتاج إلى ربط الأصناف الصادرة والواردة بمتغيرات الكتالوج");
                 item.put("suggestedAction", "map_exchange");
                 item.put("actionUrl", "/exchanges/" + item.get("exchange_id"));
+            }
+            case "exchange_return_refused" -> {
+                String t = str(item, "tracking_number");
+                String r = str(item, "bosta_reason");
+                String reasonEn = r == null || r.isBlank() ? "" : " Bosta's note: \"" + r + "\".";
+                String reasonAr = r == null || r.isBlank() ? "" : " ملاحظة بوسطة: \"" + r + "\".";
+                item.put("descriptionEn", "Bosta is holding the returned item of exchange " + t
+                    + ": the business refused to receive it." + reasonEn
+                    + " Check the item with Bosta and tell them whether to deliver it to you.");
+                item.put("descriptionAr", "بوسطة تحتجز المنتج المرتجع من الاستبدال " + t
+                    + ": رفض النشاط التجاري استلامه." + reasonAr
+                    + " راجع المنتج مع بوسطة وأخبرهم إن كانوا سيسلمونه لك.");
+                item.put("suggestedAction", "check_exchange_in_bosta");
+                Object oid = item.get("order_id");
+                item.put("actionUrl", oid != null ? "/orders/" + oid : "/exceptions");
             }
             case "exchange_unmapped_state" -> {
                 String t = str(item, "tracking_number");

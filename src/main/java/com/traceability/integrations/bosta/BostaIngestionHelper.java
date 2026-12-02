@@ -124,8 +124,14 @@ public class BostaIngestionHelper {
         // An unmappable fetch is a fetch ERROR, not a state change — skip and warn.
         // Without this guard, every cycle would re-enqueue the same shipment, the
         // BostaWebhookJob would mark the event 'failed', and the loop would never end.
-        BostaStateMapper.MappedState mapped = stateMapper.map(fetchedState, delivery.type());
-        if (mapped.unknownCode()) {
+        //
+        // D1 (2026-12-02): an exchange (type.code 30) is never decided by the generic (code, type) mapper — the job's
+        // type-30 branch reads Bosta's timeline (ExchangeStateInterpreter) and code 41 has two meanings there
+        // (out_for_exchange / out_for_return), so V74 deliberately left 41:EXCHANGE out of the table. Asking the mapper
+        // here dropped every exchange polled at 41 ("fetched unmappable"). A bad extraction (-1) is still refused.
+        boolean exchange = delivery.typeCode() == ExchangeDeliveredLeg.EXCHANGE_TYPE_CODE && fetchedState >= 0;
+        BostaStateMapper.MappedState mapped = exchange ? null : stateMapper.map(fetchedState, delivery.type());
+        if (mapped != null && mapped.unknownCode()) {
             log.warn("{}: {} fetched unmappable state={} type='{}' — not enqueuing " +
                      "(extraction error, not a real state change)",
                 source, trackingNumber, fetchedState, delivery.type());
@@ -195,7 +201,9 @@ public class BostaIngestionHelper {
         boolean complete = d.stateCode() >= 0
             && item.hasNonNull("type")
             && !updatedAt.isBlank();
-        if (complete && stateMapper.map(d.stateCode(), d.type()).unknownCode()) complete = false;
+        // D1: an exchange (type.code 30) is left to the job's type-30 branch, never the generic mapper.
+        if (complete && d.typeCode() != ExchangeDeliveredLeg.EXCHANGE_TYPE_CODE
+                && stateMapper.map(d.stateCode(), d.type()).unknownCode()) complete = false;
         if (!complete) {
             log.debug("{}: list item {} lacks what ingest needs (state/type/updatedAt or a mapped state) — fetching",
                 source, tn);

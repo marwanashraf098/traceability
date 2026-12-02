@@ -512,6 +512,7 @@
       "stuck_shipment": "لا تحديث من شركة الشحن منذ أيام",
       "delivery_limbo": "معلّق في مخزن شركة الشحن",
       "exchange_unmapped_state": "حالة غير معروفة من شركة الشحن",
+      "exchange_return_refused": "بوسطة تحتجز مرتجع الاستبدال",
       "ndr_failed": "فشلت محاولة التوصيل",
       "high_attempts": "عدة محاولات توصيل",
       "cancelled_live_shipment": "ملغي والشحنة ما زالت نشطة",

@@ -4,7 +4,7 @@ topic: alerts
 title: Courier and shipment alerts
 roles: [owner, manager]
 related: [alerts-overview, connect-bosta, other-couriers, hand-over-parcels]
-alerts: [lost, unmatched_delivery, bosta_discovery_failed, bosta_key_rejected, fulfillment_link_problem, stuck_shipment, delivery_limbo, ndr_failed, high_attempts, waybill_deleted_in_bosta, unexpected_return, generic_bosta_conflict, generic_multiple_parcels, generic_delivered_without_pickup, missing_awb, missing_provider_id, exchange_needs_mapping, exchange_unmapped_state]
+alerts: [lost, unmatched_delivery, bosta_discovery_failed, bosta_key_rejected, fulfillment_link_problem, stuck_shipment, delivery_limbo, ndr_failed, high_attempts, waybill_deleted_in_bosta, unexpected_return, generic_bosta_conflict, generic_multiple_parcels, generic_delivered_without_pickup, missing_awb, missing_provider_id, exchange_needs_mapping, exchange_unmapped_state, exchange_return_refused]
 screens: [/exceptions, /orders]
 video:
 ---
@@ -81,3 +81,7 @@ An exchange made in Bosta needs Traced to know which item goes out and which com
 ## Unknown Exchange Status
 
 Bosta sent an exchange update Traced doesn't recognise, so nothing changed in Traced. It clears by itself when Bosta sends a status Traced knows; if it looks stuck, check the exchange in Bosta.
+
+## Exchange Return Held By Bosta
+
+After the swap at the customer's door, the item Bosta brought back to you was refused ("Business refused to receive the shipment"), so Bosta is holding it. The exchange itself is unchanged in Traced. Check the item with Bosta and tell them whether to deliver it to you; the alert clears when Bosta moves it on, or press **Resolve** once it's sorted.

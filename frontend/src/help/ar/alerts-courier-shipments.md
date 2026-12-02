@@ -4,7 +4,7 @@ topic: alerts
 title: تنبيهات شركات الشحن والشحنات
 roles: [owner, manager]
 related: [alerts-overview, connect-bosta, other-couriers, hand-over-parcels]
-alerts: [lost, unmatched_delivery, bosta_discovery_failed, bosta_key_rejected, fulfillment_link_problem, stuck_shipment, delivery_limbo, ndr_failed, high_attempts, waybill_deleted_in_bosta, unexpected_return, generic_bosta_conflict, generic_multiple_parcels, generic_delivered_without_pickup, missing_awb, missing_provider_id, exchange_needs_mapping, exchange_unmapped_state]
+alerts: [lost, unmatched_delivery, bosta_discovery_failed, bosta_key_rejected, fulfillment_link_problem, stuck_shipment, delivery_limbo, ndr_failed, high_attempts, waybill_deleted_in_bosta, unexpected_return, generic_bosta_conflict, generic_multiple_parcels, generic_delivered_without_pickup, missing_awb, missing_provider_id, exchange_needs_mapping, exchange_unmapped_state, exchange_return_refused]
 screens: [/exceptions, /orders]
 video:
 ---
@@ -81,3 +81,7 @@ video:
 ## حالة استبدال غير معروفة
 
 أرسلت بوسطة تحديثًا لاستبدال لا يتعرّف عليه Traced، فلم يتغير شيء في Traced. يختفي تلقائيًا عندما ترسل بوسطة حالة يعرفها Traced؛ وإن بدا متوقفًا، راجع الاستبدال في بوسطة.
+
+## بوسطة تحتجز مرتجع الاستبدال
+
+بعد الاستبدال عند باب العميل، رُفض استلام المنتج الذي أعادته بوسطة إليك ("Business refused to receive the shipment")، فتحتجزه بوسطة. الاستبدال نفسه لم يتغير في Traced. راجع المنتج مع بوسطة وأخبرهم إن كانوا سيسلمونه لك؛ يختفي التنبيه عندما تحرّكه بوسطة، أو اضغط **معالجة** بعد الانتهاء.
