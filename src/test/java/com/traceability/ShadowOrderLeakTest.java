@@ -175,6 +175,7 @@ class ShadowOrderLeakTest {
         reg("GET /api/v1/billing",                      skip("Kashier S4 — the owner's plan + plan catalog; reads no order"));
         reg("POST /api/v1/billing/checkout",            skip("Kashier S4 — starts a first-payment checkout; reads and returns no order"));
         reg("GET /api/v1/billing/checkout/current",     skip("Kashier S4 — the newest checkout's status; reads no order"));
+        reg("GET /api/v1/billing/payments",             skip("Kashier S5b — the owner's payment history (charge attempts + receipts); owner-only billing, reads no order"));
 
         // ── Overview ───────────────────────────────────────────────────────
         reg("GET /api/v1/overview/trends",               list("", "?range=7d"));

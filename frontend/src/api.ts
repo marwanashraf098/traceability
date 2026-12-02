@@ -5612,6 +5612,34 @@ export function getBillingOverview() {
   return request<BillingOverview>('/billing')
 }
 
+/** S5b — one row of Settings › Billing › Payment history. Keys `card`, `periodFrom/To`, `receiptNumber` only when known. */
+export interface BillingPayment {
+  id: string
+  date: string
+  kind: 'first' | 'renewal'
+  planCode?: string
+  interval?: string
+  periodFrom?: string
+  periodTo?: string
+  amountMinor: number
+  currency: string
+  card?: { brand?: string; last4?: string }
+  status: 'paid' | 'declined' | 'not_charged' | 'processing'
+  receiptNumber?: string
+  test: boolean
+}
+
+export interface BillingPaymentsPage {
+  payments: BillingPayment[]
+  page: number
+  size: number
+  hasMore: boolean
+}
+
+export function getBillingPayments(page = 0, size = 20) {
+  return request<BillingPaymentsPage>(`/billing/payments?page=${page}&size=${size}`)
+}
+
 export function getCurrentCheckout() {
   return request<CheckoutCurrent>('/billing/checkout/current')
 }

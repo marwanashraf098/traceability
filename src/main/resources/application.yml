@@ -163,6 +163,11 @@ traced:
       dry-run: ${TRACED_BILLING_RENEWALS_DRY_RUN:true}
     # Operator email for renewals needing a person (+ the daily needs-review reminder); else the watchdog list.
     alert-emails: ${TRACED_BILLING_ALERT_EMAILS:${TRACED_WATCHDOG_ALERT_EMAILS:}}
+    # Payment receipts (S5b, BillingReceiptSettings). The VAT line under the amount — empty TRACED_RECEIPT_VAT_NOTE hides
+    # it in both languages (change it after the accountant answers: env + container recreate, no deploy).
+    receipts:
+      vat-note-en: ${TRACED_RECEIPT_VAT_NOTE:incl. VAT}
+      vat-note-ar: ${TRACED_RECEIPT_VAT_NOTE_AR:شاملة ضريبة القيمة المضافة}
   # Returns portal fees per-store rollout (PortalFeesRollout): comma-separated tenant ids that get fees while
   # traced.portal-fees.settings-enabled stays false. Empty = no store (today's behaviour).
   portal-fees:

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { BillingOverview, BillingPlan, ServerMessageError, getBillingOverview, isKashierPaymentUrl, startCheckout } from '../../api'
 import { Button, Skeleton, cn } from '../../components/ui'
+import PaymentHistory from './PaymentHistory'
 
 // Kashier billing S4 — Settings › Billing (owner only; the tab exists only while billing is on for the store).
 // Current plan + the paid plans + Subscribe. Subscribe asks the server for a Kashier hosted page and leaves for it
@@ -121,6 +122,8 @@ export default function BillingTab() {
               {error}
             </div>
           )}
+
+          <PaymentHistory />
         </>
       )}
     </div>

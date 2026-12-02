@@ -30,8 +30,48 @@
   - (d) **Renewals dry run stays ON until S10**; flip `TRACED_BILLING_RENEWALS_DRY_RUN=false` at go-live.
   - (e) **S10:** ops script to reset tenant "marwan"'s test-mode billing to free — subscription, test card
     (soft-delete + deleteToken at Kashier), and now also its 2 paid periods + renewal attempts.
+  - (g) **S5b receipts:** the VAT wording is a placeholder until the accountant answers (`TRACED_RECEIPT_VAT_NOTE`);
+    seller legal name / tax number not on the receipt yet; view / resend receipt is a later slice.
   - (f) Kashier pending: live non-3DS enablement, webhook IPs, `session_expired` signing recipe, a decline test path,
     the dashboard webhook ("temporarily disabled"; optional — every session carries serverWebhook).
+
+**Kashier billing S5b — payment receipts + payment history (2026-12-02; branch `feat/kashier-s5b-receipts` from
+origin/main 9cd4b195; MIGRATION V263 (V261 latest on origin/main at build time — the banner session may add one in
+parallel: re-check origin at merge and renumber); NOT merged, NOT deployed).** See CLAUDE.md "Billing (Kashier)" S5b.
+- **Decisions (Marawan, 2026-12-02):** ONE bilingual email (Arabic first, then English), subject
+  "إيصال دفع / Payment receipt TRC-2026-000001 · Traced" ("[TEST] " in front for test mode); recipient = the oldest
+  active owner only; seller "Traced", no tax number; the VAT line is a setting (`TRACED_RECEIPT_VAT_NOTE` /
+  `TRACED_RECEIPT_VAT_NOTE_AR`; empty English = hidden in both); in-flight rows show "Processing"; test rows carry a
+  "Test" chip; view / resend receipt out of scope; the number is issued INSIDE the settle transaction under a SAVEPOINT
+  — a receipt problem never blocks recording a payment (WARN + operator alert, the sweep issues it later; its number
+  may then be out of order — accepted); counter trigger allows only +1; no receipts for past charges.
+- **Built:** V263 (`billing_receipt_counters` global, RLS forced, policies = grants, trigger: INSERT = 1, UPDATE =
+  OLD + 1, no DELETE / TRUNCATE even for the owner; `billing_receipts` tenant table, immutable snapshot except the send
+  columns; `billing_charge_attempts (id, tenant_id)` unique for the composite FK). Package `billing.receipt`:
+  BillingReceipts (the ONE issuer; hooked into `BillingActivationService.activate` and `BillingRenewalService.succeeded`
+  — every settle source), BillingReceiptSender (claim-before-send), BillingReceiptEmailJob (retries 0),
+  BillingReceiptSweepJob (*/10 UTC: missing receipts since V263's installed_on, unsent re-enqueue, stuck → unknown +
+  alert), BillingReceiptEmail (pure renderer), BillingPaymentHistory + `GET /api/v1/billing/payments` (owner only).
+  The first payment's attempt now also records `payment_method_id` (the card it saved). No ledger row for a receipt
+  (the receipt row is the record; S4 / S5 ledger-sequence tests unchanged). Frontend: Settings › Billing › Payment
+  history (`PaymentHistory.tsx`, EN + AR). PortalOrderLeakTest + ShadowOrderLeakTest: `GET /api/v1/billing/payments`
+  skip (approved).
+- **Tests:** BillingReceiptsHttpAppUserTest 15 (whole app as app_user) + BillingReceiptEmailTest 6; frontend
+  billingS5b 4 (+ billingS4 unchanged, 8). Revert checks (each red, restored with cp + touch, `cmp` against the backup):
+  send-claim status guard removed → e2 (two emails) + s2 (stuck re-sent) red, r1 / e1 red on the sent_shape CHECK; card
+  token as the receipt's payment reference → f1 red; savepoint removed → g1 red (the receipt failure aborts the settle);
+  counter trigger dropped from V263 → n2 red (a +2 jump accepted).
+- **Frontend full suite (2026-12-02 22:5x):** 2569 / 2571 — bazarC1 (known flake) and printJobs failed under load;
+  both green alone (27 / 27); neither touches billing.
+- **Full backend suite (mvn clean, 2026-12-03 00:00–00:37 Cairo):** 5548 run, 5 failures, 0 errors, 4 skipped.
+  Known: ExchangeBackfillTest (expected red), PortalOnDemandLookupTest.e1 (known class-level flake). Caused by S5b,
+  each an EXISTING test needing a one-line change — WAITING for Marawan's approval: MigrationSmokeTest (count 260 →
+  261), NotTracedBackfillTest (migrations after V56: 205 → 206, + "V263" in the message), RlsCoverageTest
+  (`/api/v1/billing/payments` not in COVERED / EXEMPT).
+- **Deploy notes:** V263 only; optional env `TRACED_RECEIPT_VAT_NOTE` / `TRACED_RECEIPT_VAT_NOTE_AR` (defaults "incl.
+  VAT" / Arabic). Uses the existing SMTP gateway and `TRACED_BILLING_ALERT_EMAILS`. After deploy: the next renewal /
+  first payment issues TRC-TEST-2026-000001 (test mode) and emails the owner; past test charges show in history with no
+  receipt number.
 
 **Paid plans announcement — top bar + login popup (2026-12-02; MIGRATION V262; merged to main as dd1c3777;
 **DEPLOYED + SWITCHED ON 2026-12-02**).** Design: artifact 2GXco5R83zTxJvhNRtVES7, option A only (B / C unused).
@@ -242,7 +282,7 @@ from main a149d5ff; NO migration; approved by Marawan 2026-12-02; merged to main
   backfill: dry run 1 card would fill → apply filled 1 (06/2027). 14:23 renew-now → Kashier HTTP 500 after ~15 s →
   failed_ambiguous, never re-sent; the reconciler's lookup NOT_FOUND (nothing charged) — resolved by S5.1, then a
   successful renewal (see S5.1 above). Renewals enabled (`KASHIER_RENEWALS_ENABLED=true`) with dry run ON.
-- **Next up:** S5b receipts + payment history (needed by 10 Dec, "incl. VAT").
+- **Next up:** ~~S5b receipts + payment history~~ — built 2026-12-02 (see S5b above).
 
 **Kashier billing S4 — first payment flow (2026-12-01; branch `feat/kashier-s4-checkout` from main 92a3ac26;
 MIGRATION V258 (V257 is the latest on origin/main; prod confirmed at V257 by Marawan 2026-12-02 — V258 is the only S4

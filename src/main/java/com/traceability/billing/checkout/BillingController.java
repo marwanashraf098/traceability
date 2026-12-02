@@ -1,5 +1,6 @@
 package com.traceability.billing.checkout;
 
+import com.traceability.billing.receipt.BillingPaymentHistory;
 import com.traceability.identity.CustomUserDetails;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
@@ -9,6 +10,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.LinkedHashMap;
@@ -26,9 +28,11 @@ public class BillingController {
     public record CheckoutRequest(String planCode, String interval) {}
 
     private final BillingCheckoutService service;
+    private final BillingPaymentHistory history;
 
-    public BillingController(BillingCheckoutService service) {
+    public BillingController(BillingCheckoutService service, BillingPaymentHistory history) {
         this.service = service;
+        this.history = history;
     }
 
     @GetMapping
@@ -55,5 +59,13 @@ public class BillingController {
     @PreAuthorize("hasRole('OWNER')")
     public ResponseEntity<Map<String, Object>> current() {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.current());
+    }
+
+    /** S5b — payment history, newest first ({@link BillingPaymentHistory}; size capped at 50). */
+    @GetMapping("/payments")
+    @PreAuthorize("hasRole('OWNER')")
+    public ResponseEntity<Map<String, Object>> payments(@RequestParam(defaultValue = "0") int page,
+                                                        @RequestParam(defaultValue = "20") int size) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(history.page(page, size));
     }
 }

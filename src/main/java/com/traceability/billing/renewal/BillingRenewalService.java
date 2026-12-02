@@ -10,6 +10,7 @@ import com.traceability.billing.kashier.KashierAmount;
 import com.traceability.billing.kashier.KashierClient;
 import com.traceability.billing.kashier.KashierProvider;
 import com.traceability.billing.kashier.MerchantOrderIds;
+import com.traceability.billing.receipt.BillingReceipts;
 import com.traceability.tenancy.TenantContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -87,10 +88,11 @@ public class BillingRenewalService {
     private final BillingRenewalAlerter alerter;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
+    private final BillingReceipts receipts;
 
     public BillingRenewalService(BillingRenewalKashier kashier, KashierProvider provider, BillingCardCipher cipher,
                                  BillingRollout rollout, BillingRenewalSettings settings, BillingRenewalAlerter alerter,
-                                 JdbcTemplate jdbc, PlatformTransactionManager txm) {
+                                 JdbcTemplate jdbc, PlatformTransactionManager txm, BillingReceipts receipts) {
         this.kashier = kashier;
         this.provider = provider;
         this.cipher = cipher;
@@ -99,6 +101,7 @@ public class BillingRenewalService {
         this.alerter = alerter;
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(txm);
+        this.receipts = receipts;
     }
 
     public String runningMode() {
@@ -454,6 +457,8 @@ public class BillingRenewalService {
                     """, txId, kashierOrderId, settledBy(source), a.id(), locked.status());
             jdbc.update("UPDATE billing_periods SET status = 'paid' WHERE id = ? AND status = 'open'", a.periodId());
             boolean advanced = new BillingSubscriptionWriter(jdbc).advanceRenewal(a.tenantId(), subId, start, end);
+            // S5b: the receipt, under a savepoint — a receipt problem never stops this payment being recorded.
+            receipts.issueWithinSettle(s, a.tenantId(), a.id());
             ObjectNode d = details(a.id(), a.ref(), a.amountMinor(), a.mode(), source);
             d.put("period_id", a.periodId().toString());
             d.put("period_start", start.toString());

@@ -7,6 +7,7 @@ import com.traceability.billing.BillingPeriods;
 import com.traceability.billing.BillingSubscriptionWriter;
 import com.traceability.billing.kashier.KashierClient;
 import com.traceability.billing.kashier.KashierProvider;
+import com.traceability.billing.receipt.BillingReceipts;
 import com.traceability.tenancy.TenantContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -69,9 +70,10 @@ public class BillingActivationService {
     private final TransactionTemplate tx;
     private final Duration expiryGrace;
     private final Duration sessionlessTimeout;
+    private final BillingReceipts receipts;
 
     public BillingActivationService(BillingKashier kashier, KashierProvider provider, BillingCardCipher cipher,
-                                    JdbcTemplate jdbc, PlatformTransactionManager txm,
+                                    JdbcTemplate jdbc, PlatformTransactionManager txm, BillingReceipts receipts,
                                     @Value("${traced.billing.checkout.expiry-grace-seconds:120}") long graceSeconds,
                                     @Value("${traced.billing.checkout.sessionless-timeout-seconds:300}") long sessionless) {
         this.kashier = kashier;
@@ -81,6 +83,7 @@ public class BillingActivationService {
         this.tx = new TransactionTemplate(txm);
         this.expiryGrace = Duration.ofSeconds(graceSeconds);
         this.sessionlessTimeout = Duration.ofSeconds(sessionless);
+        this.receipts = receipts;
     }
 
     public Outcome settle(UUID tenantId, UUID attemptId, String source) {
@@ -178,9 +181,11 @@ public class BillingActivationService {
             jdbc.update("""
                     UPDATE billing_charge_attempts
                        SET status = 'succeeded', period_id = ?, kashier_order_id = ?, transaction_id = ?,
-                           settled_at = now(), settled_by = 'system'
+                           payment_method_id = ?, settled_at = now(), settled_by = 'system'
                      WHERE id = ? AND status = 'pending'
-                    """, periodId, p.kashierOrderId(), p.transactionId(), a.id());
+                    """, periodId, p.kashierOrderId(), p.transactionId(), pmId, a.id());
+            // S5b: the receipt, under a savepoint — a receipt problem never stops this payment being recorded.
+            receipts.issueWithinSettle(s, a.tenantId(), a.id());
 
             ObjectNode paid = details(a, source);
             paid.put("period_id", periodId.toString());

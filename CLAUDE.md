@@ -717,6 +717,29 @@ top bar (every role) and once-per-user login popup (owner / manager) come from /
 `TRACED_BILLING_ANNOUNCEMENT_ENABLED=true`, never for `BillingRollout.includedTenant` = false (demo / review). No link
 to plans or checkout. The screen keeps it off station mode and `PAID_PLANS_EXCLUDED_ROUTES` (scan / worker flows).
 
+**S5b (V263, 2026-12-02) — payment receipts + payment history, package `billing.receipt`.**
+- **One receipt per succeeded first / renewal attempt** (`billing_receipts`, UNIQUE attempt_id). `BillingReceipts` is
+  the ONLY writer of receipt rows and of `billing_receipt_counters`; it is called INSIDE the settle transaction by the
+  two succeeded writers (`BillingActivationService.activate`, `BillingRenewalService.succeeded`) — so every settle
+  source gets it — **under a SAVEPOINT: a receipt problem never blocks recording a payment** (rolled back to the
+  savepoint, WARN, operator alert after commit; `BillingReceiptSweepJob` issues it later, its number possibly out of
+  order). Never move issuing out of the savepoint or into a path that can fail the settle.
+- **Numbers are gap-free:** taken from `billing_receipt_counters` (series `live|test-YYYY`, Cairo year of payment) in
+  the same transaction — never a SEQUENCE. A trigger allows only INSERT = 1 and UPDATE = OLD + 1, and refuses DELETE /
+  TRUNCATE even for the owner. Format `TRC-2026-000001`, test `TRC-TEST-2026-000001`.
+- **The receipt is an immutable snapshot** (plan, period, amount, card brand + last 4, Kashier transaction id as
+  "Payment reference", tenant name); only the send columns change (trigger). It never holds a card token, agreement id
+  or Kashier body; the renderer (`BillingReceiptEmail`) takes only the snapshot (`BillingReceiptEmailTest.c1` source
+  scan: the package never names the cipher or the token columns).
+- **Email at most once:** `BillingReceiptSender` claims `queued|failed → sending` (committed) before sending, to the
+  tenant's OLDEST active owner; definite failure → `failed` (sweep re-sends, ≤ 5 tries, then an alert); `sending` 15
+  min → `unknown`, never re-sent, alerted. Job `retries = 0`. ONE bilingual email, Arabic first; "[TEST]" for test
+  mode; titled "Payment receipt", never a tax invoice; the VAT line is `TRACED_RECEIPT_VAT_NOTE` /
+  `TRACED_RECEIPT_VAT_NOTE_AR` (empty English = hidden).
+- **No receipts for charges settled before V263** (the sweep's cutoff is the `billing_receipts` script's installed_on).
+- **`GET /api/v1/billing/payments`** (owner only, under RLS, newest first, size ≤ 50): first-payment attempts only once
+  paid / declined / in review; status paid | declined | not_charged | processing; no reference, code or token.
+
 ## Pre-merge checklist
 
 - **Any change to a shared component in `frontend/src/components/ui.tsx`:** run `npm run test:browser` (from

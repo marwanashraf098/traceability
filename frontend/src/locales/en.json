@@ -3128,7 +3128,32 @@
       "analytics": "Analytics",
       "bazar": "Bazar POS",
       "subscribe": "Subscribe",
-      "kashierNote": "You'll pay on Kashier's page. Your card is saved there for the next renewal; prices include VAT."
+      "kashierNote": "You'll pay on Kashier's page. Your card is saved there for the next renewal; prices include VAT.",
+      "history": {
+        "title": "Payment history",
+        "empty": "No payments yet.",
+        "loadError": "Payment history couldn't be loaded. Refresh to try again.",
+        "date": "Date",
+        "description": "Description",
+        "period": "Period",
+        "amount": "Amount",
+        "card": "Card",
+        "statusLabel": "Status",
+        "receipt": "Receipt",
+        "first": "first payment",
+        "renewal": "renewal",
+        "status": {
+          "paid": "Paid",
+          "declined": "Declined",
+          "not_charged": "Not charged",
+          "processing": "Processing"
+        },
+        "test": "Test",
+        "cardFallback": "Card",
+        "newer": "Newer",
+        "older": "Older",
+        "receiptNote": "A receipt is emailed to the store owner after every payment."
+      }
     },
     "sections": {
       "businessDetails": "Business details",
