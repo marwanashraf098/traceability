@@ -5,7 +5,7 @@
 ## Current state
 
 **Open follow-ups (logged in ClickUp, 2026-12-01):**
-- **URGENT:** Bosta state 41 unmapped for EXCHANGE (type 30). **BUILT 2026-12-03 on `fix/bosta-exchange-41` (not merged, not deployed):**
+- **URGENT:** Bosta state 41 unmapped for EXCHANGE (type 30). **BUILT + MERGED to main 2026-12-03 (`fix/bosta-exchange-41`), NOT DEPLOYED:**
   - D1: the poll guard and the walk's list-item check no longer run the generic mapper for a type 30.
   - D3: a delivered type-30 forward leg never changes `internal_state` again. The one rule is `ExchangeDeliveredLeg`, used by `applyMappedState`. Later events still write raw, provider_state and a history row.
   - D4: on_hold is a known step. A new HIGH alert, `exchange_return_refused`, is detected from the stored raw.
@@ -14,6 +14,9 @@
     - 1105682874 (Nuvira) and 7691061285 (Dolt.eg) restore.
     - 2613051320 (BROEK) stays with_courier and gets the alert.
   - Tests: `BostaExchange41Test` (p1–p7), `ExchangeOnHoldSqlParityTest`.
+  - Pre-merge prod checks (read-only, 2026-12-03):
+    - First alert run: 2 legs (Dolt.eg 7691061285, BROEK 2613051320).
+    - Detector time: BROEK 489 ms, storm-eg 351 ms.
 - Reconcile custody query takes up to 75 s.
 - Portal serves a stale bundle after a deploy.
 - Area guess can pick a district from the wrong city.
