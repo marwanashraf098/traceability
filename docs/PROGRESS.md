@@ -21,6 +21,35 @@
   - (c) Kashier pending: live non-3DS enablement, webhook IPs, `session_expired` signing recipe, a decline test path,
     the dashboard webhook (could not be created; optional — every session carries serverWebhook).
 
+**Super admin A1a — RLS + grant hardening (2026-12-02; branch `feat/admin-a1a-rls-hardening` from origin/main
+bcd1ec56, worktree `../traceability-admin-a1a`; MIGRATION V259 (V258 is the latest on origin/main; no V259 on any
+branch); COMMITTED on the branch — NOT merged, NOT pushed, NOT on prod).** Step 0 (super admin panel diagnosis) decisions
+#1, #4–#13, #14–#17 approved by Marawan 2026-12-02 (see the A1a report); this slice is #7 widened.
+- **V259:** (1) anon / authenticated: REVOKE ALL on every public table, sequence and routine (ALL ROUTINES — ALL
+  FUNCTIONS skips the procedure shopify_pii_backfill) and the schema; default privileges of the migrating role revoked
+  (IN SCHEMA public and global); skipped where the roles don't exist. (2) auth_lookup_user / resolve_tenant_by_shop_domain
+  / lookup_refresh_token: REVOKE FROM PUBLIC + GRANT app_user (they were executable by PUBLIC — anon included). (3) RLS
+  ENABLE + FORCE + policies on bosta_state_mappings, ndr_codes, bosta_districts, billing_plans (SELECT), demo_leads,
+  magic_link_tokens, password_reset_codes, shopify_oauth_state (INSERT only), embedded_onboarding_attempts (SELECT +
+  INSERT); FORCE added on blocklist, piece_counters, shopify_inventory_adjustments (RLS on, never forced). (4) app_user:
+  no privilege on jobrunr_* (incl. the jobrunr_jobs_stats view), no DML on flyway_schema_history (SELECT kept),
+  no DML on bosta_state_mappings / ndr_codes. `SET LOCAL lock_timeout = '5s'`.
+- **Tests:** RlsTableCoverageTest 4, NoPublicRoleGrantsTest 5 (Supabase-shaped container), RlsHardeningHttpAppUserTest 9
+  (whole app as app_user; real JobRunr background server for f6). MigrationSmokeTest 257 → 258, NotTracedBackfillTest
+  202 → 203 (approved). Revert checks: new table without RLS → t1 + t3; ALL ROUTINES → ALL FUNCTIONS → n1; section 1
+  removed → n1–n5; section 2 removed → n5; jobrunr_jobs REVOKE removed → a2; magic_link insert policy removed → f1;
+  ledger_read removed → f5; ndr_codes reference_read removed → a3.
+- **Prod rehearsal:** `scripts/ops/2026-12-02-v259-rehearsal.sql` — runs the exact V259 file in one transaction as the
+  Flyway role, checks R1–R8 (who / BYPASSRLS, RLS coverage, app_user grants, anon / authenticated, PUBLIC on DEFINER,
+  every hatch under FORCE with throwaway rows, app_user checks when SET ROLE is allowed, owner keeps JobRunr), ROLLBACK
+  always. Rehearsed locally on a Supabase-shaped PG16 (postgres = BYPASSRLS non-superuser, anon / authenticated with
+  Supabase default privileges): PASS; R7 skips unless the role has SET on app_user (PG16: CREATEROLE alone doesn't
+  give it). Mutated V259s fail R2 / R3. NOT yet run on prod — Marawan's go needed.
+- **Gotcha:** Flyway CLI (and any bare Flyway) hangs on V175's CREATE INDEX CONCURRENTLY unless
+  `-postgresql.transactional.lock=false` (memory feedback_flyway_cic_lock).
+- **Not changed (flag):** anon keeps USAGE on schema public through PUBLIC (stock PG15+); with no object privilege it
+  can only call INVOKER functions as itself. service_role (Supabase, BYPASSRLS) untouched — out of scope.
+
 **Kashier billing S4 — first payment flow (2026-12-01; branch `feat/kashier-s4-checkout` from main 92a3ac26;
 MIGRATION V258 (V257 is the latest on origin/main; prod confirmed at V257 by Marawan 2026-12-02 — V258 is the only S4
 migration); MERGED to main as 0142b215 (fast-forward, 2026-12-02); **DEPLOYED + LIVE-TESTED 2026-12-02** — deployed
