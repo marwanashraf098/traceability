@@ -159,7 +159,7 @@ class ConditionOnlyAlertsTest {
     void co5_exchangeUnmappedState_handledStatesRaiseNothing_unknownStillDoes() {
         assertThat(com.traceability.integrations.bosta.ExchangeStateInterpreter.KNOWN_FORWARD_LEG_STATES)
             .containsExactlyInAnyOrder("new", "picked_up", "in_transit", "out_for_exchange", "exchanged_returned",
-                "out_for_return");
+                "out_for_return", "on_hold");
         // The fixture's exchange (state "Rescheduled") raises it; move its leg through every handled state.
         UUID leg = jdbc.queryForObject("SELECT id FROM shipments WHERE tracking_number = '6979330984'", UUID.class);
         for (String state : com.traceability.integrations.bosta.ExchangeStateInterpreter.KNOWN_FORWARD_LEG_STATES) {
