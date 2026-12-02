@@ -150,6 +150,14 @@ traced:
       merchant-redirect-url: ${KASHIER_MERCHANT_REDIRECT_URL:${shopify.app-url}/billing/return}
       connect-timeout: ${KASHIER_CONNECT_TIMEOUT:5s}
       read-timeout: ${KASHIER_READ_TIMEOUT:20s}
+    # Renewals (S5, BillingRenewalSettings). The daily charge job (10:00 Cairo) runs only with
+    # KASHIER_RENEWALS_ENABLED=true, and while TRACED_BILLING_RENEWALS_DRY_RUN is true (the default) it only logs who
+    # would be charged. The reconciler / webhook settle / needs-review reminder run whenever Kashier is configured.
+    renewals:
+      enabled: ${KASHIER_RENEWALS_ENABLED:false}
+      dry-run: ${TRACED_BILLING_RENEWALS_DRY_RUN:true}
+    # Operator email for renewals needing a person (+ the daily needs-review reminder); else the watchdog list.
+    alert-emails: ${TRACED_BILLING_ALERT_EMAILS:${TRACED_WATCHDOG_ALERT_EMAILS:}}
   # Returns portal fees per-store rollout (PortalFeesRollout): comma-separated tenant ids that get fees while
   # traced.portal-fees.settings-enabled stays false. Empty = no store (today's behaviour).
   portal-fees:

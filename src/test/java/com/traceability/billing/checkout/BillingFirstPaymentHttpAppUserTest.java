@@ -558,6 +558,11 @@ class BillingFirstPaymentHttpAppUserTest {
             "test", new Timestamp(System.currentTimeMillis()));
         assertThat(live).contains(liveTenant).doesNotContain(testTenant);
         assertThat(test).contains(testTenant).doesNotContain(liveTenant);
+        // S5 (approved 2026-12-02): active ONLY — a past_due subscription is never charged again automatically.
+        pg.update("UPDATE billing_subscriptions SET state = 'past_due', past_due_since = now() WHERE tenant_id = ?",
+            testTenant);
+        assertThat(pg.query(BillingRenewals.DUE_SQL, (rs, i) -> rs.getObject("tenant_id", UUID.class),
+            "test", new Timestamp(System.currentTimeMillis()))).doesNotContain(testTenant);
         // A renewable row must carry its mode.
         assertThatThrownBy(() -> pg.update("UPDATE billing_subscriptions SET mode = NULL WHERE tenant_id = ?", liveTenant))
             .hasMessageContaining("billing_subscriptions_mode_shape");

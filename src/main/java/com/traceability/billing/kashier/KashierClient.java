@@ -89,7 +89,33 @@ public class KashierClient {
     /** A session's payment. {@code credentials} is null when Kashier returned no token or no agreement id. */
     public record SessionPayment(String status, Long amountMinor, String merchantOrderId, String kashierOrderId,
                                  String transactionId, String cardBrand, String cardLast4,
-                                 CardCredentials credentials) {}
+                                 CardCredentials credentials, Integer expMonth, Integer expYear) {
+        /** S4's shape (no card expiry). */
+        public SessionPayment(String status, Long amountMinor, String merchantOrderId, String kashierOrderId,
+                              String transactionId, String cardBrand, String cardLast4, CardCredentials credentials) {
+            this(status, amountMinor, merchantOrderId, kashierOrderId, transactionId, cardBrand, cardLast4, credentials,
+                    null, null);
+        }
+    }
+
+    /**
+     * S5 — the card expiry as Kashier's session read-back carries it ({@code sourceOfFunds.expiryMonth} "06",
+     * {@code expiryYear} "27", 2-digit strings, confirmed in test 2026-12-02). Returns {month, year} or null when absent
+     * or out of range. A 2-digit year is 2000 + yy; a 4-digit one is taken as is.
+     */
+    static int[] expiry(String month, String year) {
+        if (month == null || year == null) return null;
+        try {
+            int m = Integer.parseInt(month.trim());
+            String ys = year.trim();
+            int y = Integer.parseInt(ys);
+            if (ys.length() <= 2) y += 2000;
+            if (m < 1 || m > 12 || y < 2000 || y > 2100) return null;
+            return new int[] {m, y};
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
 
     /** A charge or refund. {@code status} / {@code code} are Kashier's, already reduced to safe tokens. */
     public record PaymentResult(Outcome outcome, int httpStatus, String status, String code,
@@ -258,6 +284,11 @@ public class KashierClient {
         String brand = firstText(cardInfo, "cardBrand");
         if (brand == null) brand = text(sof, "cardBrand");
         String last4 = masked == null ? null : KashierSanitizer.last4(mapper.getNodeFactory().textNode(masked));
+        String expM = text(sof, "expiryMonth");
+        if (expM == null) expM = text(cardInfo, "expiryMonth");
+        String expY = text(sof, "expiryYear");
+        if (expY == null) expY = text(cardInfo, "expiryYear");
+        int[] exp = expiry(expM, expY);
         SessionPayment p = new SessionPayment(
                 status,
                 amountOrNull(d.get("amount")),
@@ -266,7 +297,9 @@ public class KashierClient {
                 safeId(firstText(d, "transactionId", "targetTransactionId")),
                 safeCode(brand),
                 last4 == null || last4.equals("****") ? null : last4.substring(4),
-                creds);
+                creds,
+                exp == null ? null : exp[0],
+                exp == null ? null : exp[1]);
         logOutcome(op, p.status() == null ? "NO_STATUS" : safeCode(p.status()), raw.status, null);
         return p;
     }

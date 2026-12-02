@@ -3,6 +3,7 @@ package com.traceability.billing.checkout;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.traceability.billing.BillingCardCipher;
+import com.traceability.billing.BillingPeriods;
 import com.traceability.billing.BillingSubscriptionWriter;
 import com.traceability.billing.kashier.KashierClient;
 import com.traceability.billing.kashier.KashierProvider;
@@ -150,15 +151,17 @@ public class BillingActivationService {
             String brand = p.cardBrand() != null && p.cardBrand().length() <= 40 ? p.cardBrand() : null;
             jdbc.update("""
                     INSERT INTO billing_payment_methods
-                        (id, tenant_id, mode, card_token_encrypted, agreement_id_encrypted, last4, brand, kashier_session_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        (id, tenant_id, mode, card_token_encrypted, agreement_id_encrypted, last4, brand, kashier_session_id,
+                         exp_month, exp_year)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, pmId, a.tenantId(), a.mode(),
                     cipher.encryptCardToken(a.tenantId(), pmId, a.mode(), p.credentials().cardToken()),
                     cipher.encryptAgreementId(a.tenantId(), pmId, a.mode(), p.credentials().agreementId()),
-                    last4, brand, a.sessionId());
+                    last4, brand, a.sessionId(), p.expMonth(), p.expYear());
 
             OffsetDateTime start = jdbc.queryForObject("SELECT now()", OffsetDateTime.class).withOffsetSameInstant(ZoneOffset.UTC);
-            OffsetDateTime end = "year".equals(a.interval()) ? start.plusYears(1) : start.plusMonths(1);
+            // S5: the Cairo anchor calendar (BillingPeriods) — the same function every renewal uses.
+            OffsetDateTime end = BillingPeriods.boundary(start, a.interval(), 1);
             UUID subId = new BillingSubscriptionWriter(jdbc).activateFirstPaid(a.tenantId(),
                     new BillingSubscriptionWriter.Plan(a.planCode(), a.interval(), a.planVersion()), a.mode(), start, end);
             if (subId == null) {

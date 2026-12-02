@@ -13,9 +13,8 @@
 - `PortalOnDemandLookupTest.e1` red on main (whole class; known flake).
 - Frontend `bazarC1` flake (intermittent).
 - **Kashier billing (from S4, 2026-12-02):**
-  - (a) Card expiry is NOT captured — `billing_payment_methods.exp_month` / `exp_year` stay NULL. Find where Kashier
-    returns the expiry (session-payment read-back `sourceOfFunds` — the spike saw `expiryMonth` / `expiryYear` there —
-    or the webhook) and store it; needed by S6's "card expiring" email. Do it in **S5 Step 0**.
+  - (a) ~~Card expiry is NOT captured~~ — done in S5: saved at activation from `sourceOfFunds.expiryMonth/expiryYear`;
+    existing cards via `POST /api/v1/ops/billing/card-expiry-backfill` (dry run, then `{"apply":true}`).
   - (b) **S10:** ops script to reset tenant "marwan" (9051048a-48bc-4dc9-ba56-86bb3e89bd5d)'s test-mode subscription
     to free, soft-delete its test card, and delete the token at Kashier (deleteToken).
   - (c) Kashier pending: live non-3DS enablement, webhook IPs, `session_expired` signing recipe, a decline test path,
@@ -66,6 +65,54 @@ branch); MERGED to main as 2b093f19 (branch head 504a625e); **DEPLOYED 2026-12-0
   `-postgresql.transactional.lock=false` (memory feedback_flyway_cic_lock).
 - **Not changed (flag):** anon keeps USAGE on schema public through PUBLIC (stock PG15+); with no object privilege it
   can only call INVOKER functions as itself. service_role (Supabase, BYPASSRLS) untouched — out of scope.
+**Kashier billing S5 — renewal engine (2026-12-02; branch `feat/kashier-s5-renewals`, rebased onto main 30751357
+(V259 A1a); MIGRATION V260 (V259 is the latest on origin/main; prod at V259); MERGED to main (fast-forward,
+2026-12-02); NOT DEPLOYED).** See CLAUDE.md "Billing (Kashier)" S5 paragraph.
+- **Step 0 (Kashier TEST, 2026-12-02, fresh card paid by Marawan, then deleteToken 200):** payWithToken CONTAUTH 999.00
+  → 200 SUCCESS / CAPTURED / 00; `serverWebhook` + `reconciliation.webhookUrl` accepted. getOrderByReference finds it
+  167 ms later (status CAPTURED, order.amount, totalCapturedAmount, transactions[].operation pay / SUCCESS / 00;
+  `merchantDetails.apiKey` still in the body). **Re-sending a PAID reference now answers 200 CAPTURED with the SAME
+  transactionId / orderId — a replay, 1 transaction, no second charge** (the spike's 400 "Session already paid" is
+  gone; Marawan asks Kashier). A FAILED reference replays its failure (400 INVALID_REQUEST, order FAILED). Deleted token
+  → 400 "Invalid Card Details", no order. No test decline path for token payments (Kashier pending list). Expiry:
+  `sourceOfFunds.expiryMonth` "06" / `expiryYear` "27" (2-digit strings).
+- **Partner decisions (2026-12-02):** active only in DUE_SQL; our-side 4xx → failed + alert, card problem → declined →
+  past_due; not-sent / rejected retried by the next daily run with a new reference, 3 in a row → needs_review; NOT_FOUND
+  24 h → needs_review; needs_review keeps the subscription active (S6 must not downgrade) + email on entry + daily
+  reminder; known-expired cards still charged; receipts + payment history = S5b (needed by 10 Dec, "incl. VAT"); S4
+  activation on the Cairo anchor; anchor's local time kept; dry run on by default; renew-now test-only forever.
+- **New:** V260 (`billing_subscriptions.anchor_at` + backfill; `billing_charge_attempts.payment_method_id` (composite
+  FK), `reconcile_checks`, `last_checked_at`; renewal reconcile index; `billing_payment_methods (id, tenant_id)` key);
+  `billing.BillingPeriods`; `BillingSubscriptionWriter.advanceRenewal` / `markPastDue` (+ anchor on activation);
+  `KashierClient.SessionPayment.expMonth/expYear`; package `billing.renewal` (BillingRenewalService,
+  RenewalClassification, BillingRenewalJob 10:00 Cairo, BillingRenewalChargeJob retries 0, BillingRenewalReconcileJob
+  */10 UTC, BillingRenewalSettleJob, BillingRenewalReviewReminderJob 09:00 Cairo, BillingRenewalAlerter,
+  BillingRenewalSettings, BillingRenewalKashier seam, BillingOpsController); webhook verifier renewal hook.
+- **Design change vs Step 0 (reported):** the claim marks "claimed, not sent" as `pending` + `send_started_at` NULL
+  instead of a 'queued' status — adding 'queued' to the one-in-flight unique broke BillingSchemaTest.r3 (its seed rows
+  default to 'queued'), and 'pending' is already covered by V251's unique, so V260 changes no index. The renewal-shape
+  CHECK (plan + card on every renewal attempt) was dropped for the same reason (BillingSchemaTest seeds renewal rows
+  without them); the service always writes them.
+- **Approved existing-test edits:** m1 (+ past_due never due); MigrationSmokeTest 257 → 259, NotTracedBackfillTest
+  202 → 204 (with V259 on main); RecurringJobZonesTest daily list += billing-renewals-daily,
+  billing-needs-review-reminder; PortalOrderLeakTest + ShadowOrderLeakTest += the two ops endpoints (SKIP R_OPS).
+- **Tests:** BillingRenewalHttpAppUserTest 25 (whole app as app_user), BillingPeriodsTest 4, RenewalClassificationTest 1,
+  KashierSessionExpiryTest 2, BillingOpsControllerLiveRefusalTest 1. Revert checks (each red, restored with touch):
+  R1 one-sender guard removed (claim reuses the in-flight attempt + no send_started_at guard) → c1, c2 (+ a2, a3, d3);
+  R2 ambiguous treated as failed (re-sendable) → a1, a2, a3, i1, s4; R3 DUE_SQL without mode → k3 + m1; R4 newest
+  plan version's price → r2; R5 no transaction-id match in settle → s2; R6 chained months → p1, r3; R7 sanitizer
+  removed from the Kashier debug log → z1; R8 charge job retries 10 → c3.
+- **Full suite (from `mvn clean`, 2026-12-02 09:35–10:13 Cairo):** 5,475 run, 3 failures, 0 errors, 4 skipped —
+  ExchangeBackfillTest (expected); MigrationVersionGuardTest (the V259 gap — clears once V259 is on main, not edited);
+  ShopifyOAuthDay1Test (setupOwner signup 404 in the 3-JVM run only; 11/11 green alone — new flake, unrelated).
+- **Deploy notes:** see the S5 report (env: KASHIER_RENEWALS_ENABLED=true, TRACED_BILLING_RENEWALS_DRY_RUN=true first,
+  TRACED_BILLING_ALERT_EMAILS; `up -d --force-recreate app`).
+- **Re-verified on the merge state (2026-12-02, after recovery):** targeted 179 run / 0 failures (S5 classes +
+  RlsTableCoverageTest, RlsHardeningHttpAppUserTest, migration guards, BillingSchemaTest, Kashier / webhook / leak /
+  zone tests); revert checks R1–R8 all red again (R7 = the debug body logged unsanitised as a String); full suite from
+  `mvn clean` 13:38–13:56 Cairo: 5,504 run, 1 failure (ExchangeBackfillTest, expected), 0 errors, 4 skipped.
+- **Next up:** deploy, card-expiry backfill, one dry-run day,
+  live test renew-now on "marwan" (success, then deleted token → decline); then S5b receipts + payment history.
 
 **Kashier billing S4 — first payment flow (2026-12-01; branch `feat/kashier-s4-checkout` from main 92a3ac26;
 MIGRATION V258 (V257 is the latest on origin/main; prod confirmed at V257 by Marawan 2026-12-02 — V258 is the only S4

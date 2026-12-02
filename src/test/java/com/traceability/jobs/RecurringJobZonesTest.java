@@ -87,7 +87,8 @@ class RecurringJobZonesTest {
         assertThat(wrong).as("recurring jobs on the wrong zone").isEmpty();
         assertThat(jobs.stream().filter(j -> isDaily(j.cron())).map(Job::id))
             .containsExactlyInAnyOrder("refund-details-purge", "return-photos-retention", "bosta-districts-refresh",
-                "shopify-webhook-retention", "exception-daily-digest", "onboarding-purge", "analytics-inventory-sync");
+                "shopify-webhook-retention", "exception-daily-digest", "onboarding-purge", "analytics-inventory-sync",
+                "billing-renewals-daily", "billing-needs-review-reminder");
     }
 
     static ZoneOffsetTransition fallBack2026() {

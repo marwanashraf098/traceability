@@ -7,6 +7,7 @@ import com.traceability.billing.kashier.KashierClient.OrderInfo;
 import com.traceability.billing.kashier.KashierClient.OrderLookup;
 import com.traceability.billing.kashier.KashierClient.OrderTransaction;
 import com.traceability.billing.checkout.BillingActivationJob;
+import com.traceability.billing.renewal.BillingRenewalSettleJob;
 import com.traceability.billing.kashier.MerchantOrderIds;
 import com.traceability.tenancy.TenantContext;
 import org.jobrunr.scheduling.JobScheduler;
@@ -177,8 +178,35 @@ public class KashierWebhookVerifier {
                 VALUES (?, ?, 'system', ?::jsonb)
                 """, row.tenantId(), c.result() == Result.CONFIRMED ? "webhook_verified" : "webhook_mismatch",
                 details.toString());
-        if (c.result() == Result.CONFIRMED && "pay".equals(event)) firstPaymentHook(row);
+        if (c.result() == Result.CONFIRMED && "pay".equals(event)) {
+            firstPaymentHook(row);
+            renewalHook(row);
+        }
         return true;
+    }
+
+    /**
+     * S5 — a CONFIRMED {@code pay} (SUCCESS or not) for an OPEN renewal attempt of this tenant ('pending' /
+     * 'failed_ambiguous') → ONE {@link BillingRenewalSettleJob} after commit. The settle reads Kashier's order by the
+     * exact reference and goes through the same guarded writes as the charge's own response and the reconciler —
+     * whichever comes first wins, the others change nothing. Nothing is written here.
+     */
+    private void renewalHook(Row row) {
+        MerchantOrderIds.Ref ref = MerchantOrderIds.parse(row.merchantOrderId()).orElse(null);
+        if (ref == null || !ref.tenantId().equals(row.tenantId())) return;
+        Integer open = jdbc.queryForObject("""
+                SELECT count(*) FROM billing_charge_attempts
+                 WHERE id = ? AND tenant_id = ? AND kind = 'renewal' AND status IN ('pending', 'failed_ambiguous')
+                """, Integer.class, ref.attemptId(), row.tenantId());
+        if (open == null || open == 0) return;
+        UUID tenantId = row.tenantId();
+        UUID attemptId = ref.attemptId();
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                BillingRenewalSettleJob.enqueue(jobs, tenantId, attemptId, "webhook");
+            }
+        });
     }
 
     /** S4 — see the class comment. Runs inside the write transaction (tenant context = row's tenant). */

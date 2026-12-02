@@ -630,6 +630,57 @@ chain; an embedded Shopify principal → 404). `/me` carries `billing: true` onl
 - **Renewals (S5) select through `BillingRenewals.DUE_SQL` only — it always filters `mode = ?`** (the running mode): a
   test card is never charged with live keys.
 
+**S5 (V260, 2026-12-02) — the renewal engine, package `billing.renewal`.** Partner rules: same day each month / year,
+the subscription's OWN `plan_version` price (never the catalog's latest — a price change needs 30 days' notice), NO
+automatic retry of a declined card, no refunds, never a double charge.
+- **Calendar: `billing.BillingPeriods` is THE period calendar** (S4's activation uses it too): every boundary is
+  computed FROM `billing_subscriptions.anchor_at` (V260; the first paid period's start; NULL → current_period_start) in
+  Africa/Cairo — the anchor's day (clamped: 31 Jan → 28/29 Feb → 31 Mar; yearly 29 Feb → 28 Feb), the anchor's local
+  time (a skipped local time moves forward, a repeated one takes the earlier offset). Never chain "+1 month".
+- **Due:** `BillingRenewalJob` daily 10:00 Africa/Cairo (Egypt changes clocks at local midnight — 10:00 is never
+  skipped / repeated) → `DUE_SQL` = **active only** (never past_due), running mode only, `current_period_end <`
+  `BillingPeriods.dueCutoff` (start of tomorrow, Cairo) → ONE `BillingRenewalChargeJob` per subscription,
+  **`@Job(retries = 0)`**. `KASHIER_RENEWALS_ENABLED` (default false) gates the charge; `TRACED_BILLING_RENEWALS_DRY_RUN`
+  (default TRUE) only logs who would be charged (writes nothing).
+- **Claim before call (`BillingRenewalService.renew`):** tx 1 (runAs, the tenant's `:billing-checkout` advisory lock):
+  skip rules → the next period ('open', plan + version + amount from the subscription) + a 'renewal' attempt
+  **'pending' with `send_started_at` NULL**, new `MerchantOrderIds` reference, the active card of the mode
+  (`payment_method_id`, V260) — V251's uniques (tenant, period_start) + one in flight per period make a second claim
+  impossible. tx 2: stamp `send_started_at` (`WHERE status='pending' AND send_started_at IS NULL` — the one-sender
+  guard). Then, NO transaction, the card is decrypted in memory and `payWithToken` is called ONCE. 'pending' with no
+  `send_started_at` = provably never sent.
+- **Skips** (no charge, one `renewal_skipped` ledger row per subscription + period_end + reason): not active,
+  mode ≠ running, billing off for the tenant, `cancel_at_period_end`, a scheduled plan change (S7), no active card, no
+  customer reference, plan version missing, amount not chargeable, period conflict / already paid / declined.
+- **Classification has ONE table, `RenewalClassification`:** CAPTURED → confirmed by the exact-reference lookup;
+  AMBIGUOUS (timeout, 5xx, unreadable, PENDING…, already_paid, any unexpected exception) → `failed_ambiguous`, NEVER
+  re-sent; NOT_SENT → `failed` 'not_sent'; DECLINED `invalid_card` or an issuer code (2 chars, ≠ 00) → `declined` +
+  subscription `past_due` (`BillingSubscriptionWriter.markPastDue`); any other DECLINED (403 not_authorized,
+  amount_too_small, agreement_incomplete, customer_required, INVALID_REQUEST, other, none) → `failed` 'rejected' +
+  operator alert, subscription untouched. A failed (not_sent / rejected) period is tried again by the next daily run
+  with a NEW reference; the **3rd non-charging failure in a row on one period → `needs_review`** (`failed-cap`).
+- **Settle has ONE path, `settleByLookup`** (the response, the reconciler and the S3 webhook hook): the order for the
+  exact reference must have exactly one pay SUCCESS whose transaction id matches what the response / attempt recorded,
+  amount = the attempt's, captured = the attempt's, currency = EGP → `succeeded` + period 'paid' +
+  `BillingSubscriptionWriter.advanceRenewal` (guarded on the old period end); anything that differs → `needs_review`.
+  Order FAILED → the same table. Guarded by status IN (pending, failed_ambiguous): whichever source settles first wins.
+- **Reconciler `BillingRenewalReconcileJob`** (*/10 UTC, running mode, ≤ 100): pending without `send_started_at` > 15
+  min → failed 'not_sent' (`never_sent`); pending sent > 5 min ago and every failed_ambiguous → `settleByLookup`;
+  NOT_FOUND keeps being checked for 24 h after the send, then `needs_review` — never auto-failed.
+- **needs_review** keeps the subscription ACTIVE (S6 must not downgrade it), blocks the period, is never charged again
+  automatically; operator email on entry (`BillingRenewalAlerter`, `TRACED_BILLING_ALERT_EMAILS`, else
+  `TRACED_WATCHDOG_ALERT_EMAILS`) + `BillingRenewalReviewReminderJob` daily 09:00 Cairo while any attempt is in review.
+- **Webhook:** `KashierWebhookVerifier.renewalHook` — a CONFIRMED pay for an open renewal attempt → ONE
+  `BillingRenewalSettleJob` (lookup only, retries 3) after commit.
+- **Card expiry:** `KashierClient.SessionPayment.expMonth / expYear` (sourceOfFunds.expiryMonth / expiryYear, 2-digit
+  strings) → saved at activation. Backfill: `POST /api/v1/ops/billing/card-expiry-backfill {apply}` (X-Ops-Secret, dry
+  run by default). A known-expired card is still charged (Kashier decides).
+- **`POST /api/v1/ops/billing/renew-now {tenantId}` is permanently TEST-ONLY:** 409 LIVE_MODE_REFUSED unless the running
+  mode is test, 409 LIVE_SUBSCRIPTION_REFUSED for a live-mode subscription (BillingOpsControllerLiveRefusalTest,
+  BillingRenewalHttpAppUserTest.o2). No due check (charges the next period early); ledger actor 'ops'.
+- Kashier fact (test, 2026-12-02): re-sending a PAID reference now answers 200 CAPTURED with the SAME transaction id
+  (a replay, no second charge — the spike's 400 "Session already paid" is gone). Traced still never re-sends.
+
 ## Pre-merge checklist
 
 - **Any change to a shared component in `frontend/src/components/ui.tsx`:** run `npm run test:browser` (from
