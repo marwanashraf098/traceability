@@ -16,6 +16,7 @@ import { useStation } from './StationProvider'
 import { PhoneTopbarIcon } from '../phone/PhoneScanButton'
 import ShopifyUpgradeBanner from './ShopifyUpgradeBanner'
 import WarehouseAddressBanner from './WarehouseAddressBanner'
+import { PaidPlansBar, PaidPlansPopup, hidesPaidPlansAnnouncement } from './PaidPlansAnnouncement'
 import { stationDeviceId } from '../phone/PhoneScanProvider'
 
 // In-shell screens that run a live scan loop (useScanner): the app-wide upgrade notice stays off them.
@@ -148,6 +149,11 @@ export default function Layout({ children }: { children: ReactNode }) {
 
   // Blue "not opened yet" dots: only while this tenant's Get started card isn't hidden — an active merchant
   // never suddenly sees dots everywhere. The page on screen is never dotted.
+  // Paid plans announcement (/me's paidPlansAnnouncement): never on scan / worker-flow routes, never in station mode.
+  const paidPlansHere = !stationMode && !hidesPaidPlansAnnouncement(pathname)
+  const onPaidPlansUpdate = (next: NonNullable<Me['paidPlansAnnouncement']>) =>
+    setMe(m => (m ? { ...m, paidPlansAnnouncement: next } : m))
+
   const notOpened = ownerOrManager && setupShown && me?.uiState
     ? (key: string) => key !== pageKey && !me.uiState!.pagesSeen.includes(key) && !sentThisLoad(key)
     : null
@@ -271,6 +277,9 @@ export default function Layout({ children }: { children: ReactNode }) {
           </div>
         </header>
 
+        {/* Paid plans announcement bar — right below the top bar on a phone; lifted above it on desktop (CSS order). */}
+        {paidPlansHere && <PaidPlansBar me={me} onUpdate={onPaidPlansUpdate} />}
+
         {/* App-wide Shopify upgrade notice (/me's shopifyUpgradeStage) — never on in-shell scan loops */}
         {!hidesUpgradeNotice(pathname) && (
           <ShopifyUpgradeBanner
@@ -285,6 +294,8 @@ export default function Layout({ children }: { children: ReactNode }) {
         <main className="flex-1 overflow-y-auto p-6 max-[899px]:p-4">
           {children}
         </main>
+        {/* Paid plans login popup — owner / manager, once per user (server-side record). */}
+        {paidPlansHere && <PaidPlansPopup me={me} onUpdate={onPaidPlansUpdate} />}
         {/* Bazar U1b — phone: back to the sell screen left earlier in this tab (session storage only, no fetch). */}
         <BackToSellingBar />
       </div>

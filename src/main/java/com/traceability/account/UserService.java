@@ -42,6 +42,14 @@ public class UserService {
         this.billingRollout = billingRollout;
     }
 
+    /** Paid plans announcement — /me's {@code paidPlansAnnouncement} key. Optional like billingRollout. */
+    private com.traceability.billing.PaidPlansAnnouncement paidPlansAnnouncement;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setPaidPlansAnnouncement(com.traceability.billing.PaidPlansAnnouncement paidPlansAnnouncement) {
+        this.paidPlansAnnouncement = paidPlansAnnouncement;
+    }
+
     // ── List ──────────────────────────────────────────────────────────────────
 
     @Transactional(readOnly = true)
@@ -142,6 +150,12 @@ public class UserService {
         // this transaction's tenant): sent as true or not at all, so every other /me is unchanged.
         if ("owner".equals(self.get("role")) && billingRollout != null && billingRollout.on(tenantId)) {
             self.put("billing", true);
+        }
+        // Paid plans announcement — {paidStartDate, showBar, showPopup, supportContact?} or absent (off, demo / review,
+        // date passed): every other /me is unchanged. PaidPlansAnnouncement is the one rule.
+        if (paidPlansAnnouncement != null) {
+            Map<String, Object> ann = paidPlansAnnouncement.forMe(tenantId, userId, (String) self.get("role"));
+            if (ann != null) self.put(com.traceability.billing.PaidPlansAnnouncement.ME_KEY, ann);
         }
         return self;
     }

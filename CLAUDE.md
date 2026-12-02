@@ -710,6 +710,13 @@ period open, subscription untouched, ledger `renewal_ops_resolved` (actor ops) �
 run claims the same period with a NEW reference; lookup ambiguous / error / order in progress → refused, nothing
 changed. Never calls payWithToken. Attempts settled by it carry settled_by 'ops'.
 
+**Paid plans announcement (2026-12-02, V262).** `billing.BillingLaunch.paidStartDate` = max(2026-12-10, signup date in
+Africa/Cairo + 14) is THE paid start date — the announcement shows it and S8 (trial) must use the same function. The
+top bar (every role) and once-per-user login popup (owner / manager) come from /me's `paidPlansAnnouncement`
+(`billing.PaidPlansAnnouncement`, the one writer of `paid_plans_announcement_state`), off unless
+`TRACED_BILLING_ANNOUNCEMENT_ENABLED=true`, never for `BillingRollout.includedTenant` = false (demo / review). No link
+to plans or checkout. The screen keeps it off station mode and `PAID_PLANS_EXCLUDED_ROUTES` (scan / worker flows).
+
 ## Pre-merge checklist
 
 - **Any change to a shared component in `frontend/src/components/ui.tsx`:** run `npm run test:browser` (from

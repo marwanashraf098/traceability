@@ -60,6 +60,16 @@ public class BillingRollout {
         return check.realMerchant(tenantId);
     }
 
+    /**
+     * The ONE "real merchant" rule, also used outside billing's rollout (the paid plans announcement, BillingLaunch):
+     * false for a null id, the public demo tenant ({@code is_demo} or {@link DemoSeeder#DEMO_TENANT_ID}), a
+     * simulated-courier review tenant, or a tenant whose row isn't visible in the caller's transaction (fails closed).
+     */
+    public static boolean includedTenant(JdbcTemplate jdbc, UUID tenantId) {
+        if (tenantId == null || DemoSeeder.DEMO_TENANT_ID.equals(tenantId)) return false;
+        return realMerchant(jdbc, tenantId);
+    }
+
     static boolean realMerchant(JdbcTemplate jdbc, UUID tenantId) {
         List<Boolean> demo = jdbc.queryForList("SELECT is_demo FROM tenants WHERE id = ?", Boolean.class, tenantId);
         if (demo.size() != 1 || !Boolean.FALSE.equals(demo.get(0))) return false;   // not visible, or demo

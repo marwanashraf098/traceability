@@ -26,11 +26,14 @@ public class MeController {
     private final UserService                 svc;
     private final ShopifyUpgradeNoticeService upgradeNotice;
     private final UserUiStateService          uiState;
+    private final com.traceability.billing.PaidPlansAnnouncement paidPlans;
 
-    public MeController(UserService svc, ShopifyUpgradeNoticeService upgradeNotice, UserUiStateService uiState) {
+    public MeController(UserService svc, ShopifyUpgradeNoticeService upgradeNotice, UserUiStateService uiState,
+                        com.traceability.billing.PaidPlansAnnouncement paidPlans) {
         this.svc           = svc;
         this.upgradeNotice = upgradeNotice;
         this.uiState       = uiState;
+        this.paidPlans     = paidPlans;
     }
 
     @GetMapping
@@ -55,5 +58,17 @@ public class MeController {
     public Map<String, Object> recordUiState(@RequestBody(required = false) Map<String, Object> body,
                                              @AuthenticationPrincipal CustomUserDetails principal) {
         return uiState.record(principal.userId(), body);
+    }
+
+    /**
+     * POST /api/v1/me/paid-plans-announcement {action: popup_seen | bar_dismissed} — the caller's own record (user id
+     * from the JWT). 404 while the announcement isn't on for the tenant; 403 popup_seen for a worker. Returns the
+     * fresh /me value ({paidStartDate, showBar, showPopup, supportContact?}).
+     */
+    @PostMapping("/paid-plans-announcement")
+    @PreAuthorize("isAuthenticated()")
+    public Map<String, Object> recordPaidPlansAnnouncement(@RequestBody(required = false) Map<String, Object> body,
+                                                           @AuthenticationPrincipal CustomUserDetails principal) {
+        return paidPlans.record(principal.userId(), principal.role(), body);
     }
 }

@@ -8302,5 +8302,23 @@
       },
       "back": "Back to Billing"
     }
+  },
+  "paidPlans": {
+    "bar": {
+      "launch": "Paid plans start on {{date}}.",
+      "later": "Paid plans start for your account on {{date}}.",
+      "rest": "Nothing to do now and no card needed. We'll let you know when you can choose your plan.",
+      "dismiss": "Dismiss"
+    },
+    "popup": {
+      "title": "Traced is moving to paid plans",
+      "introLaunch": "Starting <b>{{date}}</b>, Traced will move to paid plans. Here is what that means for you:",
+      "introLater": "Paid plans start for your account on <b>{{date}}</b>. Here is what that means for you:",
+      "point1": "Until then, everything keeps working exactly as it does today.",
+      "point2": "There is nothing to do now, and we won't ask for a card.",
+      "point3": "Before {{date}}, we'll share the plans and your account owner will be able to choose one.",
+      "support": "Questions? Reach us at {{contact}}.",
+      "gotIt": "Got it"
+    }
   }
 }

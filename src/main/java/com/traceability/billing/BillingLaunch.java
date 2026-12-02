@@ -1,0 +1,47 @@
+package com.traceability.billing;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * Paid plans launch — the ONE definition of the date paid plans start for a tenant (approved 2026-12-02):
+ * {@code paidStartDate = max(2026-12-10, signup date in Africa/Cairo + 14 days)}. Signed up in October → 10 Dec;
+ * 1 Dec → 15 Dec; 8 Dec → 22 Dec. The signup date is {@code tenants.created_at} taken as a CAIRO calendar date (never
+ * UTC: 23:30 Cairo on 30 Nov is still the 30th). The announcement (top bar, login popup) shows this date, and S8
+ * (trial) must use this same function so what we announce is what billing does.
+ */
+public final class BillingLaunch {
+
+    public static final ZoneId CAIRO = ZoneId.of("Africa/Cairo");
+    /** The day paid plans start for everyone who signed up early enough. */
+    public static final LocalDate PAID_PLANS_START = LocalDate.of(2026, 12, 10);
+    /** A tenant gets at least this many days after its signup day. */
+    public static final int MIN_DAYS_AFTER_SIGNUP = 14;
+
+    private BillingLaunch() {}
+
+    /** The date paid plans start for a tenant that signed up at {@code signedUpAt}. */
+    public static LocalDate paidStartDate(Instant signedUpAt) {
+        LocalDate fromSignup = signedUpAt.atZone(CAIRO).toLocalDate().plusDays(MIN_DAYS_AFTER_SIGNUP);
+        return fromSignup.isAfter(PAID_PLANS_START) ? fromSignup : PAID_PLANS_START;
+    }
+
+    /** The tenant's date, from its own row (caller's transaction + tenant context); null when the row isn't visible. */
+    public static LocalDate paidStartDate(JdbcTemplate jdbc, UUID tenantId) {
+        List<Timestamp> rows = jdbc.queryForList("SELECT created_at FROM tenants WHERE id = ?", Timestamp.class, tenantId);
+        if (rows.size() != 1 || rows.get(0) == null) return null;
+        return paidStartDate(rows.get(0).toInstant());
+    }
+
+    /** Today's calendar date in Cairo, whatever zone the clock carries. */
+    public static LocalDate today(Clock clock) {
+        return clock.instant().atZone(CAIRO).toLocalDate();
+    }
+}

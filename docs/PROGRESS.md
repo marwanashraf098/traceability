@@ -33,6 +33,34 @@
   - (f) Kashier pending: live non-3DS enablement, webhook IPs, `session_expired` signing recipe, a decline test path,
     the dashboard webhook ("temporarily disabled"; optional — every session carries serverWebhook).
 
+**Paid plans announcement — top bar + login popup (2026-12-02; branch `feat/paid-plans-announcement` from origin/main
+9cd4b195, worktree `../traceability-paid-announce`; MIGRATION V262 (V261 latest on main, prod at V259); NOT merged —
+stopped for review).** Design: artifact 2GXco5R83zTxJvhNRtVES7, option A only (B / C unused).
+- **Date rule (approved):** `billing.BillingLaunch.paidStartDate(tenant)` = max(2026-12-10, `tenants.created_at` as a
+  CAIRO date + 14). The ONE definition — S8 (trial) must call it. `BillingLaunch.today(clock)` is the Cairo date.
+- **Who:** `BillingRollout.includedTenant` (new public static — the existing demo / simulated-courier / not-visible
+  rule, not a copy). Every role sees the bar; owner / manager the popup. Shown while today (Cairo) ≤ the date.
+- **Switch:** `TRACED_BILLING_ANNOUNCEMENT_ENABLED` (`traced.billing.announcement-enabled`, default false) — off = no
+  `/me` key, POST 404. `TRACED_SUPPORT_CONTACT` (`traced.support-contact`) — the popup's support line, hidden when unset.
+- **/me:** `paidPlansAnnouncement {paidStartDate, showBar, showPopup, supportContact?}` — absent when off / excluded /
+  date passed. Record: `POST /api/v1/me/paid-plans-announcement {action: popup_seen | bar_dismissed}` (authenticated,
+  caller's own user id; worker popup_seen → 403; not on → 404; anything else in the body → 400).
+- **Bar return days:** dismissed → back once on date − 3 and once on date − 1 (dismissed Cairo date < the latest return
+  day that has begun). Times recorded from the service clock.
+- **V262:** `paid_plans_announcement_state` (tenant_id, user_id PK; popup_seen_at, bar_dismissed_at) — RLS NULLIF +
+  FORCE, composite user FK, app_user SELECT / INSERT + UPDATE of the timestamps only, no DELETE. Writer:
+  `billing.PaidPlansAnnouncement`.
+- **Screens:** `components/PaidPlansAnnouncement.tsx` (Layout): bar above the top bar on desktop, below it on a phone;
+  popup = accessible dialog (labelled, focus on "Got it", Tab trapped, Esc records). Never in station mode; never on
+  `PAID_PLANS_EXCLUDED_ROUTES`: /fulfill*, /receiving*, /pickups*, /stock-take*, /returns*, /lookup*, /tag-stock*,
+  /put-away*, /place-counts*, /transfers/:id/scan-out, /transfers/:id/reconcile, /scan-probe, /scan/*, /bazar*,
+  /billing*. Public pages, the portal, the embedded app and full-screen scan loops never render Layout.
+- **Tests:** BillingLaunchTest (examples, Cairo boundaries, bar return days), PaidPlansAnnouncementHttpAppUserTest
+  (p1–p7, i1; whole app as app_user), frontend paidPlansAnnouncement.test.tsx (49). Count gates: MigrationSmokeTest
+  260 → 261 (+ table), NotTracedBackfillTest 205 → 206; PortalOrderLeakTest / ShadowOrderLeakTest register the POST.
+  Revert checks: popup to a worker (backend p1, frontend p1) → red; paid date in UTC → red; route exclusion removed →
+  26 red.
+
 **Main reconcile — fulfilled_elsewhere_unshipped (E) (2026-12-02; branch `feat/main-reconcile-elsewhere` from
 origin/main a149d5ff, worktree `../traceability-elsewhere`; MIGRATION V261 (V260 latest on main, prod at V259); MERGED to
 main, NOT deployed).** Step 0 (2026-12-02) found Part 1 LIVE in every write store (971 claims / 977 units applied since

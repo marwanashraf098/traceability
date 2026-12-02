@@ -1356,6 +1356,23 @@ export interface Me {
   /** O5: the store has closed a pickup / received a return — the first-time tours' signal for every role. */
   hasEverClosedPickup?: boolean
   hasEverScannedReturn?: boolean
+  /** Paid plans announcement — absent when off, for demo / review tenants, or once the date has passed. */
+  paidPlansAnnouncement?: PaidPlansAnnouncement
+}
+
+/** The tenant's paid start date (YYYY-MM-DD, BillingLaunch.paidStartDate) and what this user should see. */
+export interface PaidPlansAnnouncement {
+  paidStartDate: string
+  showBar: boolean
+  /** Owner / manager only, until they press "Got it" (once per user, any device). */
+  showPopup: boolean
+  /** TRACED_SUPPORT_CONTACT — only while the popup shows, only when set. */
+  supportContact?: string
+}
+
+/** Paid plans announcement: the signed-in user's own popup seen / bar dismissed. Returns the fresh value. */
+export function recordPaidPlansAnnouncement(action: 'popup_seen' | 'bar_dismissed') {
+  return request<PaidPlansAnnouncement>('/me/paid-plans-announcement', { method: 'POST', body: JSON.stringify({ action }) })
 }
 
 /** O1: record a tour done or a page opened for the signed-in user (idempotent; whitelisted ids). */
