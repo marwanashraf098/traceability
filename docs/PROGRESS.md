@@ -33,9 +33,15 @@
   - (f) Kashier pending: live non-3DS enablement, webhook IPs, `session_expired` signing recipe, a decline test path,
     the dashboard webhook ("temporarily disabled"; optional — every session carries serverWebhook).
 
-**Paid plans announcement — top bar + login popup (2026-12-02; branch `feat/paid-plans-announcement` from origin/main
-9cd4b195, worktree `../traceability-paid-announce`; MIGRATION V262 (V261 latest on main, prod at V259); NOT merged —
-stopped for review).** Design: artifact 2GXco5R83zTxJvhNRtVES7, option A only (B / C unused).
+**Paid plans announcement — top bar + login popup (2026-12-02; MIGRATION V262; merged to main as dd1c3777;
+**DEPLOYED + SWITCHED ON 2026-12-02**).** Design: artifact 2GXco5R83zTxJvhNRtVES7, option A only (B / C unused).
+- **Live (2026-12-02):** V262 applied on prod (`paid_plans_announcement_state`, RLS forced). Deployed with the switch
+  off, then ~23:35 Cairo `TRACED_BILLING_ANNOUNCEMENT_ENABLED=true` + `TRACED_SUPPORT_CONTACT` set, app force-recreated.
+  Checked live by Marawan: popup EN / AR with the date and the contact line, "Got it" doesn't come back, bar shown,
+  Arabic RTL OK, no bar on scan screens. 3 users had pressed "Got it" within minutes.
+- **Follow-ups:** (a) S8 (trial) MUST use `BillingLaunch.paidStartDate` — the date shown is a promise. (b) Turn the
+  switch off once the last tenant's paidStartDate has passed (it already hides itself per tenant after its date).
+  (c) The popup promises plans "before 10 December" — a plans page / message is a business to-do.
 - **Date rule (approved):** `billing.BillingLaunch.paidStartDate(tenant)` = max(2026-12-10, `tenants.created_at` as a
   CAIRO date + 14). The ONE definition — S8 (trial) must call it. `BillingLaunch.today(clock)` is the Cairo date.
 - **Who:** `BillingRollout.includedTenant` (new public static — the existing demo / simulated-courier / not-visible
