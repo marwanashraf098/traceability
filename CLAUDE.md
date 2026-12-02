@@ -700,6 +700,16 @@ automatic retry of a declined card, no refunds, never a double charge.
 - Kashier fact (test, 2026-12-02): re-sending a PAID reference now answers 200 CAPTURED with the SAME transaction id
   (a replay, no second charge — the spike's 400 "Session already paid" is gone). Traced still never re-sends.
 
+**S5.1 (2026-12-02, no migration) — ops resolve of a stuck renewal attempt. Kashier decides, never the caller.**
+`POST /api/v1/ops/billing/attempts/{id}/resolve {apply}` (X-Ops-Secret, dry run unless apply true, test and live) →
+`BillingRenewalService.opsResolve`. Only a renewal attempt in failed_ambiguous / needs_review sent ≥ 30 min ago (else
+409, before any Kashier call). Every call — dry run too — makes a FRESH exact-reference `orderByReference`; the body
+carries nothing but `apply`. Captured → the normal settle (`judge` + `apply`, the same reading `settleByLookup` uses);
+order FAILED → the normal decline / rejected path; NOT_FOUND → `failed` + `ops_resolved_not_charged`, settled_by 'ops',
+period open, subscription untouched, ledger `renewal_ops_resolved` (actor ops) — the in-flight slot is freed so the next
+run claims the same period with a NEW reference; lookup ambiguous / error / order in progress → refused, nothing
+changed. Never calls payWithToken. Attempts settled by it carry settled_by 'ops'.
+
 ## Pre-merge checklist
 
 - **Any change to a shared component in `frontend/src/components/ui.tsx`:** run `npm run test:browser` (from
