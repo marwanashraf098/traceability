@@ -12,6 +12,16 @@
 - A single-item exchange writes no `exchange_items`.
 - `PortalOnDemandLookupTest.e1` red on main (whole class; known flake).
 - Frontend `bazarC1` flake (intermittent).
+- **Main reconcile (2026-12-02):**
+  - (1) Allshades Detroit Worker Jacket / M / Army Green — failed Part 1 claim c1c80942-17e9-4b65-a9de-3d9fc7102ff4
+    (`main_level_inactive`, never sent) set by hand to `superseded_by_reconcile` 2026-12-02 so the variant is no longer
+    skipped as `part1_in_flight` (Shopify −5 vs target 8 at Main; the next runs should write ≈ +12).
+  - (2) Allura double subtract: Part 1 still sends for lines committed elsewhere — 9 of 9 Part 1 batches since 7 Nov
+    were reversed by a reconcile +N within 2 h. Needs its own ticket.
+  - (3) A definitely failed Part 1 claim (attempts exhausted) blocks its variant forever (`part1_in_flight`) with no
+    alert (follow-up #3).
+  - (4) The fulfilled_elsewhere_unshipped opt-in (`TRACED_MAIN_RECONCILE_ELSEWHERE_LOCATIONS`) is Allshades only;
+    Nuvira and BROEK are candidates later (check their elsewhere-location signal first).
 - **Kashier billing (from S4, 2026-12-02):**
   - (a) ~~Card expiry is NOT captured~~ — done in S5: saved at activation from `sourceOfFunds.expiryMonth/expiryYear`;
     existing cards via `POST /api/v1/ops/billing/card-expiry-backfill` (dry run, then `{"apply":true}`).
