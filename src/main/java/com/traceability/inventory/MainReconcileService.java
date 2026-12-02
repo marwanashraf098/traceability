@@ -69,8 +69,8 @@ public class MainReconcileService {
         "INSERT INTO main_reconcile_diffs (tenant_id, run_id, variant_id, status, skip_reason, " +
         "custody_at_main, away_counted, fulfilled_from_main, part1_owed, target, shopify_on_hand, " +
         "shopify_available, shopify_committed, shopify_damaged, traced_damaged, delta, delta_since, " +
-        "unfulfilled_shipped, unfulfilled_shipped_raw, note, fulfilled_unpicked) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        "unfulfilled_shipped, unfulfilled_shipped_raw, note, fulfilled_unpicked, fulfilled_elsewhere_unshipped) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
     private static final String UPSERT_STATE_SQL =
         "INSERT INTO main_reconcile_variant_state AS s (tenant_id, variant_id, last_checked_at, " +
@@ -124,6 +124,8 @@ public class MainReconcileService {
     private int brakeRealertHours = 24;
     private MainReconcileAlerter alerter;
     private java.time.Instant part1Since = null;
+    /** shop domain → its opted-in elsewhere locations (fulfilled_elsewhere_unshipped). Empty = none anywhere. */
+    private Map<String, List<ElsewhereLocation>> elsewhere = Map.of();
     private int ambiguousHoldMinutes = 60;
     private int pendingStaleMinutes = 15;
 
@@ -204,6 +206,54 @@ public class MainReconcileService {
     @Autowired
     public void setPart1Since(@Value("${traced.main-reconcile.part1-since:}") String iso) {
         this.part1Since = (iso == null || iso.isBlank()) ? null : java.time.OffsetDateTime.parse(iso.trim()).toInstant();
+    }
+
+    /** One opted-in elsewhere location: Shopify fulfillments there at/after since are counted by the target (E). */
+    public record ElsewhereLocation(String shop, String locationNum, java.time.Instant since) {}
+
+    private static final java.util.regex.Pattern ELSEWHERE_ENTRY = java.util.regex.Pattern.compile(
+        "([a-z0-9][a-z0-9-]*\\.myshopify\\.com):([0-9]+)@(\\S+)");
+
+    /**
+     * fulfilled_elsewhere_unshipped opt-in (2026-12-02): comma-separated {@code <handle>.myshopify.com:<numeric Shopify
+     * location id>@<ISO-8601 instant with offset>}. Only those locations' fulfillments created at/after the instant are
+     * counted. A malformed entry, an instant without an offset or the same shop + location twice stops startup — a typo
+     * here would subtract the wrong stock at Main. Empty = no store (byte-identical to before).
+     */
+    @Autowired
+    public void setElsewhereLocations(@Value("${traced.main-reconcile.elsewhere-locations:}") String csv) {
+        Map<String, List<ElsewhereLocation>> out = new TreeMap<>();
+        Set<String> seen = new HashSet<>();
+        if (csv != null) for (String x : csv.split(",")) {
+            String t = x.trim();
+            if (t.isEmpty()) continue;
+            java.util.regex.Matcher m = ELSEWHERE_ENTRY.matcher(t.toLowerCase(Locale.ROOT));
+            if (!m.matches()) {
+                throw new IllegalArgumentException("traced.main-reconcile.elsewhere-locations: '" + t +
+                    "' is not <handle>.myshopify.com:<location id>@<ISO-8601 instant with offset>");
+            }
+            java.time.Instant since;
+            try {
+                since = java.time.OffsetDateTime.parse(t.substring(t.indexOf('@') + 1)).toInstant();
+            } catch (java.time.format.DateTimeParseException e) {
+                throw new IllegalArgumentException("traced.main-reconcile.elsewhere-locations: '" + t +
+                    "' — the since is not an ISO-8601 instant with an offset (e.g. 2026-11-23T00:00+02:00)");
+            }
+            if (!seen.add(m.group(1) + ":" + m.group(2))) {
+                throw new IllegalArgumentException("traced.main-reconcile.elsewhere-locations: " + m.group(1) + ":" +
+                    m.group(2) + " is listed twice");
+            }
+            out.computeIfAbsent(m.group(1), k -> new ArrayList<>()).add(new ElsewhereLocation(m.group(1), m.group(2), since));
+        }
+        Map<String, List<ElsewhereLocation>> frozen = new TreeMap<>();
+        out.forEach((k, v) -> frozen.put(k, List.copyOf(v)));
+        this.elsewhere = Collections.unmodifiableMap(frozen);
+    }
+
+    /** The store's opted-in elsewhere locations (empty when none). */
+    List<ElsewhereLocation> elsewhereFor(String shopDomain) {
+        if (shopDomain == null) return List.of();
+        return elsewhere.getOrDefault(shopDomain.trim().toLowerCase(Locale.ROOT), List.of());
     }
 
     /** A failed_ambiguous claim older than this is settled by a reconcile write; younger skips the variant. */
@@ -287,7 +337,8 @@ public class MainReconcileService {
             : writeAll ? "write: all stores"
             : writeShops.isEmpty() ? "report-only (TRACED_MAIN_RECONCILE_WRITE_SHOPS empty)"
             : "write: listed stores " + new TreeSet<>(writeShops);
-        return "mode=" + mode + ", exclude=" + writeExclude + ", brake=max(" + brakeUnits + " units, " + brakePercent +
+        return "mode=" + mode + ", exclude=" + writeExclude + ", elsewhere=" + elsewhere.values().stream()
+            .flatMap(List::stream).map(e -> e.shop() + ":" + e.locationNum() + "@" + e.since()).toList() + ", brake=max(" + brakeUnits + " units, " + brakePercent +
                "% of Shopify on_hand at Main), re-alert after " + brakeRealertHours + " h";
     }
 
@@ -484,8 +535,8 @@ public class MainReconcileService {
                 log.info("Main reconcile run {} tenant={}: no writes — {}", runId, tenantId,
                     MainReconcileRules.SHOPIFY_EXCHANGE_IN_CUSTODY);
             }
-            List<MainReconcileWriter.Candidate> candidates =
-                compute(tenantId, runId, kind, main, items, levels, readItems, readAt, startedAt, write, exchangeHold, tryLock);
+            List<MainReconcileWriter.Candidate> candidates = compute(tenantId, runId, kind, main, items, levels,
+                readItems, readAt, startedAt, write, exchangeHold, tryLock, elsewhereFor(store.shopDomain()));
             if (candidates == null) return runId;   // tenant busy: run skipped, nothing cleared, nothing written
             if (write && !exchangeHold) {
                 // The big-change brake: weighed after the compute committed, before any write.
@@ -697,7 +748,8 @@ public class MainReconcileService {
 
     private List<MainReconcileWriter.Candidate> compute(UUID tenantId, UUID runId, String kind, Main main,
                          Map<UUID, String> items, Map<String, Level> levels, Set<String> readItems, Timestamp readAt,
-                         Timestamp startedAt, boolean write, boolean exchangeHold, boolean tryLock) {
+                         Timestamp startedAt, boolean write, boolean exchangeHold, boolean tryLock,
+                         List<ElsewhereLocation> fe) {
         List<MainReconcileWriter.Candidate> candidates = new ArrayList<>();
         boolean sweep = "sweep".equals(kind);
         // Lock order (2026-11-15, prod deadlocks vs MainReconcileQueue): every writer of main_reconcile_variant_state
@@ -718,7 +770,7 @@ public class MainReconcileService {
                 jdbc.query("SELECT pg_advisory_xact_lock(hashtext(?)::bigint)", rs -> null, tenantId.toString());
             }
             preparePart1(tenantId, write);
-            part1Holder[0] = part1(tenantId, runId, main, sweep ? null : ids, write);
+            part1Holder[0] = part1(tenantId, runId, main, sweep ? null : ids, write, fe);
             return true;
         }));
         if (!locked) {
@@ -748,6 +800,7 @@ public class MainReconcileService {
         Map<UUID, Object[]> stateRows = new HashMap<>();
         {
             int checked = 0, inSync = 0, skipped = 0, differences = 0, confirmed = 0, up = 0, down = 0, damagedMismatch = 0;
+            int feUntraced = 0, fePartly = 0;
             Map<String, Integer> byReason = new TreeMap<>();
             long confirmMillis = confirmAfterMinutes * 60_000L;
             // U1a fast path: does this tenant have any Keep-mode bazar at all? (one cheap read; no → nothing changes)
@@ -761,11 +814,19 @@ public class MainReconcileService {
                         rs -> { keepNet.put(rs.getObject(1, UUID.class), rs.getInt(2)); },
                         uuidArray(chunk), tenantId, tenantId, readAt));
                 }
-                List<Map<String, Object>> rows = tx.execute(st -> named.queryForList(MainReconcileRules.EVALUATE_SQL,
-                    new MapSqlParameterSource("t", tenantId).addValue("main", main.id()).addValue("mainGid", main.gid())
-                        .addValue("mainNum", main.numeric()).addValue("ids", uuidArray(chunk))
-                        .addValue("cancelWindowMinutes", cancelledFulfillmentWindowMinutes)
-                        .addValue("settle", write && !exchangeHold).addValue("holdMinutes", ambiguousHoldMinutes)));
+                MapSqlParameterSource params = new MapSqlParameterSource("t", tenantId).addValue("main", main.id())
+                    .addValue("mainGid", main.gid()).addValue("mainNum", main.numeric()).addValue("ids", uuidArray(chunk))
+                    .addValue("cancelWindowMinutes", cancelledFulfillmentWindowMinutes)
+                    .addValue("settle", write && !exchangeHold).addValue("holdMinutes", ambiguousHoldMinutes);
+                if (!fe.isEmpty()) {
+                    params.addValue("feLocs", textArray(fe.stream().map(ElsewhereLocation::locationNum).toList()))
+                        .addValue("feSince", textArray(fe.stream().map(e -> e.since().toString()).toList()))
+                        .addValue("feMinSince", Timestamp.from(fe.stream().map(ElsewhereLocation::since)
+                            .min(Comparator.naturalOrder()).orElseThrow()));
+                }
+                // Not opted in: the unchanged EVALUATE_SQL (no E columns — read as 0). Opted in: the E variant.
+                String sql = fe.isEmpty() ? MainReconcileRules.EVALUATE_SQL : MainReconcileRules.EVALUATE_ELSEWHERE_SQL;
+                List<Map<String, Object>> rows = tx.execute(st -> named.queryForList(sql, params));
                 for (Map<String, Object> r : rows) {
                     checked++;
                     UUID variantId = (UUID) r.get("variant_id");
@@ -782,7 +843,10 @@ public class MainReconcileService {
                     String noteCap = unfulfilled < unfulfilledRaw ? MainReconcileRules.NOTE_UNFULFILLED_CAPPED : null;
                     String note = noteCap;
                     int unpicked  = num(r, "fulfilled_unpicked");
-                    int rawTarget = custody + away - fulfilled - unpicked + owed + unfulfilled;
+                    int elsewhereN = num(r, "fulfilled_elsewhere_unshipped");
+                    feUntraced += num(r, "elsewhere_untraced_lines");
+                    fePartly   += num(r, "elsewhere_partly_lines");
+                    int rawTarget = custody + away - fulfilled - unpicked - elsewhereN + owed + unfulfilled;
                     int target    = Math.max(0, rawTarget);
                     if (rawTarget < 0) {
                         note = note == null ? MainReconcileRules.NOTE_TARGET_FLOORED
@@ -846,7 +910,7 @@ public class MainReconcileService {
                                 : note + "," + MainReconcileRules.NOTE_KEEP_BAZAR_FAST;
                             if (toWrite > 0) up += toWrite; else down += -toWrite;
                             if (write) candidates.add(new MainReconcileWriter.Candidate(variantId, item, onHand,
-                                lv.damaged(), base + toWrite, custody, away, fulfilled, unpicked, owed, unfulfilled, toWrite,
+                                lv.damaged(), base + toWrite, custody, away, fulfilled, unpicked, elsewhereN, owed, unfulfilled, toWrite,
                                 longs(r.get("settle_claims")), uuids(r.get("settle_part1")), uuids(r.get("settle_writes")),
                                 toWrite != delta));
                         } else {
@@ -861,7 +925,7 @@ public class MainReconcileService {
                         diffRows.put(variantId, new Object[]{tenantId, runId, variantId, status, skip, custody, away, fulfilled, owed, target, onHand,
                             lv == null || onHand == null ? null : lv.available(), lv == null || onHand == null ? null : lv.committed(),
                             lv == null || onHand == null ? null : lv.damaged(), tDamaged, delta, deltaSince,
-                            unfulfilled, unfulfilledRaw, note, unpicked});
+                            unfulfilled, unfulfilledRaw, note, unpicked, elsewhereN});
                     }
                     Integer keepDelta = skip != null ? null : chainDelta;
                     stateRows.put(variantId, new Object[]{tenantId, variantId, readAt, runId, keepDelta, deltaSince,
@@ -885,6 +949,12 @@ public class MainReconcileService {
 
             ObjectNode reasons = mapper.createObjectNode();
             byReason.forEach(reasons::put);
+            if (!fe.isEmpty()) {
+                // Opted-in stores only (absent elsewhere): E lines the target does NOT subtract, so phantom stock can
+                // be traced — u5 (the waybill moved without a Traced pick) and the partly shipped order.
+                part1.put(MainReconcileRules.SUMMARY_ELSEWHERE_SHIPPED_UNTRACED, feUntraced);
+                part1.put(MainReconcileRules.SUMMARY_ELSEWHERE_PARTLY_SHIPPED, fePartly);
+            }
             final int fChecked = checked, fInSync = inSync, fSkipped = skipped, fDiff = differences, fConf = confirmed,
                 fUp = up, fDown = down, fDmg = damagedMismatch;
             tx.executeWithoutResult(st -> jdbc.update("UPDATE main_reconcile_runs SET status = 'completed', shopify_read_at = ?, finished_at = now(), " +
@@ -943,7 +1013,17 @@ public class MainReconcileService {
         }
     }
 
-    private ObjectNode part1(UUID tenantId, UUID runId, Main main, List<UUID> variantIds, boolean write) {
+    /** The line is at an opted-in elsewhere location and its fulfillment was created at/after that location's since. */
+    private static boolean coveredByTarget(P1Line l, List<ElsewhereLocation> fe) {
+        if (fe.isEmpty() || l.createdAt() == null || l.location() == null) return false;
+        for (ElsewhereLocation e : fe) {
+            if (e.locationNum().equals(l.location()) && !l.createdAt().toInstant().isBefore(e.since())) return true;
+        }
+        return false;
+    }
+
+    private ObjectNode part1(UUID tenantId, UUID runId, Main main, List<UUID> variantIds, boolean write,
+                             List<ElsewhereLocation> fe) {
         Map<String, Integer> outcomes = new TreeMap<>();
         int units = 0;
         // Disk IO fix (2026-11-22): an order's raw is read only when the order changed since the last run (part1Lines).
@@ -986,6 +1066,11 @@ public class MainReconcileService {
                         // are used up here so a later line of the same order can't claim them.
                         if ("success".equals(l.status())) availOther -= Math.min(Math.max(availOther, 0), l.qty());
                         outcome = MainReconcileRules.P1_PRE_CUTOFF;
+                    } else if (coveredByTarget(l, fe)) {
+                        // 2026-12-02: the target's fulfilled_elsewhere_unshipped took this line off Main at fulfillment
+                        // — never claimed, never sent. Its shipped units are used up so a sibling line can't claim them.
+                        if ("success".equals(l.status())) availOther -= Math.min(Math.max(availOther, 0), l.qty());
+                        outcome = MainReconcileRules.P1_COVERED_BY_TARGET;
                     } else if (Set.of("cancelled", "error", "failure").contains(l.status())) {
                         outcome = MainReconcileRules.P1_FULFILLMENT_CANCELLED;
                     } else if (!"success".equals(l.status())) {

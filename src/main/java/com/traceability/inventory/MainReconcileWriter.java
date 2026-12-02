@@ -32,17 +32,17 @@ final class MainReconcileWriter {
 
     /** One confirmed difference to write. */
     record Candidate(UUID variantId, String item, int shopifyOnHand, int shopifyDamaged, int target, int custody,
-                     int away, int fulfilled, int unpicked, int owed, int unfulfilled, int delta, List<Long> settleClaims,
-                     List<UUID> settlePart1, List<UUID> settleWrites, boolean keepChain) {
+                     int away, int fulfilled, int unpicked, int elsewhere, int owed, int unfulfilled, int delta,
+                     List<Long> settleClaims, List<UUID> settlePart1, List<UUID> settleWrites, boolean keepChain) {
         /**
          * {@code keepChain} (U1a): only the Keep-bazar-explained part of a difference is written; the unexplained
          * remainder's two-run chain must survive the write, so an applied write doesn't clear it.
          */
         Candidate(UUID variantId, String item, int shopifyOnHand, int shopifyDamaged, int target, int custody, int away,
-                  int fulfilled, int unpicked, int owed, int unfulfilled, int delta, List<Long> settleClaims,
+                  int fulfilled, int unpicked, int elsewhere, int owed, int unfulfilled, int delta, List<Long> settleClaims,
                   List<UUID> settlePart1, List<UUID> settleWrites) {
-            this(variantId, item, shopifyOnHand, shopifyDamaged, target, custody, away, fulfilled, unpicked, owed,
-                unfulfilled, delta, settleClaims, settlePart1, settleWrites, false);
+            this(variantId, item, shopifyOnHand, shopifyDamaged, target, custody, away, fulfilled, unpicked, elsewhere,
+                owed, unfulfilled, delta, settleClaims, settlePart1, settleWrites, false);
         }
 
         /** The confirmed read's base: on_hand − damaged (MainReconcileRules.comparedOnHand). */
@@ -167,10 +167,12 @@ final class MainReconcileWriter {
             List<UUID> r = jdbc.queryForList(
                 "INSERT INTO main_reconcile_writes (tenant_id, run_id, variant_id, location_id, shopify_location_id, " +
                 "  inventory_item_id, shopify_on_hand, target, custody_at_main, away_counted, fulfilled_from_main, " +
-                "  part1_owed, unfulfilled_shipped, delta, fulfilled_unpicked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+                "  part1_owed, unfulfilled_shipped, delta, fulfilled_unpicked, fulfilled_elsewhere_unshipped) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
                 "ON CONFLICT (tenant_id, variant_id) WHERE status = 'pending' DO NOTHING RETURNING id",
                 UUID.class, tenantId, runId, c.variantId(), main.id(), main.gid(), c.item(), c.shopifyOnHand(),
-                c.target(), c.custody(), c.away(), c.fulfilled(), c.owed(), c.unfulfilled(), c.delta(), c.unpicked());
+                c.target(), c.custody(), c.away(), c.fulfilled(), c.owed(), c.unfulfilled(), c.delta(), c.unpicked(),
+                c.elsewhere());
             return r.isEmpty() ? null : r.get(0);
         });
         if (writeId == null) return false;   // another write of this variant is pending

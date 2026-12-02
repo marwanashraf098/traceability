@@ -160,6 +160,15 @@ public final class MainReconcileRules {
     public static final String P1_FULFILLMENT_UNREADABLE    = "fulfillment_unreadable";
     /** R2 fix 1: a fulfillment created before TRACED_MAIN_RECONCILE_PART1_SINCE (or with no readable time) — settled. */
     public static final String P1_PRE_CUTOFF                = "pre_cutoff";
+    /**
+     * 2026-12-02: a line at an opted-in elsewhere location, fulfilled at/after its since — the target's
+     * fulfilled_elsewhere_unshipped already took it off Main at fulfillment, so Part 1 never claims it (no claim row).
+     */
+    public static final String P1_COVERED_BY_TARGET         = "covered_by_target";
+    /** Run summary (part1_summary): E lines whose waybill moved without a Traced pick (u5) — not subtracted. */
+    public static final String SUMMARY_ELSEWHERE_SHIPPED_UNTRACED = "elsewhere_shipped_untraced";
+    /** Run summary (part1_summary): E lines of a packed / partly shipped order with units neither held nor shipped. */
+    public static final String SUMMARY_ELSEWHERE_PARTLY_SHIPPED   = "elsewhere_partly_shipped";
 
     /** Part 1 claim statuses that still owe their units to Shopify Main (target adds them back). */
     public static final String P1_OWED_STATUSES_SQL = "('report_only', 'queued', 'pending', 'failed', 'failed_ambiguous')";
@@ -280,7 +289,91 @@ public final class MainReconcileRules {
      * old ambiguous claims are settleable), :holdMinutes (how old an ambiguous claim must be to be settled).
      * Runs on the caller's connection, under RLS.
      */
-    public static final String EVALUATE_SQL =
+    public static final String EVALUATE_SQL = evaluateSql(false);
+
+    /**
+     * {@link #EVALUATE_SQL} plus fulfilled_elsewhere_unshipped (2026-12-02) — run only for a store with opted-in
+     * locations (traced.main-reconcile.elsewhere-locations). Extra named parameters: :feLocs (text[] of numeric Shopify
+     * location ids), :feSince (text[] of ISO instants, parallel to :feLocs), :feMinSince (the earliest of them).
+     * <p>Per (order, variant), lines Shopify fulfilled SUCCESSFULLY at an opted-in, non-Main location by a fulfillment
+     * created at/after that location's since, on a live merchant order not past awaiting_pickup, never an exchange line
+     * item (shopify_exchange_lines.order_line_gids):
+     * {@code remaining = GREATEST(0, F_x − R(any location) − left)} — R = shopify_restocked_units with no location,
+     * left = this order's pieces of the variant that left custody. Counted while the line is HELD (a piece allocated to
+     * the order is still in custody — allocated pieces are NOT subtracted: the unit stays at Main until it leaves) or
+     * AWAITING (not yet packed and the order's newest forward leg never moved — a cancelled / deleted waybill that
+     * never moved still counts). Once its piece leaves, left covers it: Main drops once, at fulfillment, and never
+     * bounces; Part 1 skips these lines ({@link #P1_COVERED_BY_TARGET}). A line neither held nor awaiting is not
+     * counted (u5 — the waybill moved without a Traced pick — and the partly shipped order): counted per run in the
+     * run summary ({@link #SUMMARY_ELSEWHERE_SHIPPED_UNTRACED}, {@link #SUMMARY_ELSEWHERE_PARTLY_SHIPPED}). A
+     * cancelled / errored fulfillment of the variant at an opted-in location inside the cancel window skips the
+     * variant (fulfillment_cancelled).
+     */
+    public static final String EVALUATE_ELSEWHERE_SQL = evaluateSql(true);
+
+    /** The order statuses an E line can still be in (courier orders never move past awaiting_pickup). */
+    static final String FE_ORDER_STATUSES_SQL =
+        "('new', 'confirmed', 'ready_to_pick', 'picking', 'packed', 'awaiting_pickup')";
+
+    private static String feCtes() {
+        return
+        "), fe_cfg AS ( " +
+        "  SELECT c.loc, c.since FROM unnest(CAST(:feLocs AS text[]), CAST(:feSince AS timestamptz[])) AS c(loc, since) " +
+        "  WHERE c.loc <> :mainNum " +
+        // The exchange line items of the tenant's mirrored Shopify returns — a small set, read once (never a scan of
+        // order_items). An exchange line belongs to the S3c shadow terms (sx), never to E.
+        "), fe_xl AS MATERIALIZED ( " +
+        "  SELECT DISTINCT g AS line_gid FROM shopify_exchange_lines xl CROSS JOIN LATERAL unnest(xl.order_line_gids) g " +
+        "  WHERE xl.tenant_id = :t " +
+        // Same shape as fu_main: cheap column filters first, then ONE expansion of the opted-in locations' fulfillment
+        // lines, MATERIALIZED so it never re-runs per variant.
+        "), fe_main AS MATERIALIZED ( " +
+        "  SELECT o.id AS order_id, 'gid://shopify/ProductVariant/' || (li->>'variant_id') AS external_id, " +
+        "         COALESCE(SUM((li->>'quantity')::int) FILTER (WHERE lower(f->>'status') = 'success'), 0) AS f_x, " +
+        "         COALESCE(bool_or(lower(f->>'status') IN ('cancelled', 'error', 'failure') " +
+        "                  AND COALESCE(" + fulfillmentChangedAtSql("f") + " > now() - make_interval(mins => :cancelWindowMinutes), " +
+        "                               true)), false) AS cancelled " +
+        "  FROM merchant_orders o " +
+        "  CROSS JOIN LATERAL jsonb_array_elements(" + fulfillmentsSql("o") + ") f " +
+        "  JOIN fe_cfg c ON c.loc = f->>'location_id' " +
+        "  CROSS JOIN LATERAL jsonb_array_elements(" + lineItemsSql("f") + ") li " +
+        "  WHERE o.tenant_id = :t AND " + liveShopifyOrderSql("o") + " AND o.status IN " + FE_ORDER_STATUSES_SQL +
+        "    AND o.created_at > CAST(:feMinSince AS timestamptz) - interval '60 days' " +
+        "    AND " + restShapeSql("f") + " AND " + fulfillmentCreatedAtSql("f") + " >= c.since " +
+        "    AND li->>'quantity' ~ '^[0-9]+$' AND li->>'variant_id' IS NOT NULL " +
+        "    AND NOT EXISTS (SELECT 1 FROM fe_xl WHERE fe_xl.line_gid = 'gid://shopify/LineItem/' || (li->>'id')) " +
+        "  GROUP BY 1, 2 " +
+        "), fe_lines AS ( " +
+        "  SELECT x.order_id, v.variant_id, v.external_id, x.f_x, x.cancelled " +
+        "  FROM fe_main x JOIN v ON v.external_id = x.external_id " +
+        "), fe AS MATERIALIZED ( " +
+        "  SELECT x.variant_id, x.cancelled, " +
+        "    GREATEST(0, x.f_x " +
+        "           - shopify_restocked_units(o.raw, o.tenant_id, o.id, x.external_id, CAST(NULL AS text)) " +
+        "           - (SELECT COUNT(DISTINCT e.piece_id) FROM piece_events e " +
+        "                JOIN pieces pp ON pp.id = e.piece_id AND pp.tenant_id = e.tenant_id " +
+        "               WHERE e.tenant_id = :t AND e.order_id = x.order_id " +
+        "                 AND e.to_status::text IN ('with_courier', 'delivered') AND pp.variant_id = x.variant_id)) AS remaining, " +
+        "    EXISTS (SELECT 1 FROM allocations a " +
+        "              JOIN order_items oi ON oi.id = a.order_item_id AND oi.tenant_id = a.tenant_id " +
+        "              JOIN pieces p ON p.id = a.piece_id AND p.tenant_id = a.tenant_id " +
+        "             WHERE a.tenant_id = :t AND oi.order_id = x.order_id AND p.variant_id = x.variant_id " +
+        "               AND a.status IN ('active', 'packed') AND p.status::text IN " + CUSTODY_SQL + ") AS held, " +
+        "    (" + PackListRules.NOT_YET_PACKED_SQL + ") AS not_packed, " +
+        "    EXISTS (SELECT 1 FROM shipments s_fe WHERE s_fe.order_id = o.id AND s_fe.tenant_id = o.tenant_id " +
+        "            AND " + OrderLineFreeze.newestForwardLegSql("s_fe") + " AND " + OrderLineFreeze.legMovedSql("s_fe") + ") AS moved " +
+        "  FROM fe_lines x JOIN merchant_orders o ON o.id = x.order_id AND o.tenant_id = :t " +
+        "), fe_v AS ( " +
+        "  SELECT variant_id, " +
+        "         COALESCE(SUM(remaining) FILTER (WHERE held OR (not_packed AND NOT moved)), 0) AS fulfilled_elsewhere_unshipped, " +
+        "         COUNT(*) FILTER (WHERE remaining > 0 AND NOT held AND not_packed AND moved) AS elsewhere_untraced_lines, " +
+        "         COUNT(*) FILTER (WHERE remaining > 0 AND NOT held AND NOT not_packed) AS elsewhere_partly_lines, " +
+        "         bool_or(cancelled) AS cancelled " +
+        "  FROM fe GROUP BY variant_id ";
+    }
+
+    private static String evaluateSql(boolean fe) {
+        return
         "WITH v AS ( " +
         "  SELECT v.id AS variant_id, v.external_id, v.shopify_inventory_item_id AS item " +
         "  FROM variants v WHERE v.tenant_id = :t AND v.id = ANY(CAST(:ids AS uuid[])) " +
@@ -414,6 +507,7 @@ public final class MainReconcileRules {
         "  JOIN merchant_orders o ON o.id = x.order_id AND o.tenant_id = :t " +
         "  JOIN variants vv ON vv.id = x.variant_id AND vv.tenant_id = :t " +
         "  GROUP BY x.variant_id " +
+        (fe ? feCtes() : "") +
         "), p1x AS ( " +
         "  SELECT c.*, (:settle AND c.status = 'failed_ambiguous' " +
         "               AND COALESCE(c.send_started_at, c.updated_at) < now() - make_interval(mins => :holdMinutes)) AS settleable " +
@@ -536,7 +630,11 @@ public final class MainReconcileRules {
         "       (COALESCE(fsum.unreadable, false) OR COALESCE(uf.unreadable, false) OR COALESCE(sx.unreadable, false)) " +
         "           AS fulfillment_unreadable, " +
         "       COALESCE(fsum.pending, false) AS fulfillment_pending, " +
-        "       COALESCE(fsum.cancelled, false) AS fulfillment_cancelled " +
+        (fe ? "       (COALESCE(fsum.cancelled, false) OR COALESCE(fe_v.cancelled, false)) AS fulfillment_cancelled, " +
+              "       COALESCE(fe_v.fulfilled_elsewhere_unshipped, 0) AS fulfilled_elsewhere_unshipped, " +
+              "       COALESCE(fe_v.elsewhere_untraced_lines, 0) AS elsewhere_untraced_lines, " +
+              "       COALESCE(fe_v.elsewhere_partly_lines, 0) AS elsewhere_partly_lines "
+            : "       COALESCE(fsum.cancelled, false) AS fulfillment_cancelled ") +
         "FROM v " +
         "LEFT JOIN custody ON custody.variant_id = v.variant_id " +
         "LEFT JOIN away ON away.variant_id = v.variant_id " +
@@ -547,7 +645,9 @@ public final class MainReconcileRules {
         "LEFT JOIN rw ON rw.variant_id = v.variant_id " +
         "LEFT JOIN uf ON uf.variant_id = v.variant_id " +
         "LEFT JOIN sx ON sx.variant_id = v.variant_id " +
-        "LEFT JOIN ar ON ar.variant_id = v.variant_id";
+        "LEFT JOIN ar ON ar.variant_id = v.variant_id" +
+        (fe ? " LEFT JOIN fe_v ON fe_v.variant_id = v.variant_id" : "");
+    }
 
     /**
      * The sweep's Traced side: every variant Traced holds anything of at (or counted at) Main, or owes a Part 1
