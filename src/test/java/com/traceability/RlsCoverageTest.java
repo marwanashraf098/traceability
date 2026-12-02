@@ -321,7 +321,13 @@ class RlsCoverageTest {
             // BillingFirstPaymentHttpAppUserTest.x1: another billing-on tenant's owner sees none of tenant A's active
             // subscription or attempts (its own empty state), with A's own data as the positive control.
             "/api/v1/billing",
-            "/api/v1/billing/checkout/current"
+            "/api/v1/billing/checkout/current",
+            // Kashier billing S5b — the owner's payment history: TenantContext + RLS (billing_charge_attempts,
+            // billing_periods, billing_receipts, billing_payment_methods); the whole app as app_user in
+            // BillingReceiptsHttpAppUserTest.h1 (another tenant's owner gets an empty list while tenant A's owner sees
+            // its 5 rows — the positive control; a manager 403) and h2 (app_user with no tenant / another tenant reads
+            // 0 billing_receipts rows).
+            "/api/v1/billing/payments"
     );
 
     // ── Patterns consciously excluded, with reasons ────────────────────────────

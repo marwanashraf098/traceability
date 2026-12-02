@@ -36,8 +36,9 @@
     the dashboard webhook ("temporarily disabled"; optional — every session carries serverWebhook).
 
 **Kashier billing S5b — payment receipts + payment history (2026-12-02; branch `feat/kashier-s5b-receipts` from
-origin/main 9cd4b195; MIGRATION V263 (V261 latest on origin/main at build time — the banner session may add one in
-parallel: re-check origin at merge and renumber); NOT merged, NOT deployed).** See CLAUDE.md "Billing (Kashier)" S5b.
+origin/main 9cd4b195, REBASED 2026-12-03 onto origin/main 69983e41 (the banner's V262 merged + deployed); MIGRATION
+V263 (built as V262, renamed; V263 free on origin/main and every origin branch on 2026-12-03); NOT merged, NOT
+deployed).** See CLAUDE.md "Billing (Kashier)" S5b.
 - **Decisions (Marawan, 2026-12-02):** ONE bilingual email (Arabic first, then English), subject
   "إيصال دفع / Payment receipt TRC-2026-000001 · Traced" ("[TEST] " in front for test mode); recipient = the oldest
   active owner only; seller "Traced", no tax number; the VAT line is a setting (`TRACED_RECEIPT_VAT_NOTE` /
@@ -63,11 +64,17 @@ parallel: re-check origin at merge and renumber); NOT merged, NOT deployed).** S
   counter trigger dropped from V263 → n2 red (a +2 jump accepted).
 - **Frontend full suite (2026-12-02 22:5x):** 2569 / 2571 — bazarC1 (known flake) and printJobs failed under load;
   both green alone (27 / 27); neither touches billing.
-- **Full backend suite (mvn clean, 2026-12-03 00:00–00:37 Cairo):** 5548 run, 5 failures, 0 errors, 4 skipped.
-  Known: ExchangeBackfillTest (expected red), PortalOnDemandLookupTest.e1 (known class-level flake). Caused by S5b,
-  each an EXISTING test needing a one-line change — WAITING for Marawan's approval: MigrationSmokeTest (count 260 →
-  261), NotTracedBackfillTest (migrations after V56: 205 → 206, + "V263" in the message), RlsCoverageTest
-  (`/api/v1/billing/payments` not in COVERED / EXEMPT).
+- **First full backend suite (before the rebase, mvn clean, 2026-12-03 00:00–00:37 Cairo):** 5548 run, 5 failures —
+  ExchangeBackfillTest (expected red), PortalOnDemandLookupTest.e1 (known flake), and three count / registry gates
+  caused by S5b. **Approved by Marawan 2026-12-03** and edited after the rebase, against the banner's values:
+  MigrationSmokeTest 261 → 262 (V1–V263, V38 unused), NotTracedBackfillTest 206 → 207 ("+ V263" in the message),
+  RlsCoverageTest COVERED `/api/v1/billing/payments` (→ BillingReceiptsHttpAppUserTest h1 / h2).
+- **After the rebase (2026-12-03 00:4x):** targeted run from mvn clean — the 3 edited classes, every billing.* class
+  (receipt, renewal, checkout, webhook, kashier, PaidPlansAnnouncementHttpAppUserTest), RlsTableCoverageTest,
+  NoPublicRoleGrantsTest, RlsHardeningHttpAppUserTest, PortalOrderLeakTest, ShadowOrderLeakTest: 334 / 334 green.
+  Frontend: tsc clean; billingS5b + billingS4 + paidPlansAnnouncement 61 / 61.
+- **Full backend suite after the rebase:** mvn clean, 2026-12-03 00:44–01:19 Cairo: 5560 run, 1 failure
+  (ExchangeBackfillTest — expected red), 0 errors, 4 skipped. PortalOnDemandLookupTest.e1 passed this run.
 - **Deploy notes:** V263 only; optional env `TRACED_RECEIPT_VAT_NOTE` / `TRACED_RECEIPT_VAT_NOTE_AR` (defaults "incl.
   VAT" / Arabic). Uses the existing SMTP gateway and `TRACED_BILLING_ALERT_EMAILS`. After deploy: the next renewal /
   first payment issues TRC-TEST-2026-000001 (test mode) and emails the owner; past test charges show in history with no
