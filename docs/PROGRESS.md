@@ -23,7 +23,8 @@
 
 **Super admin A1a — RLS + grant hardening (2026-12-02; branch `feat/admin-a1a-rls-hardening` from origin/main
 bcd1ec56, worktree `../traceability-admin-a1a`; MIGRATION V259 (V258 is the latest on origin/main; no V259 on any
-branch); COMMITTED on the branch — NOT merged, NOT pushed, NOT on prod).** Step 0 (super admin panel diagnosis) decisions
+branch); MERGED to main as 2b093f19 (branch head 504a625e); **DEPLOYED 2026-12-02** — Flyway applied V259 at
+12:55:40 Cairo in 1.6 s).** Step 0 (super admin panel diagnosis) decisions
 #1, #4–#13, #14–#17 approved by Marawan 2026-12-02 (see the A1a report); this slice is #7 widened.
 - **V259:** (1) anon / authenticated: REVOKE ALL on every public table, sequence and routine (ALL ROUTINES — ALL
   FUNCTIONS skips the procedure shopify_pii_backfill) and the schema; default privileges of the migrating role revoked
@@ -44,7 +45,7 @@ branch); COMMITTED on the branch — NOT merged, NOT pushed, NOT on prod).** Ste
   every hatch under FORCE with throwaway rows, app_user checks when SET ROLE is allowed, owner keeps JobRunr), ROLLBACK
   always. Rehearsed locally on a Supabase-shaped PG16 (postgres = BYPASSRLS non-superuser, anon / authenticated with
   Supabase default privileges): PASS; R7 skips unless the role has SET on app_user (PG16: CREATEROLE alone doesn't
-  give it). Mutated V259s fail R2 / R3. NOT yet run on prod — Marawan's go needed.
+  give it). Mutated V259s fail R2 / R3. Run on prod 2026-12-02 (see below).
 - **Prod rehearsal #1 (2026-12-02) failed at R4** ("anon still has 3 default privileges of postgres"). Cause: R4 counted
   the migrating role's default-ACL entries in EVERY schema — the 3 left were postgres's entries in schema `storage`
   (out of scope); V259's IN SCHEMA public revoke had worked (reproduced locally on prod's exact pg_default_acl shape:
@@ -52,6 +53,15 @@ branch); COMMITTED on the branch — NOT merged, NOT pushed, NOT on prod).** Ste
   entries and lists the rest (storage, supabase_admin) as informational; V259 names the role explicitly
   (`FOR ROLE current_user`, same effect); NoPublicRoleGrantsTest seeds prod's shape (+ n6: every other entry —
   app_user / service_role in public, storage, supabase_admin — unchanged). V259 not applied anywhere, so edited in place.
+- **Prod rehearsal #2 (2026-12-02): REHEARSAL_PASS** after one leftover table,
+  `public.ops_backup_2026_11_01_generic_cancel_history` (empty), was dropped by hand (it had no RLS — the R2 coverage
+  check would have flagged it). Rule added to CLAUDE.md (504a625e): ops backup tables go in schema `ops_backup`, never
+  `public`.
+- **DEPLOYED 2026-12-02** (V259 applied 12:55:40 Cairo, 1.6 s). Verified on prod: only the 6 allowlisted tables
+  (flyway_schema_history + 5 jobrunr_*) lack RLS + FORCE; anon / authenticated can read 0 tables; no postgres default
+  privileges in public for them; JobRunr and Shopify webhooks healthy. Live checks passed: password login, password
+  reset, magic link (Shopify → Traced handoff), demo-lead form.
+- **Flake (seen once, logged separately):** BazarReportDownloadsHttpAppUserTest — setup login 404.
 - **Gotcha:** Flyway CLI (and any bare Flyway) hangs on V175's CREATE INDEX CONCURRENTLY unless
   `-postgresql.transactional.lock=false` (memory feedback_flyway_cic_lock).
 - **Not changed (flag):** anon keeps USAGE on schema public through PUBLIC (stock PG15+); with no object privilege it
