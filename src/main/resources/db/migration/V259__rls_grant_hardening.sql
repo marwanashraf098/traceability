@@ -41,14 +41,18 @@ BEGIN
             EXECUTE format('REVOKE ALL ON ALL ROUTINES  IN SCHEMA public FROM %I', r);
             EXECUTE format('REVOKE ALL ON SCHEMA public FROM %I', r);
             -- (ALL ROUTINES: ALL FUNCTIONS skips procedures — shopify_pii_backfill is one.)
-            -- Future objects created by this role (the one running Flyway). Both forms: a default set IN SCHEMA
-            -- public is only removed by an IN SCHEMA revoke, a global one only by a global revoke.
-            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES    FROM %I', r);
-            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM %I', r);
-            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM %I', r);
-            EXECUTE format('ALTER DEFAULT PRIVILEGES REVOKE ALL ON TABLES    FROM %I', r);
-            EXECUTE format('ALTER DEFAULT PRIVILEGES REVOKE ALL ON SEQUENCES FROM %I', r);
-            EXECUTE format('ALTER DEFAULT PRIVILEGES REVOKE ALL ON FUNCTIONS FROM %I', r);
+            -- Future objects created by the migrating role (current_user = the role running Flyway; 'postgres' on
+            -- Supabase). Prod holds these as SCHEMA-SCOPED entries (pg_default_acl, owner postgres, schema public);
+            -- a schema-scoped entry is only removed by an IN SCHEMA revoke, a global one only by a global revoke —
+            -- both are run. ON FUNCTIONS covers procedures too (ROUTINES is the same object type, 'f').
+            -- Only anon / authenticated are named: app_user's and service_role's entries stay as they are; other
+            -- schemas (storage) and other owners (supabase_admin) are out of scope and untouched.
+            EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON TABLES    FROM %I', current_user, r);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON SEQUENCES FROM %I', current_user, r);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM %I', current_user, r);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE ALL ON TABLES    FROM %I', current_user, r);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE ALL ON SEQUENCES FROM %I', current_user, r);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE ALL ON FUNCTIONS FROM %I', current_user, r);
         END IF;
     END LOOP;
 END $$;

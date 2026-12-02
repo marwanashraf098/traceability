@@ -14,7 +14,8 @@
 --   R1  the schema is at V258 and V259 is not applied yet; who runs it (rolbypassrls must be true or rolsuper).
 --   R2  after V259: RLS + FORCE on every public table except jobrunr_* and flyway_schema_history.
 --   R3  app_user's privileges on every touched table, exactly as approved.
---   R4  anon / authenticated: no privilege on any public table / sequence / routine, no default privilege left.
+--   R4  anon / authenticated: no privilege on any public table / sequence / routine, and no default privilege of the
+--       migrating role in schema public or global (FAIL); other schemas / owners (storage, supabase_admin) are listed only.
 --   R5  no SECURITY DEFINER function is executable by PUBLIC.
 --   R6  the hatches still work under FORCE (called as the owner = the identity they run as): consume_magic_link,
 --       verify_and_consume_reset_code + check_password_reset_throttle, consume_shopify_oauth_state,
@@ -118,17 +119,28 @@ BEGIN
         SELECT count(*) INTO n FROM pg_proc f WHERE f.pronamespace = 'public'::regnamespace
           AND EXISTS (SELECT 1 FROM aclexplode(f.proacl) a WHERE a.grantee = (SELECT oid FROM pg_roles WHERE rolname = r));
         IF n > 0 THEN RAISE EXCEPTION 'REHEARSAL_FAIL R4: % still holds EXECUTE on % routines', r, n; END IF;
+        -- FAIL only on the migrating role's own entries in schema public or global (what V259 revokes).
         SELECT count(*) INTO n FROM pg_default_acl d
           WHERE EXISTS (SELECT 1 FROM aclexplode(d.defaclacl) a WHERE a.grantee = (SELECT oid FROM pg_roles WHERE rolname = r))
-            AND d.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = current_user);
-        IF n > 0 THEN RAISE EXCEPTION 'REHEARSAL_FAIL R4: % still has % default privileges of %', r, n, current_user; END IF;
+            AND d.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+            AND (d.defaclnamespace = 0 OR d.defaclnamespace = 'public'::regnamespace);
+        IF n > 0 THEN RAISE EXCEPTION 'REHEARSAL_FAIL R4: % still has % default privileges of % in public / global', r, n, current_user; END IF;
+        -- Everything else (other schemas such as storage, other owners such as supabase_admin) is out of scope: listed.
         SELECT count(*) INTO n FROM pg_default_acl d
-          WHERE EXISTS (SELECT 1 FROM aclexplode(d.defaclacl) a WHERE a.grantee = (SELECT oid FROM pg_roles WHERE rolname = r));
-        IF n > 0 THEN RAISE NOTICE 'R4: % still has % default-privilege entries of OTHER roles (not Flyway''s — listed below)', r, n; END IF;
+          WHERE EXISTS (SELECT 1 FROM aclexplode(d.defaclacl) a WHERE a.grantee = (SELECT oid FROM pg_roles WHERE rolname = r))
+            AND NOT (d.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+                     AND (d.defaclnamespace = 0 OR d.defaclnamespace = 'public'::regnamespace));
+        IF n > 0 THEN RAISE NOTICE 'R4 (informational): % has % out-of-scope default-privilege entries (other schemas / owners — listed below, untouched)', r, n; END IF;
     END LOOP;
 END $$;
-SELECT pg_get_userbyid(d.defaclrole) AS for_role, d.defaclnamespace::regnamespace AS schema, d.defaclobjtype, d.defaclacl
-FROM pg_default_acl d ORDER BY 1, 3;
+\echo '-- R4 informational: default privileges that still name anon / authenticated (out of scope, untouched) --'
+SELECT pg_get_userbyid(d.defaclrole) AS for_role,
+       CASE WHEN d.defaclnamespace = 0 THEN '(global)' ELSE d.defaclnamespace::regnamespace::text END AS schema,
+       d.defaclobjtype, d.defaclacl
+FROM pg_default_acl d
+WHERE EXISTS (SELECT 1 FROM aclexplode(d.defaclacl) a
+              WHERE a.grantee IN (SELECT oid FROM pg_roles WHERE rolname IN ('anon', 'authenticated')))
+ORDER BY 1, 2, 3;
 
 \echo '== R5 SECURITY DEFINER executable by PUBLIC (must be empty) =='
 DO $$

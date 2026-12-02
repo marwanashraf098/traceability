@@ -45,6 +45,13 @@ branch); COMMITTED on the branch — NOT merged, NOT pushed, NOT on prod).** Ste
   always. Rehearsed locally on a Supabase-shaped PG16 (postgres = BYPASSRLS non-superuser, anon / authenticated with
   Supabase default privileges): PASS; R7 skips unless the role has SET on app_user (PG16: CREATEROLE alone doesn't
   give it). Mutated V259s fail R2 / R3. NOT yet run on prod — Marawan's go needed.
+- **Prod rehearsal #1 (2026-12-02) failed at R4** ("anon still has 3 default privileges of postgres"). Cause: R4 counted
+  the migrating role's default-ACL entries in EVERY schema — the 3 left were postgres's entries in schema `storage`
+  (out of scope); V259's IN SCHEMA public revoke had worked (reproduced locally on prod's exact pg_default_acl shape:
+  old R4 → the same failure, n4 green on the old V259). Fix: R4 fails only on the migrating role's public / global
+  entries and lists the rest (storage, supabase_admin) as informational; V259 names the role explicitly
+  (`FOR ROLE current_user`, same effect); NoPublicRoleGrantsTest seeds prod's shape (+ n6: every other entry —
+  app_user / service_role in public, storage, supabase_admin — unchanged). V259 not applied anywhere, so edited in place.
 - **Gotcha:** Flyway CLI (and any bare Flyway) hangs on V175's CREATE INDEX CONCURRENTLY unless
   `-postgresql.transactional.lock=false` (memory feedback_flyway_cic_lock).
 - **Not changed (flag):** anon keeps USAGE on schema public through PUBLIC (stock PG15+); with no object privilege it
