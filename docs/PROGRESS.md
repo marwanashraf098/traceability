@@ -65,6 +65,50 @@ branch); MERGED to main as 2b093f19 (branch head 504a625e); **DEPLOYED 2026-12-0
   `-postgresql.transactional.lock=false` (memory feedback_flyway_cic_lock).
 - **Not changed (flag):** anon keeps USAGE on schema public through PUBLIC (stock PG15+); with no object privilege it
   can only call INVOKER functions as itself. service_role (Supabase, BYPASSRLS) untouched — out of scope.
+**Kashier billing S5.1 — ops resolve for stuck renewal attempts (2026-12-02; branch `feat/kashier-s5-1-ops-resolve`
+from main a149d5ff; NO migration; approved by Marawan 2026-12-02; merged to main (fast-forward); NOT DEPLOYED).**
+- **Incident (2026-12-02, prod, Kashier TEST mode, tenant "marwan"):** `POST /api/v1/ops/billing/renew-now` →
+  payWithToken answered HTTP 500 `server_error` after ~15 s → classified AMBIGUOUS → `failed_ambiguous`, never re-sent
+  (correct). Reconciler + a manual exact-reference lookup of the attempt's reference
+  on Kashier test: NOT_FOUND — **nothing charged**. Kashier asked (reference + timestamp). Diagnosis (local, Kashier test,
+  fresh card saved through the real S4 session path): the EXACT prod request (KashierClient.payWithToken, 57-char `trc-`
+  reference, 31-char `trcc-` customer reference) → 200 CAPTURED in ~2 s, 3 of 3; webhook URL unreachable / closed port →
+  still CAPTURED ~2 s; a mismatched customer / agreement / token, swapped token + agreement, or a deleted token → a FAST
+  400 `invalid_card` (0.35–0.7 s), never a slow 500. Conclusion: not reproducible, our request is correct — a
+  Kashier-side failure; only the specific prod token (saved 01:43) and the prod server's network origin were not testable.
+  No code fix. The stuck attempt would have reached needs_review after 24 h and blocked the period — hence S5.1.
+- **New:** `POST /api/v1/ops/billing/attempts/{id}/resolve {apply}` (X-Ops-Secret; dry run unless apply true; test and
+  live) → `BillingRenewalService.opsResolve`. Only renewal attempts in failed_ambiguous / needs_review whose
+  `send_started_at` is ≥ 30 min old (else 409 WRONG_STATUS / NEVER_SENT / TOO_RECENT / MODE_MISMATCH, checked before any
+  Kashier call; unknown id 404 ATTEMPT_NOT_FOUND, a non-renewal attempt 404 NOT_A_RENEWAL_ATTEMPT). ALWAYS a fresh
+  `orderByReference` at call time (dry run and apply each look up): captured → the normal settle (succeeded, period
+  paid, subscription advanced; captured-but-different → needs_review, or "none_still_needs_review" when already in
+  review — nothing written); order FAILED → the normal decline / rejected path; NOT_FOUND → `failed`,
+  `response_code = ops_resolved_not_charged`, settled_by 'ops', period stays open, subscription untouched, one ledger row
+  `renewal_ops_resolved` (actor ops) — the in-flight slot is freed, so the next run claims the SAME period with a NEW
+  reference; lookup ambiguous → 409 LOOKUP_AMBIGUOUS, lookup error → 502 LOOKUP_FAILED, order in progress → 409
+  ORDER_IN_PROGRESS — nothing changed (not even reconcile_checks). Never calls payWithToken. The answer: statusBefore,
+  found {lookup, orderStatus, amounts, verdict, differs, code}, wouldDo / action, applied, statusAfter.
+- **Refactor (no behaviour change for existing paths):** `settleByLookup`'s order reading is now `judge(attempt, order,
+  knownTxId)` → Verdict (CAPTURED / CAPTURED_MISMATCH / CARD_DECLINED / REJECTED / IN_PROGRESS) + `apply(..., from)`;
+  the guarded writes take the statuses they may settle from and UPDATE on the locked status; `settled_by` = 'ops' for an
+  ops source, else 'system' (unchanged for system paths).
+- **Tests:** BillingOpsResolveHttpAppUserTest 9 (whole app as app_user): n1 NOT_FOUND dry run writes nothing → apply →
+  failed / period open / subscription identical / one ops ledger row / no payWithToken / next charge claims the same
+  period with a new reference and succeeds; n2 from needs_review; c1 captured → normal settle (settled_by ops, actor
+  ops); c2 captured-but-different in review → unchanged; f1 FAILED card → declined, past_due; f2 FAILED ours → failed
+  rejected; a1 lookup ambiguous / in progress / error → refused, nothing changed; g1 too recent / wrong status / never
+  sent → refused before any lookup; g2 no or wrong secret 403, unknown 404, bad id 400, first-payment attempt 404.
+  KashierPayBodyGoldenTest 3: prod-shaped references (57 + 31, cross-checked with Python base32), the exact wire body,
+  path, no Authorization, Kashier-Hash = an independent HMAC over the signed string. Revert checks (each red, restored
+  identical): 30-min check removed → g1; dry run applies → n1; NOT_FOUND keeps the slot (needs_review) → n1, n2;
+  settled_by always system → c1, f1. PortalOrderLeakTest += the endpoint (SKIP R_OPS, pre-approved).
+  ShadowOrderLeakTest += the same entry (approved 2026-12-02; class 10/10 green). CLAUDE.md billing section: S5.1 note.
+- **Full suite (from `mvn clean`, 2026-12-02):** 5,516 run, 2 failures, 0 errors, 4 skipped — ExchangeBackfillTest
+  (expected) and ShadowOrderLeakTest.a_everyApiEndpointIsClassified (the registry entry, since approved and added).
+- **Next up:** deploy; resolve "marwan"'s stuck attempt (dry run, then
+  apply) → then renew-now again (test); Kashier's answer on the 500.
+
 **Kashier billing S5 — renewal engine (2026-12-02; branch `feat/kashier-s5-renewals`, rebased onto main 30751357
 (V259 A1a); MIGRATION V260 (V259 is the latest on origin/main; prod at V259); MERGED to main (fast-forward,
 2026-12-02); NOT DEPLOYED).** See CLAUDE.md "Billing (Kashier)" S5 paragraph.

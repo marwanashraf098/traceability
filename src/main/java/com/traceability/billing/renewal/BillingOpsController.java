@@ -13,6 +13,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -37,6 +38,10 @@ import java.util.UUID;
  *   <li>{@code POST /api/v1/ops/billing/card-expiry-backfill {apply}} — fills {@code exp_month} / {@code exp_year} of
  *       active cards of the running mode that have none, by reading the card's Kashier session back (read only). Dry
  *       run unless {@code apply} is true. Counts only in the answer.</li>
+ *   <li>{@code POST /api/v1/ops/billing/attempts/{id}/resolve {apply}} (S5.1) — resolves ONE stuck renewal attempt
+ *       (failed_ambiguous / needs_review, sent ≥ 30 min ago) from a FRESH exact-reference Kashier lookup made at call
+ *       time ({@link BillingRenewalService#opsResolve}); never from anything the caller says. Dry run unless
+ *       {@code apply} is true. Test and live.</li>
  * </ul>
  */
 @RestController
@@ -102,6 +107,46 @@ public class BillingOpsController {
             return null;
         }));
         log.info("billing ops renew-now tenant={} outcome={}", tenantId, outcome);
+        return ResponseEntity.ok(out);
+    }
+
+    @PostMapping("/attempts/{attemptId}/resolve")
+    public ResponseEntity<Map<String, Object>> resolve(
+            @RequestHeader(value = OpsSecretGuard.HEADER, required = false) String secret,
+            @PathVariable("attemptId") String attemptIdText,
+            @RequestBody(required = false) Map<String, Object> body) {
+        guard.check(secret);
+        UUID attemptId = uuid(attemptIdText);
+        if (attemptId == null) return code(HttpStatus.BAD_REQUEST, "ATTEMPT_ID_REQUIRED");
+        if (!provider.available()) return code(HttpStatus.CONFLICT, "KASHIER_OFF");
+        boolean apply = body != null && Boolean.TRUE.equals(body.get("apply"));
+        // The owner pool only maps the id to its tenant; everything else runs as app_user under that tenant.
+        List<UUID> tenant = ownerJdbc.queryForList("SELECT tenant_id FROM billing_charge_attempts WHERE id = ?",
+                UUID.class, attemptId);
+        if (tenant.isEmpty()) return code(HttpStatus.NOT_FOUND, "ATTEMPT_NOT_FOUND");
+
+        BillingRenewalService.OpsResolution r = service.opsResolve(tenant.get(0), attemptId, apply);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("attemptId", attemptId.toString());
+        out.put("tenantId", tenant.get(0).toString());
+        out.put("apply", apply);
+        if (r.statusBefore() != null) out.put("statusBefore", r.statusBefore());
+        if (r.found() != null) out.put("found", r.found());
+        if (r.refusal() != null) {
+            out.put("code", r.refusal());
+            log.info("billing ops resolve refused attempt={} code={}", attemptId, r.refusal());
+            HttpStatus status = switch (r.refusal()) {
+                case "NOT_A_RENEWAL_ATTEMPT" -> HttpStatus.NOT_FOUND;
+                case "LOOKUP_FAILED" -> HttpStatus.BAD_GATEWAY;
+                default -> HttpStatus.CONFLICT;
+            };
+            return ResponseEntity.status(status).body(out);
+        }
+        out.put(apply ? "action" : "wouldDo", r.action());
+        if (apply) {
+            out.put("applied", r.applied());
+            out.put("statusAfter", r.statusAfter());
+        }
         return ResponseEntity.ok(out);
     }
 

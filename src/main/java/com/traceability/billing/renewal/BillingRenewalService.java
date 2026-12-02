@@ -305,7 +305,7 @@ public class BillingRenewalService {
             case AMBIGUOUS -> ambiguous(a, code, source);
             case NOT_SENT -> failed(a, "not_sent", code, source, Set.of("pending"));
             case REJECTED -> failed(a, "rejected", code, source, Set.of("pending"));
-            case CARD_DECLINED -> declined(a, code, source);
+            case CARD_DECLINED -> declined(a, code, source, OPEN);
         };
     }
 
@@ -356,7 +356,30 @@ public class BillingRenewalService {
             touch(a);
             return Outcome.WAITING;
         }
-        KashierClient.OrderInfo order = lookup.order();
+        return apply(a, judge(a, lookup.order(), knownTxId), source, OPEN);
+    }
+
+    /** What Kashier's order says about one attempt. Pure: no DB, no Kashier call. */
+    enum VerdictKind {
+        /** Captured, and reference / transaction / amount / currency all match → succeeded. */
+        CAPTURED,
+        /** Captured, but something differs ({@code fields}) → needs_review. */
+        CAPTURED_MISMATCH,
+        /** Order FAILED with a card problem → declined (past_due). */
+        CARD_DECLINED,
+        /** Order FAILED for any other reason → failed 'rejected'. */
+        REJECTED,
+        /** Neither captured nor failed: still in progress at Kashier. */
+        IN_PROGRESS
+    }
+
+    record Verdict(VerdictKind kind, List<String> fields, String txId, String kashierOrderId, String code) {}
+
+    /**
+     * THE reading of a FOUND order (the response, the reconciler, the webhook settle and the ops resolve all use it).
+     * {@code knownTxId}: the transaction id the payWithToken response carried, when there was one.
+     */
+    static Verdict judge(Attempt a, KashierClient.OrderInfo order, String knownTxId) {
         List<KashierClient.OrderTransaction> pays = new ArrayList<>();
         List<KashierClient.OrderTransaction> successes = new ArrayList<>();
         for (KashierClient.OrderTransaction t : order.transactions()) {
@@ -383,25 +406,39 @@ public class BillingRenewalService {
             }
             if (order.capturedMinor() != null && order.capturedMinor() != a.amountMinor()) fields.add("captured_amount");
             if (order.currency() == null || !order.currency().equalsIgnoreCase(a.currency())) fields.add("currency");
-            if (!fields.isEmpty()) return needsReview(a, fields, source, OPEN);
-            return succeeded(a, txId, order.kashierOrderId(), source);
+            return fields.isEmpty()
+                    ? new Verdict(VerdictKind.CAPTURED, List.of(), txId, order.kashierOrderId(), null)
+                    : new Verdict(VerdictKind.CAPTURED_MISMATCH, List.copyOf(fields), txId, order.kashierOrderId(), null);
         }
         if ("FAILED".equals(orderStatus) && !pays.isEmpty()) {
             String code = pays.get(pays.size() - 1).code();
-            return RenewalClassification.declined(code) == RenewalClassification.Kind.CARD_DECLINED
-                    ? declined(a, code, source)
-                    : failed(a, "rejected", code, source, OPEN);
+            return new Verdict(RenewalClassification.declined(code) == RenewalClassification.Kind.CARD_DECLINED
+                    ? VerdictKind.CARD_DECLINED : VerdictKind.REJECTED, List.of(), null, order.kashierOrderId(), code);
         }
-        touch(a);
-        return Outcome.WAITING;   // an order still in progress at Kashier
+        return new Verdict(VerdictKind.IN_PROGRESS, List.of(), null, order.kashierOrderId(), null);
+    }
+
+    /** Applies a verdict through the guarded writes; {@code from}: the statuses the attempt may be settled from. */
+    private Outcome apply(Attempt a, Verdict v, String source, Set<String> from) {
+        return switch (v.kind()) {
+            case CAPTURED -> succeeded(a, v.txId(), v.kashierOrderId(), source, from);
+            case CAPTURED_MISMATCH -> needsReview(a, v.fields(), source, from);
+            case CARD_DECLINED -> declined(a, v.code(), source, from);
+            case REJECTED -> failed(a, "rejected", v.code(), source, from);
+            case IN_PROGRESS -> {
+                touch(a);
+                yield Outcome.WAITING;   // an order still in progress at Kashier
+            }
+        };
     }
 
     // ── guarded writes ─────────────────────────────────────────────────────────
 
-    private Outcome succeeded(Attempt a, String txId, String kashierOrderId, String source) {
+    private Outcome succeeded(Attempt a, String txId, String kashierOrderId, String source, Set<String> from) {
         record Done(boolean advanced, UUID subscriptionId) {}
         Done done = TenantContext.runAs(a.tenantId(), () -> tx.execute(s -> {
-            if (lock(a.id(), OPEN) == null) return null;
+            Attempt locked = lock(a.id(), from);
+            if (locked == null) return null;
             UUID subId = jdbc.queryForObject("SELECT subscription_id FROM billing_periods WHERE id = ? FOR UPDATE",
                     UUID.class, a.periodId());
             OffsetDateTime start = jdbc.queryForObject("SELECT period_start FROM billing_periods "
@@ -412,9 +449,9 @@ public class BillingRenewalService {
             jdbc.update("""
                     UPDATE billing_charge_attempts
                        SET status = 'succeeded', transaction_id = COALESCE(?, transaction_id),
-                           kashier_order_id = COALESCE(?, kashier_order_id), settled_at = now(), settled_by = 'system'
-                     WHERE id = ? AND status IN ('pending', 'failed_ambiguous')
-                    """, txId, kashierOrderId, a.id());
+                           kashier_order_id = COALESCE(?, kashier_order_id), settled_at = now(), settled_by = ?
+                     WHERE id = ? AND status = ?
+                    """, txId, kashierOrderId, settledBy(source), a.id(), locked.status());
             jdbc.update("UPDATE billing_periods SET status = 'paid' WHERE id = ? AND status = 'open'", a.periodId());
             boolean advanced = new BillingSubscriptionWriter(jdbc).advanceRenewal(a.tenantId(), subId, start, end);
             ObjectNode d = details(a.id(), a.ref(), a.amountMinor(), a.mode(), source);
@@ -437,15 +474,16 @@ public class BillingRenewalService {
         return Outcome.SUCCEEDED;
     }
 
-    private Outcome declined(Attempt a, String code, String source) {
+    private Outcome declined(Attempt a, String code, String source, Set<String> from) {
         Boolean pastDue = TenantContext.runAs(a.tenantId(), () -> tx.execute(s -> {
-            if (lock(a.id(), OPEN) == null) return null;
+            Attempt locked = lock(a.id(), from);
+            if (locked == null) return null;
             jdbc.update("""
                     UPDATE billing_charge_attempts
                        SET status = 'declined', response_code = COALESCE(?, response_code), settled_at = now(),
-                           settled_by = 'system'
-                     WHERE id = ? AND status IN ('pending', 'failed_ambiguous')
-                    """, code, a.id());
+                           settled_by = ?
+                     WHERE id = ? AND status = ?
+                    """, code, settledBy(source), a.id(), locked.status());
             UUID subId = jdbc.queryForObject("SELECT subscription_id FROM billing_periods WHERE id = ?", UUID.class,
                     a.periodId());
             OffsetDateTime start = jdbc.queryForObject("SELECT period_start FROM billing_periods WHERE id = ?",
@@ -472,7 +510,8 @@ public class BillingRenewalService {
     private Outcome failed(Attempt a, String reason, String code, String source, Set<String> from) {
         record Done(boolean review, int failures) {}
         Done done = TenantContext.runAs(a.tenantId(), () -> tx.execute(s -> {
-            if (lock(a.id(), from) == null) return null;
+            Attempt locked = lock(a.id(), from);
+            if (locked == null) return null;
             int prior = jdbc.queryForObject("SELECT count(*) FROM billing_charge_attempts WHERE period_id = ? "
                     + "AND id <> ? AND status = 'failed'", Integer.class, a.periodId(), a.id());
             int failures = prior + 1;
@@ -480,11 +519,11 @@ public class BillingRenewalService {
             String stored = safeCode(reason + (code == null ? "" : ":" + code));
             if (review) {
                 jdbc.update("UPDATE billing_charge_attempts SET status = 'needs_review', response_code = ? "
-                        + "WHERE id = ? AND status IN ('pending', 'failed_ambiguous')", stored, a.id());
+                        + "WHERE id = ? AND status = ?", stored, a.id(), locked.status());
             } else {
                 jdbc.update("UPDATE billing_charge_attempts SET status = 'failed', response_code = ?, settled_at = now(), "
-                        + "settled_by = 'system' WHERE id = ? AND status IN ('pending', 'failed_ambiguous')",
-                        stored, a.id());
+                        + "settled_by = ? WHERE id = ? AND status = ?",
+                        stored, settledBy(source), a.id(), locked.status());
             }
             ObjectNode d = details(a.id(), a.ref(), a.amountMinor(), a.mode(), source);
             d.put("reason", reason);
@@ -545,6 +584,132 @@ public class BillingRenewalService {
                 "tenant " + a.tenantId() + ", attempt " + a.id() + ": " + String.join(", ", fields)
                         + ". Never charged again automatically; the subscription stays active until ops resolves it.");
         return Outcome.NEEDS_REVIEW;
+    }
+
+    // ── ops resolve (S5.1) ─────────────────────────────────────────────────────
+
+    /** Statuses an ops resolve may act on. */
+    static final Set<String> RESOLVABLE = Set.of("failed_ambiguous", "needs_review");
+    /** An attempt must have been sent at least this long ago before ops may resolve it. */
+    static final java.time.Duration RESOLVE_MIN_AGE = java.time.Duration.ofMinutes(30);
+    static final String OPS_NOT_CHARGED = "ops_resolved_not_charged";
+
+    /**
+     * The answer of {@link #opsResolve}. {@code refusal} set = nothing was changed (and, for refusals before the
+     * lookup, Kashier was not called). {@code found} / {@code action} describe what Kashier said and what was (or, on a
+     * dry run, would be) done; {@code statusAfter} is the attempt's status after an applied resolve.
+     */
+    public record OpsResolution(String refusal, UUID tenantId, String statusBefore, Map<String, Object> found,
+                                String action, String statusAfter, boolean applied) {
+        static OpsResolution refused(String code, UUID tenantId, String status) {
+            return new OpsResolution(code, tenantId, status, null, null, null, false);
+        }
+    }
+
+    /**
+     * Ops resolve of ONE stuck renewal attempt (failed_ambiguous / needs_review, sent ≥ 30 min ago). ALWAYS a fresh
+     * exact-reference lookup at call time — the decision comes from Kashier, never from the caller:
+     * <ul>
+     *   <li>captured → the normal settle (succeeded, period paid, subscription advanced) — or needs_review when the order
+     *       differs (an attempt already in review then stays as it is);</li>
+     *   <li>order FAILED → the normal decline / rejected path;</li>
+     *   <li>NOT_FOUND → 'failed' with reason {@value #OPS_NOT_CHARGED}, settled by ops; the period stays open, the
+     *       subscription is untouched, the in-flight slot is freed (the next run claims the period with a new
+     *       reference); one ledger row, actor ops;</li>
+     *   <li>lookup ambiguous / failed, order still in progress → refused, nothing changed.</li>
+     * </ul>
+     * {@code apply} false: the same lookup and decision, nothing written. Never calls payWithToken.
+     */
+    public OpsResolution opsResolve(UUID tenantId, UUID attemptId, boolean apply) {
+        if (!provider.available()) return OpsResolution.refused("KASHIER_OFF", tenantId, null);
+        Attempt a = TenantContext.runAs(tenantId, () -> tx.execute(s -> loadAttempt(attemptId)));
+        if (a == null) return OpsResolution.refused("NOT_A_RENEWAL_ATTEMPT", tenantId, null);
+        String refusal = resolveRefusal(a);
+        if (refusal != null) return OpsResolution.refused(refusal, tenantId, a.status());
+
+        KashierClient.OrderLookup lookup;
+        try {
+            lookup = kashier.orderByReference(a.ref());   // fresh, exact reference, no transaction open
+        } catch (RuntimeException e) {
+            log.warn("billing ops resolve: lookup failed tenant={} attempt={} error={}", tenantId, attemptId,
+                    e.getClass().getSimpleName());
+            return OpsResolution.refused("LOOKUP_FAILED", tenantId, a.status());
+        }
+        Map<String, Object> found = new java.util.LinkedHashMap<>();
+        found.put("lookup", lookup == null ? "NONE" : lookup.outcome().name());
+        if (lookup == null || lookup.outcome() == KashierClient.LookupOutcome.AMBIGUOUS) {
+            return new OpsResolution("LOOKUP_AMBIGUOUS", tenantId, a.status(), found, null, null, false);
+        }
+
+        if (lookup.outcome() == KashierClient.LookupOutcome.NOT_FOUND || lookup.order() == null) {
+            String action = "mark_failed_not_charged";
+            if (!apply) return new OpsResolution(null, tenantId, a.status(), found, action, null, false);
+            boolean done = markNotCharged(a);
+            return result(tenantId, a, found, done ? action : "none_changed_concurrently", done);
+        }
+
+        KashierClient.OrderInfo order = lookup.order();
+        found.put("orderStatus", order.status());
+        found.put("amountMinor", order.amountMinor());
+        found.put("capturedMinor", order.capturedMinor());
+        found.put("currency", order.currency());
+        found.put("transactions", order.transactions().size());
+        Verdict v = judge(a, order, null);
+        found.put("verdict", v.kind().name());
+        if (!v.fields().isEmpty()) found.put("differs", v.fields());
+        if (v.code() != null) found.put("code", v.code());
+        String action = switch (v.kind()) {
+            case CAPTURED -> "settle_succeeded";
+            case CAPTURED_MISMATCH -> "needs_review".equals(a.status()) ? "none_still_needs_review" : "needs_review";
+            case CARD_DECLINED -> "declined";
+            case REJECTED -> "failed_rejected";
+            case IN_PROGRESS -> null;
+        };
+        if (action == null) return new OpsResolution("ORDER_IN_PROGRESS", tenantId, a.status(), found, null, null, false);
+        if (!apply || action.startsWith("none_")) {
+            return new OpsResolution(null, tenantId, a.status(), found, action, null, false);
+        }
+        Outcome o = apply(a, v, "ops_resolve", Set.of(a.status()));
+        boolean done = o != Outcome.NOTHING;
+        return result(tenantId, a, found, done ? action : "none_changed_concurrently", done);
+    }
+
+    private OpsResolution result(UUID tenantId, Attempt a, Map<String, Object> found, String action, boolean applied) {
+        Attempt now = TenantContext.runAs(tenantId, () -> tx.execute(s -> loadAttempt(a.id())));
+        log.info("billing ops resolve tenant={} attempt={} from={} lookup={} action={} now={}", tenantId, a.id(),
+                a.status(), found.get("lookup"), action, now == null ? null : now.status());
+        return new OpsResolution(null, tenantId, a.status(), found, action, now == null ? null : now.status(), applied);
+    }
+
+    /** Null when the attempt may be resolved; else why not. Checked before any Kashier call. */
+    private String resolveRefusal(Attempt a) {
+        if (!RESOLVABLE.contains(a.status())) return "WRONG_STATUS";
+        if (a.sendStartedAt() == null) return "NEVER_SENT";
+        if (a.sendStartedAt().isAfter(OffsetDateTime.now(ZoneOffset.UTC).minus(RESOLVE_MIN_AGE))) return "TOO_RECENT";
+        if (!runningMode().equals(a.mode())) return "MODE_MISMATCH";
+        return null;
+    }
+
+    /** Kashier has no order for the reference: nothing was charged. Guarded on the status the resolve saw. */
+    private boolean markNotCharged(Attempt a) {
+        Boolean done = TenantContext.runAs(a.tenantId(), () -> tx.execute(s -> {
+            Attempt locked = lock(a.id(), Set.of(a.status()));
+            if (locked == null || resolveRefusal(locked) != null) return false;
+            int n = jdbc.update("""
+                    UPDATE billing_charge_attempts
+                       SET status = 'failed', response_code = ?, settled_at = now(), settled_by = 'ops'
+                     WHERE id = ? AND status = ?
+                    """, OPS_NOT_CHARGED, a.id(), locked.status());
+            if (n != 1) return false;
+            ObjectNode d = details(a.id(), a.ref(), a.amountMinor(), a.mode(), "ops_resolve");
+            d.put("reason", OPS_NOT_CHARGED);
+            d.put("from_status", locked.status());
+            d.put("lookup", "NOT_FOUND");
+            d.put("period_id", a.periodId().toString());
+            ledger(a.tenantId(), subscriptionOf(a), "renewal_ops_resolved", "ops_resolve", d);
+            return true;
+        }));
+        return Boolean.TRUE.equals(done);
     }
 
     // ── reconciler entry points ────────────────────────────────────────────────
@@ -611,6 +776,10 @@ public class BillingRenewalService {
                 rs.getObject("send_started_at", OffsetDateTime.class), rs.getObject("created_at", OffsetDateTime.class),
                 rs.getObject("payment_method_id", UUID.class)), attemptId);
         return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    private static String settledBy(String source) {
+        return source != null && source.startsWith("ops") ? "ops" : "system";
     }
 
     private static String safeCode(String s) {
