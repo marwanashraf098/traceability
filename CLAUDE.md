@@ -425,6 +425,25 @@ Implementation (V201 R1 + V203 R2): rules in `MainReconcileRules` (one definitio
 
 **Main reconcile compares with on_hand − damaged (2026-12-01, prod storm-eg 2026-11-21):** the target never counts damaged pieces, Shopify's on_hand does — so the delta, the big-change brake's on_hand and the writer's "has Shopify changed since the read" check all use `MainReconcileRules.comparedOnHand` (on_hand − damaged), never the raw on_hand; the damaged bucket stays a separate report-only check (`damaged_only`). Damaged only — quality_control / safety_stock / reserved stay inside on_hand (`MainReconcileDamagedTest`).
 
+**Main reconcile — fulfilled_elsewhere_unshipped (E, V261, approved 2026-12-02).** Opt-in per store AND location:
+`TRACED_MAIN_RECONCILE_ELSEWHERE_LOCATIONS` = comma-separated `<shop>.myshopify.com:<numeric Shopify location id>@<ISO
+instant with offset>` (a bad entry, no offset or a duplicate stops startup; the Main location listed by mistake is
+ignored). Not opted in = the unchanged `EVALUATE_SQL` (byte-identical diffs / writes / Part 1 — its text is pinned by
+MainReconcileEvaluateFuMaterializedEquivalenceTest); opted in = `EVALUATE_ELSEWHERE_SQL` (same method, `feCtes()`).
+Per (order, variant): units Shopify fulfilled SUCCESSFULLY at an opted-in location by a fulfillment created at/after its
+since, on a live merchant order in new … awaiting_pickup, never an exchange line item (`shopify_exchange_lines`):
+`GREATEST(0, F_x − R(any location) − left)`, counted while HELD (a piece allocated to the order still in custody —
+allocated pieces are never subtracted) or AWAITING (not yet packed and the newest forward leg never moved — a cancelled /
+deleted unmoved waybill still counts). target −= E. Main drops ONCE, at fulfillment; when the piece leaves, `left`
+covers it. **Part 1 never claims such a line** (`covered_by_target`, no claim row, its left units used up) — without
+that skip every line would drop twice and bounce. Not subtracted, but counted in `part1_summary` (opted-in stores only):
+`elsewhere_shipped_untraced` (u5 — the waybill moved without a Traced pick) and `elsewhere_partly_shipped` (unit neither
+held nor waiting on a packed / partly shipped order). A cancelled / errored fulfillment at an opted-in location inside
+the cancel window skips the variant (fulfillment_cancelled). Two-run confirmation, the brake, the exclude list,
+claim-before-call and report-only are unchanged; no new writer, no new named decrement (write 9 sends the −N).
+Tests: MainReconcileElsewhereTest (e1–e9, x1, g1). Prod: Allshades `7j7jq3-tb.myshopify.com:71597129782@2026-11-23T00:00+02:00`;
+check `scripts/ops/2026-12-02-main-reconcile-elsewhere-check.sql`.
+
 **Main reconcile locking (2026-11-15, prod deadlocks + 40–97 s waits).** Every writer of `main_reconcile_variant_state` touches its rows in ascending variant_id (`MainReconcileService.VARIANT_ORDER` — Postgres uuid order = lowercase text order; Java's `UUID.compareTo` is signed and differs): compute's results in WRITE_BATCH (200) per transaction, `clearQueue` via `ORDER BY variant_id … FOR UPDATE`, `MainReconcileQueue.MARK_SQL` via `ORDER BY v.id`. The tenant advisory lock is held only for Part 1 (+ the brake), never for the evaluation; a queued run never waits for it (`tenantBusy` / try-lock → skipped `tenant_busy`, variants stay queued). The webhook queue mark uses `SET LOCAL lock_timeout` (2 s) and on a timeout schedules `retryMark` with the ORIGINAL event time (`last_event_at = GREATEST`). Never hold that lock or those rows across an evaluation again (MainReconcileLockingTest).
 
 **Initial seed** of the empty Traced location = trigger (1) semantics: one-time positive adjust from 0 to true count. If the location already shows non-zero, do NOT auto-correct downward (forbidden) — surface to Marawan for manual reconcile. **The seed is for an EMPTY location only (approved 2026-10-14, V167):** once Shopify's count there started through receiving (`shopify_counting_source(tenant) = 'receiving'` — an applied `receiving_session` claim at main before any applied seed), `ShopifyInventoryReconcileService.apply` refuses with 409 `SEED_NOT_NEEDED` (EN + AR; checked before and again under the seed's lock; the automatic import-time seed logs it and moves on). A tenant whose count started with the seed (The Snouts) may re-run it, unchanged.

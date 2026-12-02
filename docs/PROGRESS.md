@@ -20,6 +20,36 @@
   - (c) Kashier pending: live non-3DS enablement, webhook IPs, `session_expired` signing recipe, a decline test path,
     the dashboard webhook (could not be created; optional — every session carries serverWebhook).
 
+**Main reconcile — fulfilled_elsewhere_unshipped (E) (2026-12-02; branch `feat/main-reconcile-elsewhere` from
+origin/main a149d5ff, worktree `../traceability-elsewhere`; MIGRATION V261 (V260 latest on main, prod at V259); MERGED to
+main, NOT deployed).** Step 0 (2026-12-02) found Part 1 LIVE in every write store (971 claims / 977 units applied since
+7 Nov) — so E needed Part 1 to skip covered lines, else every elsewhere line drops twice and bounces. Approved design:
+- **E** per (order, variant) = units fulfilled SUCCESSFULLY at an opted-in non-Main location (fulfillment created ≥ its
+  since, order new … awaiting_pickup, not an exchange line item) − refund / return restocks at ANY location − pieces that
+  left custody, floored at 0; counted while HELD (allocated piece in custody — never subtracted) or AWAITING (not packed,
+  newest forward leg never moved). target −= E. `EVALUATE_ELSEWHERE_SQL` (fe_cfg / fe_xl / fe_main MATERIALIZED / fe /
+  fe_v); `EVALUATE_SQL` text unchanged (pinned by the fu-materialized equivalence test).
+- **Opt-in** `TRACED_MAIN_RECONCILE_ELSEWHERE_LOCATIONS=shop:location@since` (bad entry → startup fails). Prod value to
+  set: `7j7jq3-tb.myshopify.com:71597129782@2026-11-23T00:00+02:00` (Allshades). Not opted in = byte-identical.
+- **Part 1:** a line at an opted-in location with a fulfillment ≥ since → outcome `covered_by_target`, no claim row.
+- **Summary** (opted-in stores, `part1_summary`): `elsewhere_shipped_untraced` (u5), `elsewhere_partly_shipped`.
+- **V261:** `fulfilled_elsewhere_unshipped int NOT NULL DEFAULT 0` on `main_reconcile_diffs` + `main_reconcile_writes`
+  (RLS already on both). MigrationSmokeTest 259 → 260, NotTracedBackfillTest 204 → 205 (approved).
+- **Tests:** MainReconcileElsewhereTest (e1 lifecycle no-bounce + Part 1 covered, e2 gate pins, e3 counted once, e4
+  cutoff, e5 not opted in / Main listed by mistake, e6 cancelled / deleted unmoved waybill + cancelled fulfillment skip,
+  e7 u5 + partly shipped in the summary, e8 floor / restocks / cancelled order / exchange line, e9 config, x1
+  cross-tenant app_user + positive control, g1 forced nested loops never re-scan orders). Each checked red by a revert.
+- **Item 0 (prod, 2026-12-02):** Allshades' 146 Part 1 units of 1 Dec 16:54–16:57 (55 variants) → 5 later writes: 3 are
+  +1 from Shopify −1 (the floor), MotionDrift Tee L White +2 (the only real double subtract, ~1 unit), Basketweave
+  Charred Wood −1. All write stores since 7 Nov: Allura 9/9 Part 1 batches reversed within 2 h (the known case), Nuvira
+  2/112, Tirenti 2/31, Allshades 5/211 (4 from negative on_hand), the rest 0.
+- **Found (not fixed — follow-up #3):** Allshades Detroit Worker Jacket M Army Green sits at Shopify −5 vs target 8
+  (13 low; 8 pieces unsellable): the failed Part 1 claim (`main_level_inactive`, 28 Nov, 5/5 attempts) keeps it
+  `part1_in_flight` forever; Part 1 sent 5 more units for it on 1 Dec.
+- **After deploy:** set the env var, recreate the app, then `scripts/ops/2026-12-02-main-reconcile-elsewhere-check.sql`
+  (read-only): expected ≈ −64 at Main for Allshades (72 E units / 32 variants on 2 Dec afternoon; brake limit ~229).
+- Out of scope: the stuck failed Part 1 claim / alert, the Allura Part 1 report-only fix, a piece_events order_id index.
+
 **Super admin A1a — RLS + grant hardening (2026-12-02; branch `feat/admin-a1a-rls-hardening` from origin/main
 bcd1ec56, worktree `../traceability-admin-a1a`; MIGRATION V259 (V258 is the latest on origin/main; no V259 on any
 branch); MERGED to main as 2b093f19 (branch head 504a625e); **DEPLOYED 2026-12-02** — Flyway applied V259 at
