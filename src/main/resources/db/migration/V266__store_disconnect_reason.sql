@@ -21,8 +21,8 @@
 --                      stale (a late delivery of the uninstall the reinstall already
 --                      answered) and is skipped; shop/redact for such a shop is skipped too.
 --
--- A reason only ever sits on a disconnected row (CHECK): every writer that sets status back
--- to 'connected' clears it in the same UPDATE.
+-- A reason only ever sits on a disconnected row (CHECK + the trigger below, which clears it for
+-- any writer that sets the status back).
 -- ============================================================
 
 ALTER TABLE stores
@@ -35,6 +35,28 @@ ALTER TABLE stores
         CHECK (disconnect_reason IS NULL OR disconnect_reason IN ('user_pause', 'app_uninstalled')),
     ADD CONSTRAINT stores_disconnect_reason_only_when_disconnected
         CHECK (disconnect_reason IS NULL OR status = 'disconnected');
+
+-- Every writer keeps the invariant, even one that only sets status (the upgrade_custom_app_to_oauth
+-- hatch, ops scripts, fixtures): a row that is not disconnected never keeps a reason, and a row
+-- that leaves 'disconnected' is stamped reconnected_at (when the writer didn't set it). Runs before
+-- the CHECKs. INVOKER, not a hatch.
+CREATE FUNCTION stores_disconnect_reason_sync() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.status IS DISTINCT FROM 'disconnected' THEN
+        NEW.disconnect_reason := NULL;
+        NEW.disconnected_at   := NULL;
+        IF TG_OP = 'UPDATE' AND OLD.status = 'disconnected'
+           AND NEW.reconnected_at IS NOT DISTINCT FROM OLD.reconnected_at THEN
+            NEW.reconnected_at := now();
+        END IF;
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE TRIGGER stores_disconnect_reason_sync
+    BEFORE INSERT OR UPDATE OF status, disconnect_reason, disconnected_at ON stores
+    FOR EACH ROW EXECUTE FUNCTION stores_disconnect_reason_sync();
 
 COMMENT ON COLUMN stores.disconnect_reason IS
     'V266: user_pause (Disconnect button) | app_uninstalled (Shopify webhook; the next embedded open relinks) | '

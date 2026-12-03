@@ -57,7 +57,8 @@ import static org.mockito.Mockito.*;
  *       no store at all → 409 NO_LINKED_STORE; a review tenant whose rows are all disconnected → NO_LINKED_STORE.
  *   r9  shop/redact after a reinstall: skipped (no PII erased), superseded, operators alerted; control: an uninstalled
  *       shop is erased and nobody is alerted.
- *   r10 the Disconnect button records user_pause + disconnected_at; reasons only on a disconnected row (CHECK).
+ *   r10 a reason only ever sits on a disconnected row, whoever writes (trigger + CHECK); a bare status flip back stamps
+ *       reconnected_at.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Testcontainers
@@ -355,15 +356,24 @@ class ShopifyReinstallRelinkTest {
     // ── r10 ─────────────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    void r10_reasonOnlyOnADisconnectedRow_check() {
+    void r10_reasonOnlyOnADisconnectedRow_anyWriter() {
         UUID tenant = tenant("R10");
         UUID store = store(tenant, "r10-shop.myshopify.com", "connected", "oauth", null);
-        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
-                jdbc.update("UPDATE stores SET disconnect_reason = 'user_pause' WHERE id = ?", store))
-            .hasMessageContaining("stores_disconnect_reason_only_when_disconnected");
+        // A reason on a live row is dropped, whoever writes it.
+        jdbc.update("UPDATE stores SET disconnect_reason = 'user_pause' WHERE id = ?", store);
+        assertThat(row(store).get("disconnect_reason")).isNull();
         org.assertj.core.api.Assertions.assertThatThrownBy(() ->
                 jdbc.update("UPDATE stores SET status = 'disconnected', disconnect_reason = 'other' WHERE id = ?", store))
             .hasMessageContaining("stores_disconnect_reason_check");
+
+        // A writer that only flips the status back (hatch #13, an ops script) clears the reason and stamps the relink,
+        // so a late app/uninstalled for it is still recognised as stale.
+        jdbc.update("UPDATE stores SET status = 'disconnected', disconnect_reason = 'app_uninstalled', disconnected_at = now() WHERE id = ?", store);
+        jdbc.update("UPDATE stores SET status = 'connected' WHERE id = ?", store);
+        Map<String, Object> r = row(store);
+        assertThat(r.get("disconnect_reason")).isNull();
+        assertThat(r.get("disconnected_at")).isNull();
+        assertThat(r.get("reconnected_at")).isNotNull();
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────────────────────────────
