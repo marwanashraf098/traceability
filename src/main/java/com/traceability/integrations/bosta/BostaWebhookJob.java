@@ -1026,9 +1026,10 @@ public class BostaWebhookJob implements com.traceability.inventory.ExchangeLegAd
     public LegRepair repairExchangeLeg(UUID tenantId, String trackingNumber, boolean apply) {
         return txNew.execute(st -> {
             record Leg(UUID id, UUID orderId, String state, boolean onHold, boolean movedHistory, boolean reserved,
-                       String shipRaw, String exRaw, boolean regressed, boolean piecesNotDelivered) {}
+                       String shipRaw, String exRaw, boolean regressed, boolean piecesNotDelivered,
+                       Integer providerState) {}
             Leg leg = jdbc.query(
-                "SELECT s.id, s.order_id, s.internal_state::text AS state, o.on_hold, " +
+                "SELECT s.id, s.order_id, s.internal_state::text AS state, o.on_hold, s.provider_state, " +
                 "  EXISTS (SELECT 1 FROM shipment_status_history h WHERE h.shipment_id = s.id " +
                 "          AND h.internal_state <> 'created') AS moved_history, " +
                 "  EXISTS (SELECT 1 FROM order_items oi JOIN allocations a ON a.order_item_id = oi.id " +
@@ -1047,7 +1048,8 @@ public class BostaWebhookJob implements com.traceability.inventory.ExchangeLegAd
                 rs -> rs.next() ? new Leg(rs.getObject("id", UUID.class), rs.getObject("order_id", UUID.class),
                     rs.getString("state"), rs.getBoolean("on_hold"), rs.getBoolean("moved_history"),
                     rs.getBoolean("reserved"), rs.getString("ship_raw"), rs.getString("ex_raw"),
-                    rs.getBoolean("regressed"), rs.getBoolean("pieces_not_delivered")) : null,
+                    rs.getBoolean("regressed"), rs.getBoolean("pieces_not_delivered"),
+                    (Integer) rs.getObject("provider_state")) : null,
                 trackingNumber, tenantId, "internal:exchange:" + trackingNumber);
             if (leg == null) return new LegRepair("NOT_FOUND", null, null, "no replacement order with a Bosta leg for this AWB");
             JsonNode raw = newerRaw(leg.shipRaw(), leg.exRaw());
@@ -1056,16 +1058,28 @@ public class BostaWebhookJob implements com.traceability.inventory.ExchangeLegAd
             // 'delivered' through the same writer — no piece target (its pieces must already be delivered, else a
             // person looks), so no ledger write and no exchange-dispatch claim.
             if (leg.regressed()) {
-                String hold = raw != null && exchangeStateInterpreter.isOnHold(raw)
+                // 2026-12-03 (prod 7691061285): ONLY the leg's own stored payload — never the exchanges snapshot, which
+                // is whatever Bosta said when the exchange row was made. Writing it back through applyMappedState
+                // leaves raw / provider_state as they are: the restore changes internal_state only.
+                JsonNode own = parse(leg.shipRaw());
+                Integer ownCode = own == null ? null : own.path("state").path("code").asInt(-1);
+                String hold = own != null && exchangeStateInterpreter.isOnHold(own)
                     ? "on hold at Bosta — exchange_return_refused raised from the stored raw" : null;
-                if (leg.piecesNotDelivered()) return new LegRepair("LEFT_FOR_PERSON", leg.state(), code,
+                if (leg.piecesNotDelivered()) return new LegRepair("LEFT_FOR_PERSON", leg.state(), ownCode,
                     "was delivered, went back to " + leg.state() + ", but a piece of the order isn't delivered");
-                if (raw == null) return new LegRepair("LEFT_FOR_PERSON", leg.state(), code, "no stored Bosta raw");
-                if (!apply) return new LegRepair("WOULD_RESTORE_DELIVERED", "delivered", code, hold);
-                applyMappedState(null, tenantId, BostaDelivery.fromRaw(trackingNumber, raw),
+                if (own == null || own.path("state").path("code").asInt(-1) < 0)
+                    return new LegRepair("LEFT_FOR_PERSON", leg.state(), ownCode, "no stored Bosta raw on the leg");
+                if (!apply) return new LegRepair("WOULD_RESTORE_DELIVERED", "delivered", ownCode, hold);
+                // provider_state is written back as the column already holds it (it can differ from the payload's
+                // code — prod 7691061285: 24 vs 105), so raw and provider_state stay byte-equal.
+                BostaDelivery d = BostaDelivery.fromRaw(trackingNumber, own);
+                int keep = leg.providerState() != null ? leg.providerState() : d.stateCode();
+                applyMappedState(null, tenantId,
+                    new BostaDelivery(d.trackingNumber(), keep, d.type(), d.numberOfAttempts(), d.businessReference(),
+                        d.shopifyOrderId(), d.raw()),
                     BostaStateMapper.MappedState.of("delivered", null), new ShipmentRow(leg.id(), leg.orderId()));
                 String now = jdbc.queryForObject("SELECT internal_state::text FROM shipments WHERE id = ?", String.class, leg.id());
-                return new LegRepair("RESTORED_DELIVERED", now, code, hold);
+                return new LegRepair("RESTORED_DELIVERED", now, ownCode, hold);
             }
             if (!"created".equals(leg.state())) return new LegRepair("ALREADY_PLACED", leg.state(), code,
                 raw != null && exchangeStateInterpreter.isOnHold(raw)
@@ -1093,12 +1107,25 @@ public class BostaWebhookJob implements com.traceability.inventory.ExchangeLegAd
         });
     }
 
-    /** The stored raw Bosta updated last (updatedAt, ISO text), else whichever parses. */
-    private JsonNode newerRaw(String a, String b) {
-        JsonNode x = parse(a), y = parse(b);
-        if (x == null) return y;
-        if (y == null) return x;
-        return x.path("updatedAt").asText("").compareTo(y.path("updatedAt").asText("")) >= 0 ? x : y;
+    /** The stored raw Bosta updated last, else whichever parses — {@link #newer}. */
+    private JsonNode newerRaw(String shipmentsRaw, String exchangesRaw) {
+        return newer(parse(shipmentsRaw), parse(exchangesRaw));
+    }
+
+    /**
+     * Which of the leg's stored payload and the exchanges snapshot Bosta updated last. 2026-12-03: real instants,
+     * never text — Bosta's v0 updatedAt is a JS date ("Sat Nov 21 2026 21:45:25 GMT+0000 (…)"), which sorts by
+     * weekday as text (prod 7691061285 picked a 5 Nov snapshot over the 21 Nov payload). Parsed by
+     * {@link PreConnectDeliveryFilter#parseBostaTime} (THE Bosta time parser). When either side can't be read, or they
+     * are equal, the shipments payload wins.
+     */
+    static JsonNode newer(JsonNode shipments, JsonNode exchanges) {
+        if (shipments == null) return exchanges;
+        if (exchanges == null) return shipments;
+        java.time.Instant is = PreConnectDeliveryFilter.parseBostaTime(shipments.path("updatedAt").asText(null));
+        java.time.Instant ie = PreConnectDeliveryFilter.parseBostaTime(exchanges.path("updatedAt").asText(null));
+        if (is == null || ie == null) return shipments;
+        return ie.isAfter(is) ? exchanges : shipments;
     }
 
     private JsonNode parse(String json) {

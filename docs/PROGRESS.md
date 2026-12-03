@@ -17,6 +17,16 @@
   - Pre-merge prod checks (read-only, 2026-12-03):
     - First alert run: 2 legs (Dolt.eg 7691061285, BROEK 2613051320).
     - Detector time: BROEK 489 ms, storm-eg 351 ms.
+  - **Post-deploy bug (2026-12-03 13:08 apply):**
+    - `newerRaw` compared Bosta's JS-date `updatedAt` as text, so the repair picked 7691061285's 5 Nov exchanges snapshot (code 10) over its own 21 Nov on-hold payload.
+    - The apply then wrote that snapshot over `shipments.raw` and set `provider_state` to 10.
+    - Internal state is delivered and no piece moved.
+    - The `exchange_return_refused` alert had already fired for both tenants (13:02 / 13:03). Since the apply, Dolt.eg's alert has dropped off the list.
+    - **Fix on `fix/bosta-exchange-raw-order` (not merged):**
+      - The restore uses only the leg's own payload and keeps `provider_state`.
+      - `newer()` compares real instants via `PreConnectDeliveryFilter.parseBostaTime`.
+      - Tests: `BostaExchangeRawOrderTest` (r1, r1b, r3) and `BostaRawNewerTest` (r2).
+    - Audit: 7691061285 is the only affected leg. It self-heals through the settlement refresh, at the first :23 UTC run after 2026-12-04 13:08 Cairo.
 - Reconcile custody query takes up to 75 s.
 - Portal serves a stale bundle after a deploy.
 - Area guess can pick a district from the wrong city.
