@@ -252,6 +252,14 @@ public class FactoryReceivingService {
         return labelCodes.codesPdf(List.of(codeId));
     }
 
+    /** Kashier S6b — the piece-limit check at finalize. Optional: a hand-built service (tests) has none. */
+    private com.traceability.billing.entitlements.EntitlementGuard entitlementGuard;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setEntitlementGuard(com.traceability.billing.entitlements.EntitlementGuard entitlementGuard) {
+        this.entitlementGuard = entitlementGuard;
+    }
+
     // ── finalize ──────────────────────────────────────────────────────────────
 
     /**
@@ -296,6 +304,13 @@ public class FactoryReceivingService {
             if (!"issued".equals(s.get("status"))) changed.add(Map.of("code", s.get("code"), "status", s.get("status")));
         }
         if (!changed.isEmpty()) throw LabelCodeException.factoryCodesChanged(changed);
+
+        // Kashier S6b — the piece limit (run → receipt → the tenant's piece-limit lock, then the live count). Past it →
+        // 409 PIECE_LIMIT_REACHED; the session and its staged scans stay as they were.
+        if (entitlementGuard != null) {
+            entitlementGuard.checkPieces(tenantId,
+                com.traceability.billing.entitlements.EntitlementGuard.FACTORY_RECEIVING_FINALIZE, scans.size());
+        }
 
         // 4. receipt_lines (variant × pieces) — the session view, piece list and Shopify map read them unchanged.
         Map<UUID, Integer> perVariant = new LinkedHashMap<>();

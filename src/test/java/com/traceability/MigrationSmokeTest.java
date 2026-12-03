@@ -117,8 +117,8 @@ class MigrationSmokeTest {
                 .as("Flyway migrations must succeed")
                 .isTrue();
         assertThat(result.migrationsExecuted)
-                .as("all migrations V1–V264 must execute (V38 was never used — 263 files, not 264)")
-                .isEqualTo(263);
+                .as("all migrations V1–V265 must execute (V38 was never used — 264 files, not 265)")
+                .isEqualTo(264);
 
         try (Connection conn = DriverManager.getConnection(
                 POSTGRES.getJdbcUrl(),

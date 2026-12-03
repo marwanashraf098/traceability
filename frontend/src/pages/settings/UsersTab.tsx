@@ -1,6 +1,7 @@
 import { useState, useEffect, FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { listUsers, createUser, updateUser, deactivateUser, getRoleFromToken, logoutAllDevices, User } from '../../api'
+import { listUsers, createUser, updateUser, deactivateUser, getRoleFromToken, logoutAllDevices, User,
+  ServerMessageError } from '../../api'
 import { useNavigate } from 'react-router-dom'
 import { clearAccessToken } from '../../auth'
 import { Modal, Button } from '../../components/ui'
@@ -110,7 +111,7 @@ function CreateUserModal({
   onCreated: () => void
   onClose: () => void
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [name,     setName]     = useState('')
   const [email,    setEmail]    = useState('')
   const [role,     setRole]     = useState('worker')
@@ -153,7 +154,9 @@ function CreateUserModal({
       onClose()
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : ''
-      if (msg.includes('403')) setError(t('users.create.errors.forbidden'))
+      // Kashier S6b — the plan's user limit: the server's message, as sent.
+      if (err instanceof ServerMessageError) setError(err.messageFor(i18n.language))
+      else if (msg.includes('403')) setError(t('users.create.errors.forbidden'))
       else if (msg.includes('409')) setError(t('users.create.errors.emailTaken'))
       else setError(t('users.create.errors.generic'))
     } finally {

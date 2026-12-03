@@ -38,8 +38,46 @@ function SyncBadge({ status, error }: { status: string; error?: string | null })
   )
 }
 
+/** Kashier S6b — a coded refusal's message in the UI language (LOCATION_LIMIT_REACHED, LOCATION_NOT_EMPTY, …). */
+async function serverMessage(res: Response, lang: string): Promise<string | null> {
+  const body = await res.json().catch(() => null) as { message_en?: string; message_ar?: string; detail?: string } | null
+  return (lang === 'ar' ? body?.message_ar : body?.message_en) || body?.detail || null
+}
+
+/**
+ * Kashier S6b — "Archive" (owner / manager): only a location with no pieces in stock and no open transfer to it; never
+ * the main warehouse or the default location. An archived location no longer counts toward the plan's location limit.
+ */
+function ArchiveButton({ loc, onArchived }: { loc: Location; onArchived: () => void }) {
+  const { t, i18n } = useTranslation()
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  if (loc.is_fulfillment || loc.is_default) return null
+  async function archive() {
+    setBusy(true); setErr(null)
+    try {
+      const res = await fetch(`/api/v1/locations/${loc.id}/archive`, { method: 'POST', headers: authHeaders() })
+      if (!res.ok) { setErr(await serverMessage(res, i18n.language) ?? t('common.error')); return }
+      onArchived()
+    } catch {
+      setErr(t('common.error'))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div>
+      <button type="button" onClick={archive} disabled={busy} className="btn btn-ghost text-small"
+        data-testid={`archive-${loc.id}`}>
+        {t('locations.archive')}
+      </button>
+      {err && <p className="text-xs text-danger mt-0.5 max-w-xs" role="alert" data-testid={`archive-error-${loc.id}`}>{err}</p>}
+    </div>
+  )
+}
+
 function CreateForm({ onCreated }: { onCreated: () => void }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [name, setName]   = useState('')
   const [busy, setBusy]   = useState(false)
   const [err,  setErr]    = useState<string | null>(null)
@@ -57,8 +95,7 @@ function CreateForm({ onCreated }: { onCreated: () => void }) {
         body:    JSON.stringify({ name: name.trim() }),
       })
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}))
-        throw new Error(data.detail ?? res.statusText)
+        throw new Error(await serverMessage(res, i18n.language) ?? res.statusText)
       }
       setName('')
       setOpen(false)
@@ -90,7 +127,7 @@ function CreateForm({ onCreated }: { onCreated: () => void }) {
         autoFocus
         disabled={busy}
       />
-      {err && <p className="text-xs text-danger">{err}</p>}
+      {err && <p className="text-xs text-danger" role="alert" data-testid="location-create-error">{err}</p>}
       <div className="flex gap-2">
         <button type="submit" disabled={busy || !name.trim()} className="btn btn-brand text-small">
           {busy ? t('common.loading') : t('locations.create')}
@@ -201,6 +238,7 @@ export default function LocationsTab() {
                 <th className="tbl-header text-start">{t('locations.col.shopifyId')}</th>
                 <th className="tbl-header text-start">{t('locations.col.syncedAt')}</th>
                 <th className="tbl-header text-start">{t('locations.syncMode.label')}</th>
+                <th className="tbl-header text-start"><span className="sr-only">{t('locations.archive')}</span></th>
               </tr>
             </thead>
             <tbody>
@@ -233,6 +271,9 @@ export default function LocationsTab() {
                   <td className="tbl-cell">
                     <SyncModeSelect loc={loc} onSaved={mode =>
                       setLocations(prev => prev.map(l => l.id === loc.id ? { ...l, shopify_sync_mode: mode } : l))} />
+                  </td>
+                  <td className="tbl-cell">
+                    <ArchiveButton loc={loc} onArchived={load} />
                   </td>
                 </tr>
               ))}

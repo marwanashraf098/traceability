@@ -41,6 +41,7 @@ public final class BillingNoticeEmail {
             case "payment_failed" -> paymentFailed(prefix, payload, test, now, billingUrl);
             case "downgraded" -> downgraded(prefix, payload, test, billingUrl);
             case "card_expiring" -> cardExpiring(prefix, payload, test, billingUrl);
+            case "limit_80", "limit_100" -> planLimit(prefix, "limit_100".equals(kind), payload, test, billingUrl);
             default -> throw new IllegalArgumentException("unknown notice kind");
         };
     }
@@ -140,6 +141,52 @@ public final class BillingNoticeEmail {
                 "The card we renew your Traced subscription with expires before your next renewal date.",
                 "If the renewal doesn't go through, you can pay with another card from Settings → Billing.", en,
                 null, null, url));
+    }
+
+    /** Kashier S6b — 80 % / 100 % of a plan limit (payload: dimension, used, limit, plan_code). */
+    private static Rendered planLimit(String prefix, boolean full, JsonNode p, boolean test, String url) {
+        String subject = prefix + (full
+                ? "وصلت إلى حد باقتك / You've reached your plan limit"
+                : "اقتربت من حد باقتك / You're close to your plan limit");
+        String dim = text(p, "dimension");
+        long used = p.path("used").asLong(0);
+        long limit = p.path("limit").asLong(0);
+        String plan = ReceiptFormat.planName(text(p, "plan_code"));
+        String whatEn = switch (dim) {
+            case "pieces" -> "Pieces in stock";
+            case "users" -> "Users";
+            case "locations" -> "Locations";
+            default -> dim;
+        };
+        String whatAr = switch (dim) {
+            case "pieces" -> "القطع في المخزون";
+            case "users" -> "المستخدمون";
+            case "locations" -> "المواقع";
+            default -> dim;
+        };
+        List<String[]> ar = new ArrayList<>();
+        List<String[]> en = new ArrayList<>();
+        if (!plan.isEmpty()) {
+            ar.add(row("الباقة", "Traced " + plan));
+            en.add(row("Plan", "Traced " + plan));
+        }
+        ar.add(row(whatAr, used + " / " + limit));
+        en.add(row(whatEn, used + " of " + limit));
+        String nextAr = full
+                ? "لن تتمكن من إضافة المزيد حتى تقوم بترقية باقتك. كل ما هو موجود بالفعل يعمل كالمعتاد — التغليف والمرتجعات والنقل لا تتوقف."
+                : "عند الوصول إلى الحد لن تتمكن من إضافة المزيد. يمكنك الترقية في أي وقت من الإعدادات ← الفوترة.";
+        String nextEn = full
+                ? "You can't add more until you upgrade your plan. Everything already in Traced keeps working — packing, "
+                        + "returns and transfers never stop."
+                : "Once you reach the limit you won't be able to add more. You can upgrade any time from Settings → Billing.";
+        return new Rendered(subject, page(subject, test,
+                full ? "وصلت إلى حد باقتك" : "اقتربت من حد باقتك",
+                full ? "وصل استخدامك إلى الحد الذي تسمح به باقتك." : "استخدمت 80% أو أكثر مما تسمح به باقتك.",
+                nextAr, ar,
+                full ? "You've reached your plan limit" : "You're close to your plan limit",
+                full ? "Your usage has reached what your plan allows." : "You've used 80% or more of what your plan allows.",
+                nextEn, en,
+                "ترقية الباقة", "Upgrade your plan", url));
     }
 
     // ── downgrade wording ──────────────────────────────────────────────────────

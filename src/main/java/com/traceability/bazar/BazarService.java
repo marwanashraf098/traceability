@@ -49,6 +49,14 @@ public class BazarService {
     /** U1d: whether Main reconcile writes for the tenant's store — Keep showing online needs it. */
     private com.traceability.inventory.MainReconcileService reconcile;
 
+    /** Kashier S6b — Bazar POS in the plan + the location limit. Optional: a hand-built service (tests) has none. */
+    private com.traceability.billing.entitlements.EntitlementGuard entitlementGuard;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setEntitlementGuard(com.traceability.billing.entitlements.EntitlementGuard entitlementGuard) {
+        this.entitlementGuard = entitlementGuard;
+    }
+
     public BazarService(JdbcTemplate jdbc, TransferService transfers, BazarCatalogService catalogs) {
         this.jdbc      = jdbc;
         this.transfers = transfers;
@@ -92,6 +100,11 @@ public class BazarService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Map<String, Object> create(CreateEvent req, UUID actorUserId) {
         UUID tenantId = requireEnabled();
+        // Kashier S6b — a NEW bazar needs Bazar POS in the plan (Pro / Max): 404 FEATURE_NOT_IN_PLAN otherwise.
+        if (entitlementGuard != null) {
+            entitlementGuard.requireFeature(tenantId,
+                com.traceability.billing.entitlements.Entitlements.FEATURE_BAZAR_POS, "bazar_event_create");
+        }
 
         String mode = req.shopifySyncMode() == null ? BazarOnlineStock.REMOVE : req.shopifySyncMode();
         if (!BazarOnlineStock.MODES.contains(mode)) throw BazarOnlineStock.invalidMode();
@@ -135,8 +148,8 @@ public class BazarService {
             // FOR UPDATE: the chosen mode is written onto the location; the Settings switch waits for this create.
             List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT type::text AS type, is_fulfillment, shopify_location_id, shopify_sync_mode " +
-                "FROM locations WHERE id = ? AND tenant_id = ? FOR UPDATE", locationId, tenantId);
-            if (rows.isEmpty()) {
+                "FROM locations WHERE id = ? AND tenant_id = ? AND archived_at IS NULL FOR UPDATE", locationId, tenantId);
+            if (rows.isEmpty()) {   // Kashier S6b: an archived location (V265) can't host a bazar
                 throw new BazarException(BazarException.Code.BAZAR_LOCATION_NOT_FOUND,
                     "Location not found.", "لم يتم العثور على الموقع.", HttpStatus.UNPROCESSABLE_ENTITY);
             }
@@ -158,6 +171,11 @@ public class BazarService {
         String name = locationName.trim();
         if (name.length() < 3) {
             throw invalid("Location name must be at least 3 characters.", "يجب أن يتكون اسم الموقع من 3 أحرف على الأقل.");
+        }
+        // Kashier S6b — a new bazar location counts against the plan's location limit (409 LOCATION_LIMIT_REACHED).
+        if (entitlementGuard != null) {
+            entitlementGuard.checkLocations(tenantId,
+                com.traceability.billing.entitlements.EntitlementGuard.BAZAR_LOCATION_CREATE);
         }
         Integer taken = jdbc.queryForObject(
             "SELECT COUNT(*) FROM locations WHERE tenant_id = ? AND lower(trim(name)) = lower(?)",
@@ -379,6 +397,11 @@ public class BazarService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Map<String, Object> start(UUID eventId, UUID actorUserId) {
         UUID tenantId = requireEnabled();
+        // Kashier S6b — starting a planned bazar is a new event's days: Bazar POS in the plan. A live one runs on.
+        if (entitlementGuard != null) {
+            entitlementGuard.requireFeature(tenantId,
+                com.traceability.billing.entitlements.Entitlements.FEATURE_BAZAR_POS, "bazar_event_start");
+        }
         Map<String, Object> ev = event(tenantId, eventId, true);
         if (!"draft".equals(ev.get("status"))) throw notDraft();
         String transferStatus = jdbc.queryForObject(

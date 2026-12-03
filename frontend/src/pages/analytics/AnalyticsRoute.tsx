@@ -9,6 +9,7 @@ import ProductsPage from './ProductsPage'
 import StockPage from './StockPage'
 import CustomersPage from './CustomersPage'
 import { AnalyticsDrawers } from './drawers'
+import { useCapabilities } from '../../capabilities'
 
 /**
  * /analytics/:page — lazy-loaded from App.tsx so analytics code stays out of the main bundle.
@@ -17,6 +18,9 @@ import { AnalyticsDrawers } from './drawers'
 export default function AnalyticsRoute() {
   const { page } = useParams()
   const { search } = useLocation()
+  // Kashier S6b — Analytics isn't in the plan (Free / Plus while limits are enforced): leave for the overview.
+  const caps = useCapabilities()
+  if (!caps.planFeatures.analytics) return <Navigate to="/overview" replace />
   if (!page || !isReadyPage(page)) return <Navigate to={`/analytics/summary${search}`} replace />
   const body = page === 'summary' ? <SummaryPage />
     : page === 'revenue' ? <RevenuePage />

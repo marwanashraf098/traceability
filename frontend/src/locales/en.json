@@ -3912,7 +3912,8 @@
       "leave": "Leave Shopify unchanged",
       "help": "When you send stock to a location set to “Remove from Shopify”, Traced lowers your main warehouse in Shopify and adds it back when it returns.",
       "mainNa": "Always counted in Shopify"
-    }
+    },
+    "archive": "Archive"
   },
   "shopifyInventory": {
     "title": "Shopify Inventory Sync",
@@ -8376,5 +8377,25 @@
       "support": "Questions? Reach us at {{contact}}.",
       "gotIt": "Got it"
     }
+  },
+  "planLimits": {
+    "dimension": {
+      "pieces": "Pieces in stock",
+      "users": "Users",
+      "locations": "Locations"
+    },
+    "bar": {
+      "restricted": "You're over the Free plan's limits — upgrade, or choose what to keep.",
+      "limit_100": "You've reached your plan's limit.",
+      "limit_80": "You're close to your plan's limit.",
+      "usage": "{{what}}: {{used}} of {{limit}}.",
+      "upgrade": "Upgrade"
+    },
+    "usage": {
+      "title": "Usage",
+      "of": "{{used}} of {{limit}}",
+      "unlimited": "{{used}} · Unlimited"
+    },
+    "receivingWarning": "This receipt would take you past your plan's limit of {{limit}} pieces ({{counted}} now + {{adding}} here). Finishing it will be refused unless you receive fewer or upgrade."
   }
 }

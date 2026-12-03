@@ -78,8 +78,13 @@ public class ReceivingController {
             @PathVariable UUID sessionId,
             @RequestBody AddLineRequest req) {
         UUID lineId = receiving.addLine(sessionId, UUID.fromString(req.variantId()), req.quantity(), req.returnSource());
+        // Kashier S6b — a warning only (present when the receipt would pass the plan's piece limit; finalize decides).
+        Map<String, Object> warning = receiving.pieceLimitWarning(sessionId);
+        if (warning == null) {
+            return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("lineId", lineId.toString()));
+        }
         return ResponseEntity.status(HttpStatus.CREATED)
-            .body(Map.of("lineId", lineId.toString()));
+            .body(Map.of("lineId", lineId.toString(), "pieceLimitWarning", warning));
     }
 
     @PutMapping("/sessions/{sessionId}/lines/{lineId}")

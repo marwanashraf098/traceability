@@ -220,8 +220,9 @@ public class TransferService {
         // tenant-scoped SELECT, tenant A could create a transfer whose destination is
         // tenant B's location row (any FK-satisfying uuid), a genuine cross-tenant leak,
         // not just bad input hygiene.
+        // Kashier S6b: an archived location (V265) is not a destination — it holds no counted piece.
         List<Map<String, Object>> destRows = jdbc.queryForList(
-            "SELECT is_fulfillment FROM locations WHERE id = ? AND tenant_id = ?",
+            "SELECT is_fulfillment FROM locations WHERE id = ? AND tenant_id = ? AND archived_at IS NULL",
             destinationLocationId, tenantId);
         if (destRows.isEmpty()) {
             throw new TransferException(TransferException.Code.TRANSFER_DESTINATION_NOT_FOUND,

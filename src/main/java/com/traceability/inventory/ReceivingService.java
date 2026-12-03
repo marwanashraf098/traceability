@@ -38,6 +38,14 @@ public class ReceivingService {
         this.factoryReceiving = factoryReceiving;
     }
 
+    /** Kashier S6b — the piece-limit check at finalize. Optional: a hand-built service (tests) has none → no check. */
+    private com.traceability.billing.entitlements.EntitlementGuard entitlementGuard;
+
+    @Autowired(required = false)
+    void setEntitlementGuard(com.traceability.billing.entitlements.EntitlementGuard entitlementGuard) {
+        this.entitlementGuard = entitlementGuard;
+    }
+
     // ── Create ──────────────────────────────────────────────────────────────
 
     @Transactional
@@ -92,6 +100,12 @@ public class ReceivingService {
             if (!isMainWarehouse(locationId, tenantId)) throw LabelCodeException.factoryMainWarehouseOnly();
             if (supplierName == null || supplierName.isBlank()) supplierName = (String) run.get("factory_name");
             if (reference == null || reference.isBlank()) reference = (String) run.get("reference");
+        }
+        // Kashier S6b — an archived location holds no counted pieces and never receives any.
+        if (locationId != null && Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM locations WHERE id = ? AND tenant_id = ? AND archived_at IS NOT NULL)",
+                Boolean.class, locationId, tenantId))) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "This location is archived");
         }
         UUID id = UUID.randomUUID();
         jdbc.update(
@@ -152,6 +166,21 @@ public class ReceivingService {
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
             id, tenantId, sessionId, variantId, quantity, orderId, returnSource);
         return id;
+    }
+
+    /**
+     * Kashier S6b — the line warning (never a refusal: the finalize decides): {code, limit, counted, adding, remaining,
+     * refusing} when this open receipt's units (lines bringing back a return left out) would pass the piece limit,
+     * else null.
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Object> pieceLimitWarning(UUID sessionId) {
+        if (entitlementGuard == null) return null;
+        UUID tenantId = TenantContext.require();
+        Integer adding = jdbc.queryForObject(
+            "SELECT COALESCE(SUM(quantity), 0)::int FROM receipt_lines " +
+            "WHERE receipt_id = ? AND tenant_id = ? AND return_order_id IS NULL", Integer.class, sessionId, tenantId);
+        return entitlementGuard.pieceWarning(tenantId, adding == null ? 0 : adding);
     }
 
     /** What a Return To Receive alert brings back: its order and the variant(s) the line may be. */
@@ -335,6 +364,19 @@ public class ReceivingService {
         if (lines.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
                 "Session has no lines — add items before finalizing");
+        }
+
+        // Kashier S6b — the piece limit, before any piece is created: the tenant's piece-limit lock (held to commit, so
+        // two finalizes count one after the other) + the live count. Past the limit → 409 PIECE_LIMIT_REACHED and the
+        // receipt stays open. A line bringing back a return (return_source) is never counted as adding — returns may
+        // push a tenant over its limit.
+        if (entitlementGuard != null) {
+            int adding = 0;
+            for (Map<String, Object> line : lines) {
+                if (line.get("return_order_id") == null) adding += (Integer) line.get("quantity");
+            }
+            entitlementGuard.checkPieces(tenantId,
+                com.traceability.billing.entitlements.EntitlementGuard.RECEIVING_FINALIZE, adding);
         }
 
         // Build one ReceiveSpec per unit.

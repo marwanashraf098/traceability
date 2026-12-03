@@ -1,0 +1,95 @@
+package com.traceability.billing.entitlements;
+
+import com.traceability.ApiException;
+import org.springframework.http.HttpStatus;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * Kashier S6b — a refused "add" or a feature not in the plan: {code, message_en, message_ar, details}
+ * (ApiExceptionHandler). The limit codes carry {@code details = {dimension, limit, counted, adding, remaining}}.
+ */
+public class EntitlementException extends ApiException {
+
+    public enum Code {
+        PIECE_LIMIT_REACHED, USER_LIMIT_REACHED, LOCATION_LIMIT_REACHED, FEATURE_NOT_IN_PLAN,
+        LOCATION_NOT_EMPTY, LOCATION_CANNOT_BE_ARCHIVED, LOCATION_NOT_FOUND
+    }
+
+    private final Code code;
+    private final Map<String, Object> details;
+
+    private EntitlementException(Code code, String en, String ar, HttpStatus status, Map<String, Object> details) {
+        super(code.name(), en, ar, status);
+        this.code = code;
+        this.details = details;
+    }
+
+    public Code code() { return code; }
+
+    /** Null when there are none. */
+    public Map<String, Object> details() { return details; }
+
+    static EntitlementException limit(String dimension, int limit, long counted, int adding) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("dimension", dimension);
+        d.put("limit", limit);
+        d.put("counted", counted);
+        d.put("adding", adding);
+        d.put("remaining", Math.max(0, limit - counted));
+        return switch (dimension) {
+            case PlanUsage.PIECES -> new EntitlementException(Code.PIECE_LIMIT_REACHED,
+                "This would take you past your plan's limit of " + limit + " pieces (" + counted + " now + " + adding
+                    + " in this receipt). Receive fewer pieces, or upgrade your plan.",
+                "هذا سيتجاوز حد باقتك وهو " + limit + " قطعة (" + counted + " الآن + " + adding
+                    + " في هذا الاستلام). استلم قطعًا أقل أو قم بترقية باقتك.",
+                HttpStatus.CONFLICT, d);
+            case PlanUsage.USERS -> new EntitlementException(Code.USER_LIMIT_REACHED,
+                "Your plan allows " + limit + (limit == 1 ? " user" : " users")
+                    + ". Upgrade your plan to add another.",
+                "باقتك تسمح بـ " + limit + " مستخدم. قم بترقية باقتك لإضافة مستخدم آخر.",
+                HttpStatus.CONFLICT, d);
+            case PlanUsage.LOCATIONS -> new EntitlementException(Code.LOCATION_LIMIT_REACHED,
+                "Your plan allows " + limit + (limit == 1 ? " location" : " locations")
+                    + ". Archive a location you no longer use, or upgrade your plan.",
+                "باقتك تسمح بـ " + limit + " موقع. أرشف موقعًا لم تعد تستخدمه أو قم بترقية باقتك.",
+                HttpStatus.CONFLICT, d);
+            default -> throw new IllegalArgumentException("unknown dimension");
+        };
+    }
+
+    /** A feature the plan doesn't include: 404, like a path that isn't there. */
+    static EntitlementException featureNotInPlan() {
+        return new EntitlementException(Code.FEATURE_NOT_IN_PLAN,
+            "This isn't part of your plan.", "هذه الميزة ليست ضمن باقتك.", HttpStatus.NOT_FOUND, null);
+    }
+
+    public static EntitlementException locationNotEmpty(long pieces, long openTransfers) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("pieces", pieces);
+        d.put("openTransfers", openTransfers);
+        if (pieces == 0) {
+            return new EntitlementException(Code.LOCATION_NOT_EMPTY,
+                "A transfer to this location is still open. Close or cancel it before archiving the location.",
+                "ما زال هناك نقل مفتوح إلى هذا الموقع. أغلقه أو ألغِه قبل أرشفة الموقع.",
+                HttpStatus.CONFLICT, d);
+        }
+        return new EntitlementException(Code.LOCATION_NOT_EMPTY,
+            "This location still has " + pieces + (pieces == 1 ? " piece" : " pieces")
+                + ". Move them or write them off before archiving it.",
+            "هذا الموقع ما زال به " + pieces + " قطعة. انقلها أو اشطبها قبل أرشفة الموقع.",
+            HttpStatus.CONFLICT, d);
+    }
+
+    public static EntitlementException cannotArchiveMain() {
+        return new EntitlementException(Code.LOCATION_CANNOT_BE_ARCHIVED,
+            "Your main warehouse and your default location can't be archived.",
+            "لا يمكن أرشفة المستودع الرئيسي أو الموقع الافتراضي.", HttpStatus.CONFLICT, null);
+    }
+
+    public static EntitlementException locationNotFound() {
+        return new EntitlementException(Code.LOCATION_NOT_FOUND,
+            "Location not found.", "لم يتم العثور على الموقع.", HttpStatus.NOT_FOUND, null);
+    }
+}

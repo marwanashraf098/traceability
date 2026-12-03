@@ -12,6 +12,7 @@ import { ArrowLeft } from 'lucide-react'
 import ReceivingModeCards, { type ReceivingMode } from './receiving/ReceivingModeCards'
 
 import { getAccessToken } from '../auth'
+import i18n from '../i18n'
 import { authFetch, getRoleFromToken, getLabelSettings, getLabelRuns } from '../api'
 import type { FactoryProgress, LabelRunSummary } from '../api'
 import PutAwayListButton from './putaway/PutAwayListButton'
@@ -32,8 +33,10 @@ export async function api<T>(path: string, opts: RequestInit = {}): Promise<T> {
     // (ACCESS_DENIED + granted authorities) is not meant for display. Business
     // exceptions carry a message_en field (ApiExceptionHandler); anything else
     // falls back to a generic HTTP-status message.
-    const body = await res.json().catch(() => null) as { message_en?: string } | null
-    throw new Error(body?.message_en || `HTTP ${res.status}`)
+    const body = await res.json().catch(() => null) as { message_en?: string; message_ar?: string } | null
+    // Kashier S6b: the coded refusals (PIECE_LIMIT_REACHED, …) carry both languages — show the UI's.
+    const ar = i18n.language?.startsWith('ar') ? body?.message_ar : undefined
+    throw new Error(ar || body?.message_en || `HTTP ${res.status}`)
   }
   // PUT/DELETE on lines return 204 with NO body (ReceivingController.updateLine/
   // deleteLine are @ResponseStatus(NO_CONTENT) void methods) — calling .json() on

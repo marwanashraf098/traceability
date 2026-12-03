@@ -127,6 +127,13 @@ traced:
     signup-enabled: ${BAZAR_SIGNUP_ENABLED:false}
   # Shown in the paid plans popup ("Questions? Reach us at …") only when set.
   support-contact: ${TRACED_SUPPORT_CONTACT:}
+  # Kashier S6b — plan limits (EntitlementSettings). Only where billing is on for the tenant. Refusals need enforced
+  # AND not dry run; dry run logs "entitlement WOULD BLOCK …" and refuses nothing. Notices = the owner's 80 % / 100 %
+  # banner + emails (daily 09:45 Cairo).
+  entitlements:
+    enforced: ${TRACED_ENTITLEMENTS_ENFORCED:false}
+    dry-run: ${TRACED_ENTITLEMENTS_DRY_RUN:true}
+    notices-enabled: ${TRACED_ENTITLEMENTS_NOTICES_ENABLED:false}
   # Kashier billing (BillingRollout): TRACED_BILLING_ENABLED=true turns billing on for every tenant; TRACED_BILLING_TENANTS
   # (comma-separated tenant ids) turns it on for those only. Both empty / false = off everywhere (S1: nothing reads it).
   billing:

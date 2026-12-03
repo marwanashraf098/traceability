@@ -35,6 +35,11 @@ export interface Capabilities {
   shopifyConnected: boolean
   /** Kashier S4 — Settings › Billing (owner, and billing on for this tenant — backend BillingRollout). */
   billing: boolean
+  /**
+   * Kashier S6b — the plan's features (both true unless /me's planFeatures says otherwise: limits enforced and the plan
+   * lacks it). analytics false = no Analytics nav / pages; bazarPos false = no "New bazar".
+   */
+  planFeatures: { analytics: boolean; bazarPos: boolean }
 }
 
 export interface BazarLive {
@@ -63,7 +68,13 @@ function parseBazarLive(v: unknown): BazarLive | null {
 
 const NONE: Capabilities = { scanHelpers: false, demoMode: false, genericCourier: false, flexibleLabeling: false, places: false,
                              placesEnabled: false, bazar: false, bazarLive: null, bazarSetup: false,
-                             shopifyConnected: false, billing: false }
+                             shopifyConnected: false, billing: false,
+                             planFeatures: { analytics: true, bazarPos: true } }
+
+function parsePlanFeatures(v: unknown): Capabilities['planFeatures'] {
+  const o = v && typeof v === 'object' ? v as Record<string, unknown> : {}
+  return { analytics: o.analytics !== false, bazarPos: o.bazarPos !== false }
+}
 
 let cache: { token: string; promise: Promise<Capabilities> } | null = null
 
@@ -74,7 +85,7 @@ export function loadCapabilities(): Promise<Capabilities> {
     const promise = request<{ scanHelpers?: unknown; demoMode?: unknown; genericCourier?: unknown;
                               flexibleLabeling?: unknown; places?: unknown; placesDormant?: unknown;
                               bazar?: unknown; bazarLive?: unknown; bazarSetup?: unknown;
-                              shopifyConnected?: unknown; billing?: unknown } | null>('/me')
+                              shopifyConnected?: unknown; billing?: unknown; planFeatures?: unknown } | null>('/me')
       .then(me => ({ scanHelpers: me?.scanHelpers === true, demoMode: me?.demoMode === true,
                      genericCourier: me?.genericCourier === true,
                      flexibleLabeling: me?.flexibleLabeling === true,
@@ -84,7 +95,8 @@ export function loadCapabilities(): Promise<Capabilities> {
                      bazarLive: me?.bazar === true ? parseBazarLive(me?.bazarLive) : null,
                      bazarSetup: me?.bazar === true && me?.bazarSetup === true,
                      shopifyConnected: me?.bazar === true && me?.bazarSetup === true && me?.shopifyConnected === true,
-                     billing: me?.billing === true }))
+                     billing: me?.billing === true,
+                     planFeatures: parsePlanFeatures(me?.planFeatures) }))
       .catch(() => NONE)
     cache = { token, promise }
   }

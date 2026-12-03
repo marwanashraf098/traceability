@@ -50,6 +50,20 @@ public class UserService {
         this.billingPastDueNotice = billingPastDueNotice;
     }
 
+    /** Kashier S6b — the user-limit check and /me's plan keys. Optional like billingRollout. */
+    private com.traceability.billing.entitlements.EntitlementGuard entitlementGuard;
+    private com.traceability.billing.entitlements.PlanLimitNotices planLimitNotices;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setEntitlementGuard(com.traceability.billing.entitlements.EntitlementGuard entitlementGuard) {
+        this.entitlementGuard = entitlementGuard;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setPlanLimitNotices(com.traceability.billing.entitlements.PlanLimitNotices planLimitNotices) {
+        this.planLimitNotices = planLimitNotices;
+    }
+
     /** Paid plans announcement — /me's {@code paidPlansAnnouncement} key. Optional like billingRollout. */
     private com.traceability.billing.PaidPlansAnnouncement paidPlansAnnouncement;
 
@@ -126,16 +140,29 @@ public class UserService {
         boolean places = com.traceability.places.Places.enabled(jdbc, tenantId);
         self.put("places", places);
         if (places) self.put("placesDormant", !com.traceability.places.Places.anySetUp(jdbc, tenantId));
+        // Kashier S6b — the plan's keys (PlanLimitNotices.forMe: absent unless refusals / limit notices are on for a
+        // billing-on tenant). Bazar POS not in the plan → no Bazar item / wizard, unless a bazar is live (it finishes).
+        com.traceability.billing.entitlements.PlanLimitNotices.Me plan = planLimitNotices == null ? null
+            : planLimitNotices.forMe(tenantId, (String) self.get("role"));
+        if (plan != null && plan.features() != null) {
+            self.put(com.traceability.billing.entitlements.PlanLimitNotices.ME_FEATURES_KEY, plan.features());
+        }
+        if (plan != null && plan.notice() != null) {
+            self.put(com.traceability.billing.entitlements.PlanLimitNotices.ME_NOTICE_KEY, plan.notice());
+        }
+        boolean bazarInPlan = plan == null || plan.features() == null
+            || Boolean.TRUE.equals(plan.features().get("bazarPos"));
         // Bazar POS B6 — the sidebar's Bazar item (bazar) and the phone's landing (bazarLive: the live event the caller's
         // role may sell at). Only sent with bazar on, so an off tenant's /me is unchanged.
-        if (com.traceability.bazar.Bazar.enabled(jdbc, tenantId)) {
+        if (com.traceability.bazar.Bazar.enabled(jdbc, tenantId) && (bazarInPlan || plan.bazarAllowed())) {
             self.put("bazar", true);
             Map<String, Object> live = com.traceability.bazar.Bazar.liveFor(jdbc, tenantId, userId, (String) self.get("role"));
             if (live != null) self.put("bazarLive", live);
             // Bazar B9b / wizard entry — the guided bazar setup is on (BazarSetupService's gate = bazar on): the screens
             // may ask /bazar-setup. Owner / manager only. shopifyConnected (a store that isn't disconnected) rides
             // with it: the "Set up from new stock" buttons stay hidden without one.
-            if (!"worker".equals(self.get("role")) && com.traceability.bazar.BazarSetupService.on(jdbc, tenantId)) {
+            if (!"worker".equals(self.get("role")) && bazarInPlan
+                    && com.traceability.bazar.BazarSetupService.on(jdbc, tenantId)) {
                 self.put("bazarSetup", true);
                 self.put("shopifyConnected", Boolean.TRUE.equals(jdbc.queryForObject(
                     "SELECT EXISTS (SELECT 1 FROM stores WHERE tenant_id = ? AND status <> 'disconnected')",
@@ -209,6 +236,11 @@ public class UserService {
             passwordHash = encoder.encode(password);
         }
 
+        // Kashier S6b — only a NEWLY created user counts against the plan's user limit (active users; a station is
+        // never a user). Past it → 409 USER_LIMIT_REACHED, nothing created.
+        if (entitlementGuard != null) {
+            entitlementGuard.checkUsers(tenantId, com.traceability.billing.entitlements.EntitlementGuard.USER_CREATE);
+        }
         UUID newId = UUID.randomUUID();
         jdbc.update(
             "INSERT INTO users (id, tenant_id, name, email, password_hash, pin_code, role) " +

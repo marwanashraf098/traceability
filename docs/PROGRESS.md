@@ -68,6 +68,59 @@
   - (f) Kashier pending: live non-3DS enablement, webhook IPs, `session_expired` signing recipe, a decline test path,
     the dashboard webhook ("temporarily disabled"; optional — every session carries serverWebhook).
 
+**Kashier billing S6b — plan limits (2026-12-03; branch `feat/kashier-s6b-plan-limits`; MIGRATION V265, free on
+origin/main 81db4a83 and every origin branch on 2026-12-03 — re-check before merge; NOT merged, NOT deployed).** Every
+switch is off / dry run by default: `TRACED_ENTITLEMENTS_ENFORCED` (false), `TRACED_ENTITLEMENTS_DRY_RUN` (true),
+`TRACED_ENTITLEMENTS_NOTICES_ENABLED` (false); all only where BillingRollout is on for the tenant.
+- **Built (approved Step 0 design):** V265 (`locations.archived_at / archived_by` + CHECKs — never the main / default
+  location; `billing_notices` kinds limit_80 / limit_100; `billing_limit_states` (tenant, dimension) level 0/80/100 +
+  epoch, RLS NULLIF, app_user SELECT / INSERT / UPDATE of level, epoch, updated_at). Package `billing.entitlements`:
+  `Entitlements.effective` (the one rule, nested tx, fails open; the one reader of billing_plans limits / features —
+  BillingCheckoutService's plan list now goes through `Entitlements.catalog`), `PlanUsage` (counts; pieces =
+  `PieceStatus.COUNTS_TOWARD_LIMIT` as SQL literals), `EntitlementGuard` (advisory lock `<tenant>:<dimension>-limit` +
+  count; WOULD BLOCK line in dry run), `EntitlementException` (409 / 404 shapes below), `AnalyticsPlanFilter`,
+  `PlanLimitNotices` (/me keys, GET /billing `usage`, the sweep), `PlanUsageSweepJob` (09:45 Cairo). Wired: receiving
+  finalize (normal + factory; return lines never "adding"; addLine's `pieceLimitWarning`), user create, bazar new
+  seller, location create (+ `POST /locations/{id}/archive`, GET /locations hides archived unless
+  `includeArchived=true`), bazar new event / start / new location, archived location refused as receiving / transfer /
+  bazar location. Frontend: owner `PlanLimitBar` (Layout, paid-plans routes), Settings › Billing usage bars
+  ("Unlimited"), Locations Archive + server messages, Users / Receiving show the coded EN / AR message, Analytics nav +
+  route and "New bazar" hidden by /me `planFeatures`.
+- **409 / 404 shapes** (`{code, message_en, message_ar, details}`): PIECE_LIMIT_REACHED / USER_LIMIT_REACHED /
+  LOCATION_LIMIT_REACHED 409 details {dimension, limit, counted, adding, remaining}; FEATURE_NOT_IN_PLAN 404 (analytics
+  filter body `{"code":"FEATURE_NOT_IN_PLAN"}`); LOCATION_NOT_EMPTY 409 {pieces, openTransfers};
+  LOCATION_CANNOT_BE_ARCHIVED 409; LOCATION_NOT_FOUND 404.
+- **Decision for Marawan (made in build, easy to change):** the 80 % / 100 % banner + emails are for PIECES only. Users
+  (1–5) and locations (1–3) are small: a store using its one allowed location would sit at "100 %" for good and be
+  emailed on every crossing. Users / locations are refused at the add (message names the limit), shown in the usage
+  bars, and still raise `restricted` when over. Change = `PlanLimitNotices.NOTICE_DIMENSIONS`.
+- **Interpretations:** "new days hidden" = new bazar event + starting a planned one (404); a live event keeps every
+  per-event endpoint. /me `bazar` stays while a bazar is live. Restricted banner only while refusals are on (dry run
+  shows nothing). Archive also refused while a transfer TO the location is open.
+- **Tests:** PlanLimitsHttpAppUserTest 27 (whole app as app_user: r1 409 + receipt open, r2 two concurrent finalizes at
+  149/150 → one, r2b the lock deterministically, r3 warning, r4 counted statuses, r5 Pro, r6 return lines, e1 before
+  paid start, e2 billing off, e3 demo + review, e4 trial = max, d1 dry run one WOULD BLOCK line, d2 enforced off, u1–u3
+  users (worker once, tablet sign-in 0, bazar existing seller not blocked), l1–l5 locations (archive, cross-tenant 404,
+  worker 403), a1 Analytics 404 Plus / 200 Pro, a2 bazar 404, o1 stock take + transfer while over + restricted, n1–n3
+  notices), PlanLimitPieceStatusTest 3, EntitlementsGuardTest 3 (g1 one reader, g2 the add sites, f1 fails open);
+  frontend billingS6b 9; full frontend 311 files green except the known bazarC1 flake under load (green alone 2/2).
+  Revert checks (each red, restored + touch): lock removed → r2b (r2 alone stayed green — HTTP finalizes don't overlap
+  reliably, hence r2b); finalize check removed → r1; return lines counted → r6; exempt rule removed → e3 red only with
+  BillingRollout's realMerchant also removed (two layers); dry run refusing → d1; archived filter dropped from the count
+  → l3; archive counted-pieces check removed → l2; analytics filter off → a1; sweep re-arm removed → n2; user check
+  removed → u1; bazar feature check → a2; ON_HOLD unclassified → p1 / p2; a second billing_plans limits reader → g1; a
+  guard call in TransferService → g2; effective()'s catch narrowed → f1.
+- **Full suite (mvn clean, 2026-12-03 15:03 Cairo):** 5,621 run, 1 failure + 1 error — ExchangeBackfillTest (known);
+  BazarOnlineStockTest.reset:128 `CannotStubVoidMethodWithReturnValue` naming `pushTransferOut` while stubbing another
+  method (a background thread hit the mock mid-stubbing) — green alone 2/2, S6b doesn't touch the transfer push. NEW
+  flake, not seen before.
+- **Approved test edits (registries, pre-approved):** MigrationSmokeTest V1–V265 (264 files); NotTracedBackfillTest
+  +V265 (209); RecurringJobZonesTest +billing-plan-usage-notices; PortalOrderLeakTest + ShadowOrderLeakTest +POST
+  /api/v1/locations/{id}/archive. No other existing test edited (LocationController keeps a no-arg `list()` for
+  TracedMarketShippingTest / TracedShippingModelTest).
+- **Next:** S7 (the "choose what to keep" picker, plan changes). Before turning enforcement on: dry run in prod and
+  read the WOULD BLOCK lines per tenant.
+
 **Kashier billing S6a — failed payments (2026-12-03; branch `feat/kashier-s6a-failed-payments`; MIGRATION V264,
 free on origin/main 743f98c0 and every origin branch on 2026-12-03 — re-check before merge; committed d2eec07f and
 REBASED onto origin/main 743f98c0; NOT merged, NOT deployed).** Every new switch

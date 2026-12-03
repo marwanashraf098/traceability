@@ -371,7 +371,8 @@ export default function Sidebar({ role, me, navOpen, onCloseNav, notOpened = nul
   const [collapsed, toggleCollapsed] = useSidebarCollapsed(!isWorker)
   const { bind, node: tipNode } = useRailTip(collapsed)
 
-  const hasSwitch = role === 'owner' && analyticsEnabled()
+  // Kashier S6b — the plan's Analytics (Pro / Max) inside the build-time switch, which stays the outer one.
+  const hasSwitch = role === 'owner' && analyticsEnabled() && caps.planFeatures.analytics
   const mode: Mode = hasSwitch ? routeMode(pathname) : 'operations'
   const carry = mode === 'analytics' ? sharedSearch(new URLSearchParams(search)) : ''
 

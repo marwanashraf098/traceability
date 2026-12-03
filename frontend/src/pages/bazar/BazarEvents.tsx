@@ -70,6 +70,7 @@ export default function BazarEvents() {
 
   const state = rows ? pickOverview(rows) : null
   const canSetUpFromNewStock = useCanSetUpFromNewStock()
+  const caps = useCapabilities()
 
   return (
     <div className="flex flex-col gap-5 max-w-[1120px]" data-testid="bazar-events" data-state={state?.kind}>
@@ -92,12 +93,15 @@ export default function BazarEvents() {
             <span>{t('bazar.newStock.button')}</span>
           </Link>
         )}
+        {/* Kashier S6b — Bazar POS not in the plan: no new bazar (a live one finishes). */}
+        {caps.planFeatures.bazarPos && (
         <Link to="/bazar/new" aria-label={t('bazar.r1.overview.newBazar')}
           className="inline-flex items-center gap-1.5 h-[42px] px-4 sm:px-[18px] rounded-[10px] bg-trace-blue hover:bg-trace-blue-hover text-white font-semibold text-body">
           <Plus size={16} aria-hidden />
           <span className="hidden sm:inline">{t('bazar.r1.overview.newBazar')}</span>
           <span className="sm:hidden">{t('bazar.r1.overview.newShort')}</span>
         </Link>
+        )}
         </div>
       </div>
 

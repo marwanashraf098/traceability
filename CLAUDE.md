@@ -761,6 +761,36 @@ to plans or checkout. The screen keeps it off station mode and `PAID_PLANS_EXCLU
   dry run by default): attempt stays 'succeeded' + `charged_back_at`; an active subscription → past_due (reason other,
   no Pay now). A webhook read-back naming any operation but pay / refund only alerts ops (`KashierWebhookVerifier`).
 
+**S6b (V265, 2026-12-03) — plan limits, package `billing.entitlements`. Switches off / dry run by default:**
+`TRACED_ENTITLEMENTS_ENFORCED` (false), `TRACED_ENTITLEMENTS_DRY_RUN` (true: logs `entitlement WOULD BLOCK tenant=…
+action=… dimension=… counted=… adding=… limit=…`, refuses nothing), `TRACED_ENTITLEMENTS_NOTICES_ENABLED` (false).
+- **`Entitlements.effective(tenant)` is THE plan answer** (rules in order: not `BillingRollout.includedTenant` →
+  unlimited; BillingRollout off → unlimited; active / past_due → that subscription's (plan_code, interval,
+  plan_version) row; trialing → max; Cairo today < `BillingLaunch.paidStartDate` → unlimited; else free). It runs in a
+  NESTED transaction (savepoint) and FAILS OPEN (unlimited). It is the ONLY reader of `billing_plans.limits / features`
+  (`Entitlements.catalog` for GET /billing's plan list) — `EntitlementsGuardTest.g1`.
+- **Counted:** pieces = `PieceStatus.COUNTS_TOWARD_LIMIT` (available, reserved, packed, awaiting_pickup,
+  return_pending_inspection, damaged, on_hold, out_on_transfer, lost, destroyed; the rest are
+  `NOT_COUNTED_TOWARD_LIMIT`; a new status must join one — `PlanLimitPieceStatusTest`); users = active `users` rows (a
+  station / tablet is never a user); locations = not archived (V265 `locations.archived_at`). `PlanUsage` is the count.
+- **Only "add" actions are checked, only at these sites** (`EntitlementsGuardTest.g2`): receiving finalize (normal +
+  factory; lines bringing back a return are never "adding"), user create, bazar "Add seller" of a NEW user (picking an
+  existing worker never), location create (a re-save of a live name isn't an add), a new bazar location, new bazar
+  event / start (Bazar POS feature). `EntitlementGuard.check` takes `pg_advisory_xact_lock(<tenant>:<dimension>-limit)`
+  then counts — 409 `PIECE_ / USER_ / LOCATION_LIMIT_REACHED` {dimension, limit, counted, adding, remaining}, EN + AR;
+  the receipt stays open. Never checked: packing, returns, pickups, transfers, stock take, found-it, adjustments —
+  returns may push a store over. Shopify's / signup's / setup's own location inserts are never checked.
+- **Features:** Analytics (`AnalyticsPlanFilter`, every `/api/v1/analytics/**`, 404 `FEATURE_NOT_IN_PLAN` before the
+  body; the frontend build flag stays the outer switch) and Bazar POS (new event / start → 404; a live event finishes;
+  /me's `bazar` only while in the plan or a bazar is live). /me `planFeatures` only while refusing and a feature is off.
+- **Archive location:** `POST /locations/{id}/archive` (owner / manager): never the main warehouse / default; refused
+  while a counted piece is there or a transfer to it is open (`LOCATION_NOT_EMPTY`). Archived = out of GET /locations
+  (unless `includeArchived=true`), never a receiving / transfer / bazar location, not counted.
+- **Notices — pieces only** (users / locations limits are 1–5: a one-location store would sit at "100 %" for good):
+  /me `planLimitNotice` (owner): `restricted` (effective Free + over a limit + refusing — any dimension) else, with
+  notices on, limit_80 / limit_100. `PlanUsageSweepJob` (09:45 Cairo) → `billing_notices` limit_80 / limit_100 (key
+  `<dimension>:<epoch>`), re-armed only below 70 % (`billing_limit_states`, written only by `PlanLimitNotices`).
+
 ## Pre-merge checklist
 
 - **Any change to a shared component in `frontend/src/components/ui.tsx`:** run `npm run test:browser` (from

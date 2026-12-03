@@ -177,6 +177,15 @@ public class ApiExceptionHandler {
             .body(new BazarErrorBody(ex.code().name(), ex.messageEn(), ex.messageAr(), ex.details()));
     }
 
+    // Kashier S6b — plan limits: {code, message_en, message_ar, details?} (details = {dimension, limit, counted,
+    // adding, remaining} on the limit codes; absent on FEATURE_NOT_IN_PLAN).
+    @ExceptionHandler(com.traceability.billing.entitlements.EntitlementException.class)
+    ResponseEntity<BazarErrorBody> handleEntitlementException(
+            com.traceability.billing.entitlements.EntitlementException ex) {
+        return ResponseEntity.status(ex.httpStatus())
+            .body(new BazarErrorBody(ex.code().name(), ex.messageEn(), ex.messageAr(), ex.details()));
+    }
+
     record ReturnSessionErrorBody(
             String code,
             @JsonProperty("message_en") String messageEn,

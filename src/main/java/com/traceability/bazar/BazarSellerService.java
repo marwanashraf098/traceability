@@ -47,6 +47,14 @@ public class BazarSellerService {
     private final PasswordEncoder     encoder;
     private final UserService         users;
 
+    /** Kashier S6b — the user-limit check for a NEW seller. Optional: a hand-built service (tests) has none. */
+    private com.traceability.billing.entitlements.EntitlementGuard entitlementGuard;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setEntitlementGuard(com.traceability.billing.entitlements.EntitlementGuard entitlementGuard) {
+        this.entitlementGuard = entitlementGuard;
+    }
+
     public BazarSellerService(JdbcTemplate jdbc, MagicLinkService magicLinks, AuthRepository authRepository,
                               AuditService audit, PasswordEncoder encoder,
                               UserService users) {
@@ -135,6 +143,12 @@ public class BazarSellerService {
                     throw new BazarException(BazarException.Code.BAZAR_INVALID_PHONE,
                         "That phone number doesn't look right.", "رقم الهاتف غير صحيح.", HttpStatus.BAD_REQUEST);
                 }
+            }
+            // Kashier S6b — a NEW user counts against the plan's user limit (picking an existing team member above
+            // never does). Past it → 409 USER_LIMIT_REACHED, nothing created.
+            if (entitlementGuard != null) {
+                entitlementGuard.checkUsers(tenantId,
+                    com.traceability.billing.entitlements.EntitlementGuard.BAZAR_SELLER_CREATE);
             }
             userId = UUID.randomUUID();
             // Always a WORKER, with no PIN yet: they pick one when they open the link (setPin).

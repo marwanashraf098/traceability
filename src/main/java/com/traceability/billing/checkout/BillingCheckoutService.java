@@ -76,6 +76,14 @@ public class BillingCheckoutService {
     private final Duration sessionLength;
     private final BillingRecoverySettings recovery;
 
+    /** Kashier S6b — GET /billing's {@code usage}. Optional: a hand-built service (tests) has none → not sent. */
+    private com.traceability.billing.entitlements.PlanLimitNotices planLimits;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setPlanLimits(com.traceability.billing.entitlements.PlanLimitNotices planLimits) {
+        this.planLimits = planLimits;
+    }
+
     public BillingCheckoutService(KashierProvider provider, BillingKashier kashier, BillingActivationService activation,
                                   JdbcTemplate jdbc, PlatformTransactionManager txm, BillingRecoverySettings recovery,
                                   @Value("${traced.billing.checkout.session-minutes:30}") long sessionMinutes) {
@@ -417,12 +425,9 @@ public class BillingCheckoutService {
                 if (r.get("trial_ends_at") != null) sub.put("trialEndsAt", r.get("trial_ends_at").toString());
             }
             out.put("subscription", sub);
-            out.put("plans", jdbc.queryForList("""
-                    SELECT DISTINCT ON (code, interval) code, interval, amount_minor, limits::text AS limits,
-                           features::text AS features
-                      FROM billing_plans WHERE active
-                     ORDER BY code, interval, version DESC
-                    """).stream().map(BillingCheckoutService::planView).toList());
+            // S6b: the catalog's limits / features are read through Entitlements (the one reader of those columns).
+            out.put("plans", com.traceability.billing.entitlements.Entitlements.catalog(jdbc).stream()
+                    .map(BillingCheckoutService::planView).toList());
             InFlight open = inFlight(tenantId);
             if (open != null) {
                 Map<String, Object> c = new LinkedHashMap<>();
@@ -434,6 +439,8 @@ public class BillingCheckoutService {
             }
             Map<String, Object> pastDue = pastDue(tenantId);
             if (pastDue != null) out.put("pastDue", pastDue);
+            // S6b — usage against the effective plan's limits (the usage bars).
+            if (planLimits != null) out.put("usage", planLimits.usage(tenantId));
             return out;
         });
     }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { BillingOverview, BillingPlan, ServerMessageError, getBillingOverview, isKashierPaymentUrl, payNowAnotherCard,
+import { BillingOverview, BillingPlan, BillingUsage, ServerMessageError, getBillingOverview, isKashierPaymentUrl, payNowAnotherCard,
   payNowSavedCard, startCheckout } from '../../api'
 import { downgradeTimeText } from '../../components/BillingPastDueBar'
 import { Button, Skeleton, cn } from '../../components/ui'
@@ -116,6 +116,8 @@ export default function BillingTab() {
             )}
           </div>
 
+          {data.usage && <UsageBars usage={data.usage} />}
+
           {data.pastDue && (
             <div role="alert" className="rounded-2xl border border-danger/30 bg-danger/[0.06] px-4 py-3 space-y-2"
               data-testid="billing-past-due">
@@ -212,6 +214,38 @@ export default function BillingTab() {
           <PaymentHistory />
         </>
       )}
+    </div>
+  )
+}
+
+/** Kashier S6b — pieces / users / locations against the plan ("Unlimited" for Max, exempt stores, before paid plans). */
+function UsageBars({ usage }: { usage: BillingUsage }) {
+  const { t } = useTranslation()
+  return (
+    <div className="rounded-2xl border border-line bg-surface px-4 py-3 space-y-3" data-testid="billing-usage">
+      <p className="text-caption uppercase tracking-wider text-muted">{t('planLimits.usage.title')}</p>
+      {(['pieces', 'users', 'locations'] as const).map(dim => {
+        const { used, limit } = usage[dim]
+        const pct = limit == null ? 0 : limit === 0 ? 100 : Math.min(100, Math.round(used * 100 / limit))
+        return (
+          <div key={dim} data-testid={`billing-usage-${dim}`}>
+            <div className="flex justify-between text-small">
+              <span className="text-primary">{t(`planLimits.dimension.${dim}`)}</span>
+              <span className="text-muted tabular-nums">
+                {limit == null ? t('planLimits.usage.unlimited', { used }) : t('planLimits.usage.of', { used, limit })}
+              </span>
+            </div>
+            {limit != null && (
+              <div className="mt-1 h-1.5 rounded-full bg-line overflow-hidden" role="progressbar"
+                aria-valuemin={0} aria-valuemax={limit} aria-valuenow={used}
+                aria-label={t(`planLimits.dimension.${dim}`)}>
+                <div className={cn('h-full rounded-full', pct >= 100 ? 'bg-danger' : pct >= 80 ? 'bg-warning' : 'bg-trace-blue')}
+                  style={{ width: `${pct}%` }} />
+              </div>
+            )}
+          </div>
+        )
+      })}
     </div>
   )
 }

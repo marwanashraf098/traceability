@@ -7,6 +7,7 @@ import {
   ProductStatusOption, ProductThumb, Skeleton, Toggle, cn, productStatusParam,
 } from '../../components/ui'
 import { api, Line } from '../Receiving'
+import type { PieceLimitWarning } from '../../api'
 
 // ── Line-grouping (derived from session.lines — the same array the old
 //    type-ahead flow already produced; this is a pure read-side transform,
@@ -62,6 +63,8 @@ export default function ProductSelectionGrid({
   const [known, setKnown]             = useState<Map<string, CatalogProduct>>(() => new Map())
   const [loadError, setLoadError]     = useState<string | null>(null)
   const [gridError, setGridError]     = useState<string | null>(null)
+  // Kashier S6b — a warning only (finalize decides): this receipt would pass the plan's piece limit.
+  const [limitWarning, setLimitWarning] = useState<PieceLimitWarning | null>(null)
   const [query, setQuery]             = useState('')
   const [qDebounced, setQDebounced]   = useState('')
   const [statuses, setStatuses]       = useState<ProductStatusOption[]>(DEFAULT_PRODUCT_STATUSES)
@@ -198,9 +201,11 @@ export default function ProductSelectionGrid({
     try {
       if (!group || group.lineIds.length === 0) {
         if (newQty > 0) {
-          const res = await api<{ lineId: string }>(`/receiving/sessions/${sessionId}/lines`, {
+          const res = await api<{ lineId: string; pieceLimitWarning?: PieceLimitWarning }>(
+            `/receiving/sessions/${sessionId}/lines`, {
             method: 'POST', body: JSON.stringify({ variantId, quantity: newQty }),
           })
+          setLimitWarning(res.pieceLimitWarning ?? null)
           optimisticRef.current.set(variantId, { qty: newQty, lineIds: [res.lineId] })
         }
       } else if (group.lineIds.length === 1) {
@@ -302,6 +307,12 @@ export default function ProductSelectionGrid({
   return (
     <div className="space-y-4" data-testid="receiving-grid">
       {gridError && <Alert tone="critical" title={gridError} />}
+      {limitWarning && (
+        <div data-testid="piece-limit-warning">
+          <Alert tone="warning" title={t('planLimits.receivingWarning', {
+            limit: limitWarning.limit, counted: limitWarning.counted, adding: limitWarning.adding })} />
+        </div>
+      )}
 
       {/* Zone 1 — browse/add grid */}
       <div className="card p-5 space-y-4">

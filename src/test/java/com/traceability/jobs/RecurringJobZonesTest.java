@@ -89,7 +89,8 @@ class RecurringJobZonesTest {
             .containsExactlyInAnyOrder("refund-details-purge", "return-photos-retention", "bosta-districts-refresh",
                 "shopify-webhook-retention", "exception-daily-digest", "onboarding-purge", "analytics-inventory-sync",
                 "billing-renewals-daily", "billing-needs-review-reminder",
-                "billing-downgrade-nightly", "billing-card-expiry-notice");
+                "billing-downgrade-nightly", "billing-card-expiry-notice",
+                "billing-plan-usage-notices");
     }
 
     static ZoneOffsetTransition fallBack2026() {

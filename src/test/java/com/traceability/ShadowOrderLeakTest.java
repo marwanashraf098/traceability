@@ -178,6 +178,7 @@ class ShadowOrderLeakTest {
         reg("GET /api/v1/billing/payments",             skip("Kashier S5b — the owner's payment history (charge attempts + receipts); owner-only billing, reads no order"));
         reg("POST /api/v1/billing/pay-now",             skip("Kashier S6a — past_due Pay now with the saved card; owner-only billing, reads no order"));
         reg("POST /api/v1/billing/pay-now/session",     skip("Kashier S6a — past_due \"Use another card\" hosted session; owner-only billing, reads no order"));
+        reg("POST /api/v1/locations/{id}/archive",       skip("Kashier S6b — archive a location (owner / manager); reads locations / pieces, no order"));
 
         // ── Overview ───────────────────────────────────────────────────────
         reg("GET /api/v1/overview/trends",               list("", "?range=7d"));

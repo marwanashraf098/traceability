@@ -1315,17 +1315,49 @@ export function listUsers() {
   return request<User[]>('/users')
 }
 
-export function createUser(payload: {
+export async function createUser(payload: {
   name: string
   email?: string
   role: string
   password?: string
   pin?: string
 }) {
-  return request<{ id: string; name: string; role: string }>('/users', {
+  const res = await authFetch('/users', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
+  if (!res.ok) throw await refusal(res)
+  return await res.json() as { id: string; name: string; role: string }
+}
+
+/** Kashier S6b — the codes whose message the screens show as sent (EN / AR). */
+export const PLAN_LIMIT_CODES = ['PIECE_LIMIT_REACHED', 'USER_LIMIT_REACHED', 'LOCATION_LIMIT_REACHED',
+  'FEATURE_NOT_IN_PLAN'] as const
+
+/** S6b: a line's warning — this receipt would pass the plan's piece limit (finalize decides). */
+export interface PieceLimitWarning {
+  code: 'PIECE_LIMIT_REACHED'
+  limit: number
+  counted: number
+  adding: number
+  remaining: number
+  /** true = finalize will refuse; false = dry run (nothing refused yet). */
+  refusing: boolean
+}
+
+/**
+ * S6b: a refused response → a ServerMessageError for a plan-limit code (its EN / AR message is shown as sent), else the
+ * plain `${status}: ${statusText}` Error request() throws (so every other refusal reads exactly as before).
+ */
+async function refusal(res: Response): Promise<Error> {
+  const b = typeof res.json === 'function'
+    ? await res.json().catch(() => null) as { code?: string; message_en?: string; message_ar?: string } | null
+    : null
+  if (b?.code && (PLAN_LIMIT_CODES as readonly string[]).includes(b.code) && b.message_en) {
+    return new ServerMessageError(res.status, b.code, b.message_en, b.message_ar)
+  }
+  return new Error(`${res.status}: ${res.statusText}`)
 }
 
 export function updateUser(id: string, payload: { name?: string; role?: string }) {
@@ -1360,7 +1392,27 @@ export interface Me {
   paidPlansAnnouncement?: PaidPlansAnnouncement
   /** Kashier S6a — the owner's "renewal failed" bar; absent unless the subscription is past_due (and Pay now is on). */
   billingNotice?: BillingNotice
+  /** Kashier S6b — present only while plan limits are enforced and the plan lacks a feature (hidden nav). */
+  planFeatures?: PlanFeatures
+  /** Kashier S6b — the owner's plan-limit bar (restricted, or 80 % / 100 %); absent otherwise. */
+  planLimitNotice?: PlanLimitNotice
 }
+
+/** S6b: the plan's features — a `false` hides the feature (Analytics nav, "New bazar"). */
+export interface PlanFeatures {
+  analytics: boolean
+  bazarPos: boolean
+}
+
+/** S6b: restricted = on Free and over one of its limits (only adds are refused); limit_80 / limit_100 = how close. */
+export interface PlanLimitNotice {
+  kind: 'restricted' | 'limit_80' | 'limit_100'
+  dimension: PlanDimension
+  used: number
+  limit: number
+}
+
+export type PlanDimension = 'pieces' | 'users' | 'locations'
 
 /** S6a: the subscription is past_due — the account moves to Free at `downgradeAt` (an instant; 03:00 Cairo). */
 export interface BillingNotice {
@@ -5610,6 +5662,17 @@ export interface BillingOverview {
   checkout?: { attemptId: string; status: CheckoutStatus; planCode: string; interval: string }
   /** S6a — present only while the subscription is past_due. */
   pastDue?: BillingPastDue
+  /** S6b — usage against the effective plan (limit null = unlimited). */
+  usage?: BillingUsage
+}
+
+export interface BillingUsage {
+  /** null when unlimited by rule (not billed yet / before paid plans start). */
+  planCode: string | null
+  source: string
+  pieces: { used: number; limit: number | null }
+  users: { used: number; limit: number | null }
+  locations: { used: number; limit: number | null }
 }
 
 export interface BillingPastDue {

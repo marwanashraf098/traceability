@@ -18,6 +18,7 @@ import ShopifyUpgradeBanner from './ShopifyUpgradeBanner'
 import WarehouseAddressBanner from './WarehouseAddressBanner'
 import { PaidPlansBar, PaidPlansPopup, hidesPaidPlansAnnouncement } from './PaidPlansAnnouncement'
 import BillingPastDueBar from './BillingPastDueBar'
+import PlanLimitBar from './PlanLimitBar'
 import { stationDeviceId } from '../phone/PhoneScanProvider'
 
 // In-shell screens that run a live scan loop (useScanner): the app-wide upgrade notice stays off them.
@@ -281,6 +282,8 @@ export default function Layout({ children }: { children: ReactNode }) {
         {/* Paid plans announcement bar — right below the top bar on a phone; lifted above it on desktop (CSS order). */}
         {/* Kashier S6a — the owner's renewal-failed bar (same routes as the paid plans bar). */}
         {paidPlansHere && <BillingPastDueBar me={me} />}
+        {/* Kashier S6b — the owner's plan-limit bar (restricted / 80 % / 100 %), same routes. */}
+        {paidPlansHere && <PlanLimitBar me={me} />}
         {paidPlansHere && <PaidPlansBar me={me} onUpdate={onPaidPlansUpdate} />}
 
         {/* App-wide Shopify upgrade notice (/me's shopifyUpgradeStage) — never on in-shell scan loops */}

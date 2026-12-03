@@ -29,6 +29,22 @@ public enum PieceStatus {
     public static final java.util.Set<PieceStatus> LEFT_CUSTODY =
         java.util.Collections.unmodifiableSet(java.util.EnumSet.range(WITH_COURIER, RETURN_PENDING_INSPECTION));
 
+    /**
+     * Kashier S6b — the pieces a plan's piece limit counts (approved 2026-12-03, S6 Step 0 table): every piece that is
+     * physically ours — in stock, allocated, packed, waiting for the courier, back and not inspected yet, damaged, on
+     * hold, away on a transfer / bazar / repair, and written off (lost, destroyed). Not counted: with the courier, at the
+     * customer, on its way back, sold off-book, moved one-way out of Traced, voided. Every status is in exactly one of
+     * this set and {@link #NOT_COUNTED_TOWARD_LIMIT} (PlanLimitPieceStatusTest — a new status without a decision fails
+     * the build). The count query writes the list as SQL literals ({@code PlanUsage}).
+     */
+    public static final java.util.Set<PieceStatus> COUNTS_TOWARD_LIMIT = java.util.Collections.unmodifiableSet(
+        java.util.EnumSet.of(AVAILABLE, RESERVED, PACKED, AWAITING_PICKUP, RETURN_PENDING_INSPECTION, DAMAGED, ON_HOLD,
+            OUT_ON_TRANSFER, LOST, DESTROYED));
+
+    /** Kashier S6b — the statuses the piece limit does NOT count (the complement of {@link #COUNTS_TOWARD_LIMIT}). */
+    public static final java.util.Set<PieceStatus> NOT_COUNTED_TOWARD_LIMIT = java.util.Collections.unmodifiableSet(
+        java.util.EnumSet.of(WITH_COURIER, DELIVERED, RETURN_IN_TRANSIT, SOLD, TRANSFERRED_OUT, VOIDED));
+
     /** Lowercase value matching the PostgreSQL enum literal. */
     public final String db;
 

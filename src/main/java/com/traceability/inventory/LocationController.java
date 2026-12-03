@@ -62,8 +62,26 @@ public class LocationController {
         this.storeRepository  = storeRepository;
     }
 
-    @GetMapping
+    /** Kashier S6b — the location-limit check on create. Optional: a hand-built controller (tests) has none. */
+    private com.traceability.billing.entitlements.EntitlementGuard entitlementGuard;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setEntitlementGuard(com.traceability.billing.entitlements.EntitlementGuard entitlementGuard) {
+        this.entitlementGuard = entitlementGuard;
+    }
+
+    /**
+     * Kashier S6b: archived locations (V265) are left out unless {@code includeArchived=true} (Settings › Locations),
+     * which also adds {@code archived_at} to every row — the default answer is unchanged.
+     */
     public List<Map<String, Object>> list() {
+        return list(false);
+    }
+
+    @GetMapping
+    public List<Map<String, Object>> list(
+            @org.springframework.web.bind.annotation.RequestParam(name = "includeArchived", defaultValue = "false")
+            boolean includeArchived) {
         return tx.execute(status -> withMarketCheck(withLists(
             jdbc.queryForList(
                 "SELECT id, name, type, is_default, is_fulfillment, " +
@@ -79,7 +97,9 @@ public class LocationController {
                 "       shopify_market_shipping_covered_by, shopify_market_shipping_missing, " +
                 "       regexp_replace(shopify_delivery_profile_id, '^.*/', '') AS shopify_delivery_profile_number, " +
                 "       CASE WHEN is_fulfillment THEN " + TracedShippingReadiness.SQL + " END AS shopify_shipping_readiness " +
-                "FROM locations l WHERE tenant_id = ? ORDER BY name",
+                (includeArchived ? ", archived_at " : "") +
+                "FROM locations l WHERE tenant_id = ? " + (includeArchived ? "" : "AND archived_at IS NULL ") +
+                "ORDER BY name",
                 TenantContext.require()))));
     }
 
@@ -147,6 +167,42 @@ public class LocationController {
         });
     }
 
+    /**
+     * Kashier S6b — "Archive location" (owner / manager). Only a location with no counted piece
+     * (PieceStatus.COUNTS_TOWARD_LIMIT) and no open transfer to it; never the main warehouse or the default location.
+     * Archived = not counted toward the plan's location limit, left out of GET /locations, never receives stock.
+     * Nothing is deleted; archiving an archived location answers the same. 404 for another tenant's location.
+     */
+    @PostMapping("/{id}/archive")
+    @PreAuthorize("hasAnyRole('OWNER','MANAGER')")
+    public Map<String, Object> archive(@PathVariable UUID id, @AuthenticationPrincipal CustomUserDetails principal) {
+        UUID tenantId = TenantContext.require();
+        return tx.execute(status -> {
+            List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT is_fulfillment, is_default, archived_at FROM locations WHERE id = ? AND tenant_id = ? FOR UPDATE",
+                id, tenantId);
+            if (rows.isEmpty()) throw com.traceability.billing.entitlements.EntitlementException.locationNotFound();
+            Map<String, Object> l = rows.get(0);
+            if (l.get("archived_at") == null) {
+                if (Boolean.TRUE.equals(l.get("is_fulfillment")) || Boolean.TRUE.equals(l.get("is_default"))) {
+                    throw com.traceability.billing.entitlements.EntitlementException.cannotArchiveMain();
+                }
+                Long pieces = jdbc.queryForObject(
+                    "SELECT count(*) FROM pieces p WHERE p.tenant_id = ? AND p.current_location_id = ? AND " +
+                    com.traceability.billing.entitlements.PlanUsage.countedPieceSql("p"), Long.class, tenantId, id);
+                Long openTransfers = jdbc.queryForObject(
+                    "SELECT count(*) FROM transfers WHERE tenant_id = ? AND destination_location_id = ? " +
+                    "  AND status NOT IN ('closed', 'cancelled')", Long.class, tenantId, id);
+                long p = pieces == null ? 0 : pieces;
+                long t = openTransfers == null ? 0 : openTransfers;
+                if (p + t > 0) throw com.traceability.billing.entitlements.EntitlementException.locationNotEmpty(p, t);
+                jdbc.update("UPDATE locations SET archived_at = now(), archived_by = ? WHERE id = ? AND tenant_id = ?",
+                    principal == null ? null : principal.userId(), id, tenantId);
+            }
+            return Map.<String, Object>of("id", id.toString(), "archived", true);
+        });
+    }
+
     @PostMapping
     @PreAuthorize("hasAnyRole('OWNER','MANAGER')")
     @ResponseStatus(HttpStatus.CREATED)
@@ -172,11 +228,22 @@ public class LocationController {
         UUID proposedId = UUID.randomUUID();
         final UUID[] effectiveId = {null};
         tx.execute(status -> {
+            // Kashier S6b — a NEW location counts against the plan's location limit: no live row of this name yet (a
+            // retry of an unsynced / error row isn't an add; re-using an ARCHIVED row of this name un-archives it, which
+            // is). Past the limit → 409 LOCATION_LIMIT_REACHED, nothing written.
+            if (entitlementGuard != null && !Boolean.TRUE.equals(jdbc.queryForObject(
+                    "SELECT EXISTS (SELECT 1 FROM locations WHERE tenant_id = ? AND lower(trim(name)) = lower(trim(?)) " +
+                    "  AND archived_at IS NULL)", Boolean.class, tenantId, name.trim()))) {
+                entitlementGuard.checkLocations(tenantId,
+                    com.traceability.billing.entitlements.EntitlementGuard.LOCATION_CREATE);
+            }
             effectiveId[0] = jdbc.query("""
                     INSERT INTO locations (id, tenant_id, name, type, is_default, is_fulfillment)
                     VALUES (?, ?, ?, ?::location_type, ?, ?)
                     ON CONFLICT (tenant_id, lower(trim(name))) DO UPDATE
-                      SET type                = EXCLUDED.type,
+                      SET archived_at         = NULL,
+                          archived_by         = NULL,
+                          type                = EXCLUDED.type,
                           is_default          = EXCLUDED.is_default,
                           is_fulfillment      = EXCLUDED.is_fulfillment,
                           shopify_sync_status = 'unsynced',

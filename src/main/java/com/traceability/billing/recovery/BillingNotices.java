@@ -28,11 +28,22 @@ public class BillingNotices {
 
     private static final Logger log = LoggerFactory.getLogger(BillingNotices.class);
 
-    public static final Set<String> KINDS = Set.of("payment_failed", "downgraded", "card_expiring");
+    public static final Set<String> KINDS = Set.of("payment_failed", "downgraded", "card_expiring", "limit_80",
+            "limit_100");
+    /** Kashier S6b — the plan-limit emails: switched by {@code TRACED_ENTITLEMENTS_NOTICES_ENABLED}, not the billing one. */
+    public static final Set<String> LIMIT_KINDS = Set.of("limit_80", "limit_100");
 
     private final JdbcTemplate jdbc;
     private final JobScheduler jobs;
     private final BillingRecoverySettings settings;
+
+    /** Kashier S6b — the switch for the limit kinds. Optional: a hand-built BillingNotices has none → limit kinds off. */
+    private com.traceability.billing.entitlements.EntitlementSettings entitlementSettings;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setEntitlementSettings(com.traceability.billing.entitlements.EntitlementSettings entitlementSettings) {
+        this.entitlementSettings = entitlementSettings;
+    }
 
     public BillingNotices(JdbcTemplate jdbc, JobScheduler jobs, BillingRecoverySettings settings) {
         this.jdbc = jdbc;
@@ -43,8 +54,13 @@ public class BillingNotices {
     /** Inside the caller's transaction (tenant context set). Returns the new notice id, or null (off / already there). */
     public UUID queue(UUID tenantId, String kind, String key, String mode, ObjectNode payload) {
         if (!KINDS.contains(kind)) throw new IllegalArgumentException("unknown notice kind");
-        if (!settings.noticesEnabled()) {
-            log.info("billing notice not queued (TRACED_BILLING_NOTICES_ENABLED off) tenant={} kind={}", tenantId, kind);
+        boolean limit = LIMIT_KINDS.contains(kind);
+        boolean enabled = limit
+                ? entitlementSettings != null && entitlementSettings.noticesEnabled()
+                : settings.noticesEnabled();
+        if (!enabled) {
+            log.info("billing notice not queued ({} off) tenant={} kind={}",
+                    limit ? "TRACED_ENTITLEMENTS_NOTICES_ENABLED" : "TRACED_BILLING_NOTICES_ENABLED", tenantId, kind);
             return null;
         }
         List<UUID> ids = jdbc.queryForList("""
