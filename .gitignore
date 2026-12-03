@@ -8,6 +8,8 @@ dist/
 
 # Vite build output (frontend/vite.config outDir) — built by the Dockerfile / Maven frontend plugin, never committed
 src/main/resources/static/
+# Admin panel build output (frontend/vite.admin.config.ts) — same rule
+src/main/resources/admin-static/
 
 # Vitest browser mode (npm run test:browser): failure screenshots / attachments
 frontend/.vitest-attachments/

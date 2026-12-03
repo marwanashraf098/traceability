@@ -50,6 +50,9 @@ public class SpaController {
 
     private static final Logger log = LoggerFactory.getLogger(SpaController.class);
     private static final String SEG = "[^.]*";
+    // First segment: never the admin surface (Super admin A1b) — /admin-api/** and /admin-assets/** are the admin
+    // chain's, and an unknown admin path must be a 404, not the merchant SPA.
+    private static final String FIRST = "(?!admin-api$|admin-assets$)[^.]*";
 
     // Same format ShopifyOAuthController.SHOP_DOMAIN_PATTERN validates against — checked
     // here too before `shop` is embedded into the top-level-breakout HTML/JS below, since
@@ -162,9 +165,9 @@ public class SpaController {
     }
 
     @GetMapping({
-        "/{a:" + SEG + "}",
-        "/{a:" + SEG + "}/{b:" + SEG + "}",
-        "/{a:" + SEG + "}/{b:" + SEG + "}/{c:" + SEG + "}"
+        "/{a:" + FIRST + "}",
+        "/{a:" + FIRST + "}/{b:" + SEG + "}",
+        "/{a:" + FIRST + "}/{b:" + SEG + "}/{c:" + SEG + "}"
     })
     public String spa() {
         return "forward:/index.html";

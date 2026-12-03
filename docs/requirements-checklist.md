@@ -8,6 +8,7 @@ One line per requirement · [M] Must / [S] Should / [C] Could · use as the buil
 - [x] 1.4 [M] Tenant settings: name, pickup address, label size, language AR/EN, timezone [frontend Settings screen Round 2]
 - [ ] 1.5 [S] Plan display + manual invoicing status (no online payments)
 - [ ] 1.6 [M] Internal super-admin: list/suspend tenants, logged impersonation
+  - [x] 1.6a A1a RLS + grant hardening (V259) · [x] 1.6b A1b admin foundation — traced_admin role + admin tables, separate chain on admin.tracedtech.com, password + passkey sign-in, sessions, audit log, CLI enrollment (V267; not deployed)
 
 ## FR-2 Auth, Users & Permissions
 - [x] 2.1 [M] Email+password login, JWT access (15m) + refresh, logout-everywhere

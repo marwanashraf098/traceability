@@ -274,6 +274,20 @@ traced:
   # Review mode S5 — shared secret for the ops endpoints (/api/v1/ops/**, X-Ops-Secret header,
   # constant-time compare). Blank / unset → every ops endpoint answers 404 (they don't exist).
   ops-secret: ${TRACED_OPS_SECRET:}
+  # Super admin A1b — the admin panel (com.traceability.admin; admin.tracedtech.com). NO defaults for the five secrets /
+  # identities: with any of them unset the panel is OFF (every /admin-api/**, /admin-assets/**, /admin.html → 404);
+  # production refuses to start without all five (AdminSettings.problems). ADMIN_DB_USER (default traced_admin; on the
+  # Supabase session pooler traced_admin.<project-ref>) and ADMIN_DB_URL (default DATABASE_URL) are not secrets.
+  admin:
+    host: ${ADMIN_HOST:}
+    session-pepper: ${ADMIN_SESSION_PEPPER:}
+    webauthn:
+      rp-id: ${ADMIN_WEBAUTHN_RP_ID:}
+      origin: ${ADMIN_WEBAUTHN_ORIGIN:}
+    db:
+      url: ${ADMIN_DB_URL:}
+      username: ${ADMIN_DB_USER:traced_admin}
+      password: ${ADMIN_DB_PASSWORD:}
   # Shopify Main-location reconciler ("check-up", V201) — R1 is REPORT-ONLY: reads Shopify, records differences on
   # main_reconcile_runs / main_reconcile_diffs and Part 1's would-be subtracts; never writes to Shopify. report-only
   # must stay true (false refuses to start — write mode is R2). shops: comma-separated shop domains, empty = every store.

@@ -37,6 +37,16 @@ class TracedEnvironmentGuardTest {
 
     private static final TracedEnvironmentPostProcessor EPP = new TracedEnvironmentPostProcessor();
 
+    /** Super admin A1b — the five ADMIN_* settings production needs (no defaults). */
+    private static final Map<String, Object> ADMIN_GOOD = Map.of(
+            "traced.admin.host", "admin.tracedtech.com",
+            "traced.admin.webauthn.origin", "https://admin.tracedtech.com",
+            "traced.admin.webauthn.rp-id", "admin.tracedtech.com",
+            "traced.admin.session-pepper", "p".repeat(48),
+            "traced.admin.db.password", "d".repeat(32));
+    private static final String[] ADMIN_GOOD_ARGS = ADMIN_GOOD.entrySet().stream()
+            .map(e -> "--" + e.getKey() + "=" + e.getValue()).toArray(String[]::new);
+
     /** application.yml as the app sees it with no environment variables set, plus the given overrides. */
     private static StandardEnvironment env(Map<String, Object> overrides) throws Exception {
         StandardEnvironment env = new StandardEnvironment();
@@ -58,6 +68,7 @@ class TracedEnvironmentGuardTest {
     private static Map<String, Object> productionAllGood(Object... kv) {
         Map<String, Object> m = production("app.jwt.secret", GOOD_JWT, "shopify.client-secret", GOOD_SHOPIFY,
                 "spring.datasource.password", "real-app-pw", "spring.flyway.password", "real-owner-pw");
+        m.putAll(ADMIN_GOOD);
         for (int i = 0; i < kv.length; i += 2) m.put((String) kv[i], kv[i + 1]);
         return m;
     }
@@ -145,6 +156,52 @@ class TracedEnvironmentGuardTest {
         assertThat(e.getProperty("logging.level.org.flywaydb")).isEqualTo("INFO");
     }
 
+    // ── a: Super admin A1b — the ADMIN_* settings (no defaults; required in production) ─────
+
+    @Test
+    void a1_productionWithoutAdminSettings_refusesNamingEachVariable() throws Exception {
+        Map<String, Object> m = productionAllGood();
+        ADMIN_GOOD.keySet().forEach(m::remove);
+        assertThatThrownBy(() -> EPP.postProcessEnvironment(env(m), null))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("ADMIN_HOST is not set")
+            .hasMessageContaining("ADMIN_SESSION_PEPPER is not set")
+            .hasMessageContaining("ADMIN_DB_PASSWORD is not set")
+            .hasMessageContaining("ADMIN_WEBAUTHN_ORIGIN is not set")
+            .hasMessageContaining("ADMIN_WEBAUTHN_RP_ID is not set");
+    }
+
+    @Test
+    void a2_adminSettingsShapeChecked_neverTheValue() throws Exception {
+        String shortPepper = "short-pepper-value";
+        assertThatThrownBy(() -> EPP.postProcessEnvironment(env(productionAllGood(
+                "traced.admin.session-pepper", shortPepper,
+                "traced.admin.db.password", "tooshort",
+                "traced.admin.webauthn.origin", "http://admin.tracedtech.com",
+                "traced.admin.webauthn.rp-id", "evil.com")), null))
+            .hasMessageContaining("ADMIN_SESSION_PEPPER is shorter than 32 characters")
+            .hasMessageContaining("ADMIN_DB_PASSWORD is shorter than 20 characters")
+            .hasMessageContaining("ADMIN_WEBAUTHN_ORIGIN must be https://<ADMIN_HOST>")
+            .hasMessageContaining("ADMIN_WEBAUTHN_RP_ID must be ADMIN_HOST or a parent domain of it")
+            .satisfies(e -> assertThat(e.getMessage()).doesNotContain(shortPepper).doesNotContain("tooshort"));
+        assertThatThrownBy(() -> EPP.postProcessEnvironment(env(productionAllGood(
+                "traced.admin.host", "https://admin.tracedtech.com")), null))
+            .hasMessageContaining("ADMIN_HOST must be a lowercase host name");
+        assertThatCode(() -> EPP.postProcessEnvironment(env(productionAllGood(
+                "traced.admin.webauthn.rp-id", "tracedtech.com")), null)).doesNotThrowAnyException();
+    }
+
+    @Test
+    void a3_applicationYmlHasNoAdminDefaults() throws Exception {
+        String yml = Files.readString(MAIN_YML);
+        for (String v : List.of("ADMIN_HOST", "ADMIN_SESSION_PEPPER", "ADMIN_WEBAUTHN_RP_ID", "ADMIN_WEBAUTHN_ORIGIN",
+                "ADMIN_DB_PASSWORD")) {
+            assertThat(yml).contains("${" + v + ":}");
+        }
+        StandardEnvironment local = env(Map.of());
+        assertThat(com.traceability.admin.AdminSettings.from(local).enabled()).as("off locally when unset").isFalse();
+    }
+
     // ── l: local (default) still starts with every default ───────────────────────────────────
 
     @Test
@@ -198,9 +255,11 @@ class TracedEnvironmentGuardTest {
 
     @Test
     void st3_production_allGood_starts_appLoggerAtInfo() {
-        try (ConfigurableApplicationContext ctx = start("--traced.environment=production",
+        String[] args = java.util.stream.Stream.concat(java.util.stream.Stream.of("--traced.environment=production",
                 "--app.jwt.secret=" + GOOD_JWT, "--shopify.client-secret=" + GOOD_SHOPIFY,
-                "--spring.datasource.password=a", "--spring.flyway.password=b")) {
+                "--spring.datasource.password=a", "--spring.flyway.password=b"), java.util.Arrays.stream(ADMIN_GOOD_ARGS))
+                .toArray(String[]::new);
+        try (ConfigurableApplicationContext ctx = start(args)) {
             assertThat(appLevel()).isEqualTo(LogLevel.INFO);
         }
     }

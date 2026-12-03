@@ -373,6 +373,40 @@ main, NOT deployed).** Step 0 (2026-12-02) found Part 1 LIVE in every write stor
   (read-only): expected ≈ −64 at Main for Allshades (72 E units / 32 variants on 2 Dec afternoon; brake limit ~229).
 - Out of scope: the stuck failed Part 1 claim / alert, the Allura Part 1 report-only fix, a piece_events order_id index.
 
+**Super admin A1b — admin foundation (2026-12-03; branch `feat/admin-a1b-foundation` from origin/main 552c3f0a,
+worktree `../traceability-admin-a1b`; MIGRATION V267 — V265 is the latest on origin/main, V266 is held twice — `fix/shopify-reinstall-no-domain`
+(V266__store_disconnect_reason) and Kashier S7a's uncommitted V266__billing_plan_changes — and V260 is skipped by instruction; recheck at merge time). PUSHED, NOT MERGED,
+NOT DEPLOYED.** Design = Step 0 decisions 2–6, 8, 9 (approved 2026-12-03). Rollout: `docs/runbooks/admin-panel-rollout.md`.
+- **V267:** role `traced_admin` (NOLOGIN, NOBYPASSRLS; ops sets LOGIN + password via `scripts/ops/2026-12-03-admin-a1b-role.sql`
+  with `\password` — never in SQL); tables admin_users, admin_webauthn_credentials, admin_sessions, admin_login_attempts,
+  admin_enrollment_tokens, admin_audit_log — RLS + FORCE, policies TO traced_admin only, REVOKE ALL from PUBLIC / app_user /
+  anon / authenticated, traced_admin SELECT + INSERT + column-level UPDATE only (no DELETE anywhere); audit log append-only
+  (trigger refuses UPDATE / DELETE / TRUNCATE even for the owner). `pg_read_all_stats` granted only when the migrating role
+  can (superuser or ADMIN OPTION) — otherwise a NOTICE and the ops script grants it (checked: V267 runs clean as a
+  non-superuser CREATEROLE role on postgres:16).
+- **Backend (`com.traceability.admin`):** AdminSettings (5 required env vars, production guard), AdminDb (lazy 2-conn pool),
+  AdminSecurityConfig (@Order(1) chain), AdminHostFilter (Host / Origin / X-Admin-CSRF), AdminSessionFilter, AdminSessions,
+  AdminLoginService (password → passkey, lockout, new-browser / new-credential email), AdminAccountService (enrollment,
+  passkeys, step-up), AdminWebAuthn (Yubico 2.10.1), AdminAudit (one writer), AdminMailer, AdminCli (create-user /
+  reset-passkeys / disable-user / list-users; `TraceabilityApplication` dispatches `admin` before Spring starts).
+  Merchant SecurityConfig: only `denyAll` for the admin paths + SPA fallback exclusion; SpaController regex excludes them.
+- **Frontend:** `frontend/src/admin/**` (sign-in, enrollment, second passkey, shell with the 10 sections — 8 "Soon", Audit log
+  = own events, Security = passkeys + sessions with revoke / log out all / step-up), `vite.admin.config.ts` →
+  `src/main/resources/admin-static/` (gitignored), `npm run build:admin`; Dockerfile + pom build it. No new npm dependency.
+- **nginx:** port-80 admin block + 404 for /admin-api, /admin-assets, /admin.html on app and returns (in nginx.conf);
+  the 443 block is `deploy/nginx-admin-443.conf` (paste after certbot). Both shapes `nginx -t` clean in nginx:1.27-alpine
+  (dummy certs) and routing checked against an echo upstream.
+- **Tests:** AdminSchemaTest 7, AdminFlowHttpTest 24 (software ES256 authenticator through the real relying party),
+  AdminEndpointCoverageTest 4 (found and fixed: the bare `/admin-api` path skipped the session filter), TracedEnvironmentGuardTest
+  +3 (a1–a3), vitest `src/test/admin` 12. MigrationSmokeTest 264 → 265, NotTracedBackfillTest 209 → 210 (approved).
+  Revert checks (each red, then restored): Host check removed → h1; Origin check removed → h2; enrollment token not
+  consumed → e2; admin lock ignored at the password step → l4; step-up window 60 min → s1; merchant JWT filter in the
+  admin chain → h3; anyRequest permitAll → coverage a1 + a3; audit TRUNCATE trigger dropped → schema s6; GRANT DELETE
+  on admin_sessions → s4; REVOKE from app_user removed → s3; FORCE dropped on admin_sessions → s2; an admin import in
+  src/App.tsx → vitest isolation m1.
+- **Next:** merge (recheck the migration number), env vars → deploy → role login → DNS → nginx 80 → certbot → nginx 443 →
+  first founder via the CLI. A2: search-term hashing (decision 8) and the first read screens.
+
 **Super admin A1a — RLS + grant hardening (2026-12-02; branch `feat/admin-a1a-rls-hardening` from origin/main
 bcd1ec56, worktree `../traceability-admin-a1a`; MIGRATION V259 (V258 is the latest on origin/main; no V259 on any
 branch); MERGED to main as 2b093f19 (branch head 504a625e); **DEPLOYED 2026-12-02** — Flyway applied V259 at
