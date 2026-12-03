@@ -137,7 +137,7 @@ public final class BillingReceiptEmail {
         return s != null && !s.isBlank();
     }
 
-    static String esc(String s) {
+    public static String esc(String s) {
         if (s == null) return "";
         StringBuilder b = new StringBuilder(s.length() + 16);
         for (int i = 0; i < s.length(); i++) {

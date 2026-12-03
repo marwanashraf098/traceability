@@ -45,6 +45,7 @@ public class BillingRenewalReviewReminderJob {
     /** Returns how many attempts need review. */
     public int remind() {
         if (!kashier.available()) return 0;
+        remindChargebacks();
         List<Map<String, Object>> rows = ownerJdbc.queryForList("""
                 SELECT tenant_id, id, kind, mode, created_at FROM billing_charge_attempts
                  WHERE status = 'needs_review' ORDER BY created_at LIMIT 50
@@ -58,5 +59,22 @@ public class BillingRenewalReviewReminderJob {
         alerter.alert(total + " billing charge attempt(s) still need review",
                 "These attempts are blocked until ops resolves them (never charged again automatically):\n" + list);
         return total == null ? rows.size() : total;
+    }
+
+    /** S6a — open chargebacks (recorded by ops, not yet resolved): a separate email, never part of the review count. */
+    int remindChargebacks() {
+        List<Map<String, Object>> rows = ownerJdbc.queryForList("""
+                SELECT tenant_id, id, kind, mode, charged_back_at FROM billing_charge_attempts
+                 WHERE charged_back_at IS NOT NULL AND chargeback_resolved_at IS NULL
+                 ORDER BY charged_back_at LIMIT 50
+                """);
+        if (rows.isEmpty()) return 0;
+        String list = rows.stream().map(r -> "tenant " + r.get("tenant_id") + ", attempt " + r.get("id") + " ("
+                + r.get("kind") + ", " + r.get("mode") + ", charged back " + r.get("charged_back_at") + ")")
+                .collect(Collectors.joining("\n"));
+        alerter.alert(rows.size() + " chargeback(s) still open",
+                "These chargebacks were recorded and not yet resolved. When done: POST "
+                        + "/api/v1/ops/billing/attempts/{id}/chargeback/resolve\n" + list);
+        return rows.size();
     }
 }

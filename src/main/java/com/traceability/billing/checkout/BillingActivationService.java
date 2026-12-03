@@ -8,13 +8,17 @@ import com.traceability.billing.BillingSubscriptionWriter;
 import com.traceability.billing.kashier.KashierClient;
 import com.traceability.billing.kashier.KashierProvider;
 import com.traceability.billing.receipt.BillingReceipts;
+import com.traceability.billing.recovery.BillingTokenDeleteJob;
 import com.traceability.tenancy.TenantContext;
+import org.jobrunr.scheduling.JobScheduler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
@@ -22,6 +26,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
@@ -61,7 +66,21 @@ public class BillingActivationService {
 
     record Attempt(UUID id, UUID tenantId, String status, String mode, long amountMinor, String currency,
                    String merchantOrderId, String sessionId, OffsetDateTime sessionExpiresAt, String planCode,
-                   String interval, int planVersion, String lastFailureCode, OffsetDateTime createdAt) {}
+                   String interval, int planVersion, String lastFailureCode, OffsetDateTime createdAt, String kind,
+                   UUID periodId) {
+        boolean recovery() {
+            return "recovery".equals(kind);
+        }
+
+        /** Ledger event names: a recovery ("Use another card") keeps its own names. */
+        String event(String firstName) {
+            if (!recovery()) return firstName;
+            return switch (firstName) {
+                case "checkout_expired" -> "recovery_checkout_expired";
+                default -> firstName.replace("first_payment_", "recovery_payment_");
+            };
+        }
+    }
 
     private final BillingKashier kashier;
     private final KashierProvider provider;
@@ -71,6 +90,13 @@ public class BillingActivationService {
     private final Duration expiryGrace;
     private final Duration sessionlessTimeout;
     private final BillingReceipts receipts;
+    private JobScheduler jobs;
+
+    /** S6a: the old card's token delete is enqueued after a recovery commits (optional: absent in slice tests). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setJobs(JobScheduler jobs) {
+        this.jobs = jobs;
+    }
 
     public BillingActivationService(BillingKashier kashier, KashierProvider provider, BillingCardCipher cipher,
                                     JdbcTemplate jdbc, PlatformTransactionManager txm, BillingReceipts receipts,
@@ -101,7 +127,7 @@ public class BillingActivationService {
         if (a.sessionId() == null) {
             // The session was never stored: nobody got a payment link for this reference, so it can't be paid.
             if (a.createdAt().plus(sessionlessTimeout).isBefore(now)) {
-                return finish(a, "failed", "session_not_created", "first_payment_failed", source, List.of());
+                return finish(a, "failed", "session_not_created", a.event("first_payment_failed"), source, List.of());
             }
             return Outcome.WAITING;
         }
@@ -115,7 +141,7 @@ public class BillingActivationService {
             if (p.amountMinor() == null || p.amountMinor() != a.amountMinor()) fields.add("amount");
             if (p.credentials() == null) fields.add("card");
             if (!fields.isEmpty()) return review(a, fields, source);
-            return activate(a, p, source);
+            return a.recovery() ? recover(a, p, source) : activate(a, p, source);
         }
 
         boolean over = SESSION_OVER.contains(status) || a.sessionExpiresAt().plus(expiryGrace).isBefore(now);
@@ -130,8 +156,8 @@ public class BillingActivationService {
         }
         boolean declined = "FAILED".equals(status) || a.lastFailureCode() != null;
         return declined
-                ? finish(a, "declined", a.lastFailureCode(), "first_payment_declined", source, List.of())
-                : finish(a, "expired", null, "checkout_expired", source, List.of());
+                ? finish(a, "declined", a.lastFailureCode(), a.event("first_payment_declined"), source, List.of())
+                : finish(a, "expired", null, a.event("checkout_expired"), source, List.of());
     }
 
     // ── writes ──────────────────────────────────────────────────────────────────
@@ -218,6 +244,119 @@ public class BillingActivationService {
         return o;
     }
 
+    /**
+     * S6a — "Use another card" paid: in ONE transaction (the tenant's billing lock, the attempt FOR UPDATE): the
+     * subscription must still be past_due owing exactly this period (else needs_review — e.g. it already moved to Free);
+     * the old active card → 'deleted' with {@code kashier_delete_requested_at}; the new card saved through the cipher;
+     * the period 'paid'; the attempt succeeded; {@link BillingSubscriptionWriter#recoverFromPastDue} (same anchor, the
+     * period advanced); the receipt (savepoint); ledger rows. After commit the old token's delete at Kashier is
+     * enqueued — its failure never touches any of this.
+     */
+    private Outcome recover(Attempt a, KashierClient.SessionPayment p, String source) {
+        UUID[] oldCard = new UUID[1];
+        Outcome o = TenantContext.runAs(a.tenantId(), () -> tx.execute(s -> {
+            jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", a.tenantId() + ":billing-checkout");
+            Attempt locked = lockPending(a.id());
+            if (locked == null) return Outcome.NOTHING;
+            List<Map<String, Object>> subs = jdbc.queryForList("""
+                    SELECT id, state, mode, current_period_end FROM billing_subscriptions WHERE tenant_id = ? FOR UPDATE
+                    """, a.tenantId());
+            Map<String, Object> period = jdbc.queryForList("""
+                    SELECT id, subscription_id, period_start, period_end, status, amount_minor FROM billing_periods
+                     WHERE id = ? AND tenant_id = ? FOR UPDATE
+                    """, a.periodId(), a.tenantId()).stream().findFirst().orElse(null);
+            List<String> fields = new ArrayList<>();
+            Map<String, Object> sub = subs.isEmpty() ? null : subs.get(0);
+            if (sub == null || !"past_due".equals(sub.get("state"))) fields.add("not_past_due");
+            if (period == null || !"open".equals(period.get("status"))) fields.add("period_not_open");
+            if (sub != null && period != null && !sub.get("id").equals(period.get("subscription_id"))) fields.add("period");
+            if (sub != null && !a.mode().equals(sub.get("mode"))) fields.add("mode");
+            if (period != null && ((Number) period.get("amount_minor")).longValue() != a.amountMinor()) fields.add("amount");
+            OffsetDateTime start = period == null ? null : odt(period.get("period_start"));
+            OffsetDateTime end = period == null ? null : odt(period.get("period_end"));
+            if (sub != null && start != null && !start.toInstant().equals(odt(sub.get("current_period_end")).toInstant())) {
+                fields.add("period_start");
+            }
+            if (!fields.isEmpty()) {
+                markReview(a, fields, source);
+                return Outcome.NEEDS_REVIEW;
+            }
+            UUID subId = (UUID) sub.get("id");
+            oldCard[0] = jdbc.queryForList("""
+                    UPDATE billing_payment_methods
+                       SET status = 'deleted', deleted_at = now(), kashier_delete_requested_at = now()
+                     WHERE tenant_id = ? AND mode = ? AND status = 'active'
+                    RETURNING id
+                    """, UUID.class, a.tenantId(), a.mode()).stream().findFirst().orElse(null);
+            UUID pmId = UUID.randomUUID();
+            String last4 = p.cardLast4() != null && p.cardLast4().matches("[0-9]{4}") ? p.cardLast4() : null;
+            String brand = p.cardBrand() != null && p.cardBrand().length() <= 40 ? p.cardBrand() : null;
+            jdbc.update("""
+                    INSERT INTO billing_payment_methods
+                        (id, tenant_id, mode, card_token_encrypted, agreement_id_encrypted, last4, brand, kashier_session_id,
+                         exp_month, exp_year)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, pmId, a.tenantId(), a.mode(),
+                    cipher.encryptCardToken(a.tenantId(), pmId, a.mode(), p.credentials().cardToken()),
+                    cipher.encryptAgreementId(a.tenantId(), pmId, a.mode(), p.credentials().agreementId()),
+                    last4, brand, a.sessionId(), p.expMonth(), p.expYear());
+            jdbc.update("UPDATE billing_periods SET status = 'paid' WHERE id = ? AND status = 'open'", a.periodId());
+            jdbc.update("""
+                    UPDATE billing_charge_attempts
+                       SET status = 'succeeded', kashier_order_id = ?, transaction_id = ?, payment_method_id = ?,
+                           settled_at = now(), settled_by = 'system'
+                     WHERE id = ? AND status = 'pending'
+                    """, p.kashierOrderId(), p.transactionId(), pmId, a.id());
+            boolean recovered = new BillingSubscriptionWriter(jdbc).recoverFromPastDue(a.tenantId(), subId, start, end);
+            receipts.issueWithinSettle(s, a.tenantId(), a.id());
+
+            ObjectNode paid = details(a, source);
+            paid.put("period_id", a.periodId().toString());
+            paid.put("payment_method_id", pmId.toString());
+            paid.put("subscription_advanced", recovered);
+            ledger(a.tenantId(), subId, "recovery_payment_succeeded", paid);
+            ObjectNode card = JSON.createObjectNode();
+            card.put("payment_method_id", pmId.toString());
+            card.put("mode", a.mode());
+            if (last4 != null) card.put("last4", last4);
+            if (brand != null) card.put("brand", brand);
+            if (oldCard[0] != null) card.put("replaced_payment_method_id", oldCard[0].toString());
+            ledger(a.tenantId(), subId, "card_saved", card);
+            ObjectNode r = details(a, source);
+            r.put("period_id", a.periodId().toString());
+            r.put("via", "another_card");
+            ledger(a.tenantId(), subId, "subscription_recovered", r);
+            if (oldCard[0] != null) afterCommitDeleteToken(a.tenantId(), oldCard[0]);
+            return Outcome.ACTIVATED;
+        }));
+        if (o == Outcome.ACTIVATED) {
+            log.info("billing recovery payment succeeded tenant={} attempt={} mode={} source={}", a.tenantId(), a.id(),
+                    a.mode(), source);
+        }
+        return o;
+    }
+
+    private void afterCommitDeleteToken(UUID tenantId, UUID paymentMethodId) {
+        if (jobs == null || !TransactionSynchronizationManager.isSynchronizationActive()) return;
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    BillingTokenDeleteJob.enqueue(jobs, tenantId, paymentMethodId);
+                } catch (RuntimeException e) {
+                    log.warn("billing recovery: token delete not enqueued (the sweep retries) tenant={} error={}",
+                            tenantId, e.getClass().getSimpleName());
+                }
+            }
+        });
+    }
+
+    private static OffsetDateTime odt(Object v) {
+        if (v instanceof OffsetDateTime o) return o;
+        if (v instanceof java.sql.Timestamp t) return t.toInstant().atOffset(ZoneOffset.UTC);
+        throw new IllegalStateException("unexpected timestamp type");
+    }
+
     private Outcome review(Attempt a, List<String> fields, String source) {
         Boolean done = TenantContext.runAs(a.tenantId(), () -> tx.execute(s -> {
             if (lockPending(a.id()) == null) return false;
@@ -225,8 +364,8 @@ public class BillingActivationService {
             return true;
         }));
         if (!Boolean.TRUE.equals(done)) return Outcome.NOTHING;
-        log.warn("billing first payment needs review tenant={} attempt={} fields={} — left for ops",
-                a.tenantId(), a.id(), fields);
+        log.warn("billing {} needs review tenant={} attempt={} fields={} — left for ops",
+                a.recovery() ? "recovery payment" : "first payment", a.tenantId(), a.id(), fields);
         return Outcome.NEEDS_REVIEW;
     }
 
@@ -235,7 +374,7 @@ public class BillingActivationService {
         jdbc.update("UPDATE billing_charge_attempts SET status = 'needs_review' WHERE id = ? AND status = 'pending'", a.id());
         ObjectNode d = details(a, source);
         fields.forEach(d.putArray("fields")::add);
-        ledger(a.tenantId(), null, "first_payment_needs_review", d);
+        ledger(a.tenantId(), null, a.event("first_payment_needs_review"), d);
     }
 
     private Outcome finish(Attempt a, String status, String code, String event, String source, List<String> fields) {
@@ -265,15 +404,15 @@ public class BillingActivationService {
 
     private static final String COLUMNS = """
             id, tenant_id, status, mode, amount_minor, currency, merchant_order_id, kashier_session_id,
-            session_expires_at, plan_code, interval, plan_version, last_failure_code, created_at
+            session_expires_at, plan_code, interval, plan_version, last_failure_code, created_at, kind, period_id
             """;
 
     private Attempt load(UUID attemptId) {
-        return one("SELECT " + COLUMNS + " FROM billing_charge_attempts WHERE id = ? AND kind = 'first'", attemptId);
+        return one("SELECT " + COLUMNS + " FROM billing_charge_attempts WHERE id = ? AND kind IN ('first', 'recovery')", attemptId);
     }
 
     private Attempt lockPending(UUID attemptId) {
-        return one("SELECT " + COLUMNS + " FROM billing_charge_attempts WHERE id = ? AND kind = 'first' "
+        return one("SELECT " + COLUMNS + " FROM billing_charge_attempts WHERE id = ? AND kind IN ('first', 'recovery') "
                 + "AND status = 'pending' FOR UPDATE", attemptId);
     }
 
@@ -284,7 +423,8 @@ public class BillingActivationService {
                 rs.getString("merchant_order_id"), rs.getString("kashier_session_id"),
                 rs.getObject("session_expires_at", OffsetDateTime.class), rs.getString("plan_code"),
                 rs.getString("interval"), rs.getInt("plan_version"), rs.getString("last_failure_code"),
-                rs.getObject("created_at", OffsetDateTime.class)), attemptId);
+                rs.getObject("created_at", OffsetDateTime.class), rs.getString("kind"),
+                rs.getObject("period_id", UUID.class)), attemptId);
         return rows.isEmpty() ? null : rows.get(0);
     }
 

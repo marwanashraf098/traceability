@@ -34,6 +34,7 @@ const STATUS_STYLE: Record<BillingPayment['status'], string> = {
   declined: 'bg-danger/10 text-danger',
   not_charged: 'bg-elevated text-muted',
   processing: 'bg-warning/10 text-warning',
+  charged_back: 'bg-danger/10 text-danger',
 }
 
 export default function PaymentHistory() {
@@ -112,11 +113,12 @@ export default function PaymentHistory() {
                   <td className="px-3 py-2 whitespace-nowrap">
                     {p.periodFrom && p.periodTo ? `${calendarDate(p.periodFrom, lang)} – ${calendarDate(p.periodTo, lang)}` : '—'}
                   </td>
-                  <td className="px-3 py-2 text-end whitespace-nowrap">
+                  <td className={cn('px-3 py-2 text-end whitespace-nowrap',
+                    p.status === 'not_charged' && 'text-muted line-through')} data-testid="billing-payment-amount">
                     {t('settings.billing.price', { amount: money(p.amountMinor, lang) })}
                   </td>
                   <td className="px-3 py-2 whitespace-nowrap" dir="ltr">{card(p)}</td>
-                  <td className="px-3 py-2">
+                  <td className="px-3 py-2 whitespace-nowrap">
                     <span className={cn('inline-block rounded px-1.5 py-0.5 text-caption', STATUS_STYLE[p.status])}>
                       {t(`settings.billing.history.status.${p.status}`)}
                     </span>

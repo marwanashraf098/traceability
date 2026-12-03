@@ -1,6 +1,9 @@
 package com.traceability.billing.checkout;
 
 import com.traceability.billing.receipt.BillingPaymentHistory;
+import com.traceability.billing.recovery.BillingRecoverySettings;
+import com.traceability.billing.renewal.BillingRenewalService;
+import com.traceability.tenancy.TenantContext;
 import com.traceability.identity.CustomUserDetails;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
@@ -29,10 +32,15 @@ public class BillingController {
 
     private final BillingCheckoutService service;
     private final BillingPaymentHistory history;
+    private final BillingRenewalService renewals;
+    private final BillingRecoverySettings recovery;
 
-    public BillingController(BillingCheckoutService service, BillingPaymentHistory history) {
+    public BillingController(BillingCheckoutService service, BillingPaymentHistory history,
+                             BillingRenewalService renewals, BillingRecoverySettings recovery) {
         this.service = service;
         this.history = history;
+        this.renewals = renewals;
+        this.recovery = recovery;
     }
 
     @GetMapping
@@ -59,6 +67,39 @@ public class BillingController {
     @PreAuthorize("hasRole('OWNER')")
     public ResponseEntity<Map<String, Object>> current() {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.current());
+    }
+
+    /**
+     * S6a — "Pay now" on the saved card for a past_due subscription: ONE charge of the declined period (no body).
+     * 404 unless {@code TRACED_BILLING_PAY_NOW_ENABLED}. Answers the public result only: paid | declined | checking.
+     */
+    @PostMapping("/pay-now")
+    @PreAuthorize("hasRole('OWNER')")
+    public ResponseEntity<Map<String, Object>> payNow(@AuthenticationPrincipal CustomUserDetails principal) {
+        if (!recovery.payNowEnabled()) return ResponseEntity.notFound().build();
+        BillingRenewalService.Outcome o = renewals.payNow(TenantContext.require(), principal.userId());
+        String status = switch (o) {
+            case SUCCEEDED -> "paid";
+            case DECLINED -> "declined";
+            case FAILED -> "failed";
+            default -> "checking";
+        };
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", status);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(out);
+    }
+
+    /** S6a — "Use another card": a hosted Kashier page for the declined period (no body). 404 unless Pay now is on. */
+    @PostMapping("/pay-now/session")
+    @PreAuthorize("hasRole('OWNER')")
+    public ResponseEntity<Map<String, Object>> payNowSession(@AuthenticationPrincipal CustomUserDetails principal) {
+        if (!recovery.payNowEnabled()) return ResponseEntity.notFound().build();
+        BillingCheckoutService.CheckoutResult r = service.recoverySession(principal.userId());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("attemptId", r.attemptId().toString());
+        out.put("redirectUrl", r.redirectUrl());
+        out.put("reused", r.reused());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(out);
     }
 
     /** S5b — payment history, newest first ({@link BillingPaymentHistory}; size capped at 50). */

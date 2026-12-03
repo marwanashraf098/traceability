@@ -176,6 +176,8 @@ class ShadowOrderLeakTest {
         reg("POST /api/v1/billing/checkout",            skip("Kashier S4 — starts a first-payment checkout; reads and returns no order"));
         reg("GET /api/v1/billing/checkout/current",     skip("Kashier S4 — the newest checkout's status; reads no order"));
         reg("GET /api/v1/billing/payments",             skip("Kashier S5b — the owner's payment history (charge attempts + receipts); owner-only billing, reads no order"));
+        reg("POST /api/v1/billing/pay-now",             skip("Kashier S6a — past_due Pay now with the saved card; owner-only billing, reads no order"));
+        reg("POST /api/v1/billing/pay-now/session",     skip("Kashier S6a — past_due \"Use another card\" hosted session; owner-only billing, reads no order"));
 
         // ── Overview ───────────────────────────────────────────────────────
         reg("GET /api/v1/overview/trends",               list("", "?range=7d"));
@@ -601,6 +603,8 @@ class ShadowOrderLeakTest {
         reg("POST /api/v1/ops/billing/renew-now",       skip(R_OPS));
         reg("POST /api/v1/ops/billing/card-expiry-backfill", skip(R_OPS));
         reg("POST /api/v1/ops/billing/attempts/{attemptId}/resolve", skip(R_OPS));
+        reg("POST /api/v1/ops/billing/attempts/{id}/chargeback", skip(R_OPS));
+        reg("POST /api/v1/ops/billing/attempts/{id}/chargeback/resolve", skip(R_OPS));
         reg("POST /api/v1/ops/shopify-shadows/backfill",  skip(R_OPS));   // S3b one-off, per tenant, under that tenant
         reg("POST /api/v1/admin/incidents/2212102474-pick-error/reverse", skip("one fixed incident order by number — reads merchant_orders"));
         reg("GET /api/v1/test/probe",                    skip("test-only probe controller (src/test/java)"));

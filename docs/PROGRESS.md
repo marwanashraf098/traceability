@@ -41,10 +41,49 @@
   - (d) **Renewals dry run stays ON until S10**; flip `TRACED_BILLING_RENEWALS_DRY_RUN=false` at go-live.
   - (e) **S10:** ops script to reset tenant "marwan"'s test-mode billing to free — subscription, test card
     (soft-delete + deleteToken at Kashier), and now also its 2 paid periods + renewal attempts.
-  - (g) **S5b receipts (deployed 2026-12-03):** follow-ups (a) receipt_issued ledger row, (b) history polish, (c) VAT
+  - (g) **S5b receipts (deployed 2026-12-03):** follow-ups ~~(a) receipt_issued ledger row~~, ~~(b) history polish~~
+    (both done in S6a), (c) VAT
     wording — see the S5b entry; seller legal name / tax number not on the receipt yet; view / resend is a later slice.
   - (f) Kashier pending: live non-3DS enablement, webhook IPs, `session_expired` signing recipe, a decline test path,
     the dashboard webhook ("temporarily disabled"; optional — every session carries serverWebhook).
+
+**Kashier billing S6a — failed payments (2026-12-03; branch `feat/kashier-s6a-failed-payments`; MIGRATION V264,
+free on origin/main 743f98c0 on 2026-12-03 — re-check before merge; NOT merged, NOT deployed).** Every new switch
+defaults OFF / dry run: `TRACED_BILLING_PAY_NOW_ENABLED` (false), `TRACED_BILLING_DOWNGRADE_ENABLED` (false),
+`TRACED_BILLING_DOWNGRADE_DRY_RUN` (true), `TRACED_BILLING_NOTICES_ENABLED` (false).
+- **Decisions (Marawan 2026-12-03):** billing off for a tenant = unlimited (S10: BillingRollout on for every tenant at
+  go-live); downgrade at the first 03:00 Cairo ≥ 6 h after past_due_since (`BillingDowngrade.downgradeAt`, the one
+  function — job, panel, bar, emails); a chargeback downgrades, its review is a separate ops flag (never needs_review);
+  saved-card Pay now ≤ 3 per declined period per Cairo day; after Free only a new hosted checkout (new anchor);
+  decline / downgrade emails go to ALL active owners (receipts stay with the oldest); limits items 4–6 and 9–11 are S6b.
+- **Built:** V264 (attempt kind 'recovery', charged_back_at / chargeback_resolved_at, subscriptions.downgraded_at,
+  payment-method Kashier token delete columns, `billing_notices`). `BillingSubscriptionWriter` + recoverFromPastDue /
+  markPastDueChargeback / moveToFree. Pay now both ways: `POST /billing/pay-now` (saved card, claim under the tenant
+  lock, one payWithToken outside any transaction, `pay_now_claimed`) and `POST /billing/pay-now/session` ("Use another
+  card" — a 'recovery' hosted session; settled by `BillingActivationService` only: same anchor, the new card replaces
+  the old, the old token deleted at Kashier AFTER commit by `BillingTokenDeletion` — a failure never blocks, is retried
+  by `BillingRecoverySweepJob` (≤ 5) and alerts ops). `BillingDowngradeService` + `BillingDowngradeJob` (03:00 Cairo +
+  hourly :15 UTC catch-up; holds on billing off / needs_review / any attempt in flight, one `downgrade_held` row per
+  reason; running mode only; periods → unpaid; users untouched). Notices (`BillingNotices` = the one inserter, once per
+  key; `BillingNoticeSender` all active owners, claim-before-send; payment_failed / downgraded / card_expiring, Arabic
+  first, exact Cairo time). `BillingCardExpiryJob` (09:30 Cairo). Chargebacks: `POST /api/v1/ops/billing/attempts/{id}/
+  chargeback[/resolve] {apply}` (X-Ops-Secret, dry run by default) + the passive alert on any webhook read-back
+  operation other than pay / refund + a daily open-chargeback reminder. /me `billingNotice`, the owner's past_due bar,
+  the Settings panel. H: `receipt_issued` ledger row (inside the receipt savepoint), payment history polish
+  (charged_back, not_charged struck through, recovery rows).
+- **Tests:** BillingFailedPaymentsHttpAppUserTest 13 (whole app as app_user), BillingDowngradeTest 4; frontend
+  billingS6a 11; full frontend 310 files / 2,631 green, tsc clean. Revert checks (each red, restored with cp + touch):
+  pay-now cap removed → p2; recoverFromPastDue skipped → p1; needs_review hold removed → g3; downgrade mode filter
+  removed → g4; dry run writing → g1; token delete failure thrown → r1; notice ON CONFLICT removed → n1; chargeback dry
+  run writing → c1.
+- **Full suite (mvn clean, 2026-12-03 ~02:30 Cairo):** 5,577 run, 11 failures — ExchangeBackfillTest (known); count /
+  registry gates needing approval: MigrationSmokeTest (V1–V264), NotTracedBackfillTest (+V264), PortalOrderLeakTest +
+  ShadowOrderLeakTest (the 4 new POST endpoints unclassified), RecurringJobZonesTest.z1 (2 new daily Cairo jobs);
+  ReturnsExpectedBackTest w1–w5 (worker 404) — green alone 12/12, no S6a code on that path; watch on the next run.
+- **Approved test edit:** BillingRenewalHttpAppUserTest.r1 ledger order (+ receipt_issued). "Nothing changed" counts
+  re-checked — unchanged, still green.
+- **Not done / later:** card update while active (later slice); S6b limits; a live decline test (Marawan asking Kashier
+  for a declining test card).
 
 **Kashier billing S5b — payment receipts + payment history (2026-12-02; branch `feat/kashier-s5b-receipts` from
 origin/main 9cd4b195, REBASED 2026-12-03 onto origin/main 69983e41 (the banner's V262 merged + deployed); MIGRATION

@@ -84,4 +84,56 @@ public final class BillingSubscriptionWriter {
                  WHERE id = ? AND tenant_id = ? AND state = 'active' AND current_period_end = ?
                 """, subscriptionId, tenantId, expectedEnd) == 1;
     }
+
+    /**
+     * S6a — the declined period was paid after all ("Pay now" on the saved card, or "Use another card"):
+     * {@code past_due} → {@code active}, and the period that started at {@code expectedEnd} and ends at {@code newEnd}
+     * becomes current. Guarded on the period that was declined; the anchor never moves.
+     *
+     * @return true when the row moved.
+     */
+    public boolean recoverFromPastDue(UUID tenantId, UUID subscriptionId, java.time.OffsetDateTime expectedEnd,
+                                      java.time.OffsetDateTime newEnd) {
+        return jdbc.update("""
+                UPDATE billing_subscriptions
+                   SET state = 'active', past_due_since = NULL,
+                       anchor_at = COALESCE(anchor_at, current_period_start),
+                       current_period_start = current_period_end, current_period_end = ?, updated_at = now()
+                 WHERE id = ? AND tenant_id = ? AND state = 'past_due' AND current_period_end = ?
+                """, newEnd, subscriptionId, tenantId, expectedEnd) == 1;
+    }
+
+    /**
+     * S6a — ops recorded a chargeback on a payment: {@code active} → {@code past_due} (no period guard — the money of
+     * the current period came back). The 03:00 job then moves it to Free like any failed payment.
+     *
+     * @return true when the row moved.
+     */
+    public boolean markPastDueChargeback(UUID tenantId, UUID subscriptionId) {
+        return jdbc.update("""
+                UPDATE billing_subscriptions
+                   SET state = 'past_due', past_due_since = now(), updated_at = now()
+                 WHERE id = ? AND tenant_id = ? AND state = 'active'
+                """, subscriptionId, tenantId) == 1;
+    }
+
+    /**
+     * S6a — the 03:00 job: a {@code past_due} subscription moves to the Free plan (its latest free version). Guarded on
+     * the {@code past_due_since} the job decided on (a recovery or a new decline meanwhile changes nothing). Periods,
+     * mode, trial, cancel and schedule fields are cleared; the anchor is kept for history only (a later checkout sets a
+     * new one). Nothing else of the tenant is touched.
+     *
+     * @return true when the row moved.
+     */
+    public boolean moveToFree(UUID tenantId, UUID subscriptionId, java.time.OffsetDateTime expectedPastDueSince) {
+        return jdbc.update("""
+                UPDATE billing_subscriptions
+                   SET state = 'free', plan_code = 'free', interval = 'month',
+                       plan_version = (SELECT max(version) FROM billing_plans WHERE code = 'free' AND interval = 'month'),
+                       mode = NULL, current_period_start = NULL, current_period_end = NULL, trial_ends_at = NULL,
+                       cancel_at_period_end = false, scheduled_plan_code = NULL, scheduled_interval = NULL,
+                       past_due_since = NULL, downgraded_at = now(), updated_at = now()
+                 WHERE id = ? AND tenant_id = ? AND state = 'past_due' AND past_due_since = ?
+                """, subscriptionId, tenantId, expectedPastDueSince) == 1;
+    }
 }

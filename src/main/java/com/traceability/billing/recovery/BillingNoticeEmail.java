@@ -1,0 +1,249 @@
+package com.traceability.billing.recovery;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.traceability.billing.BillingLaunch;
+import com.traceability.billing.receipt.BillingReceiptEmail;
+import com.traceability.billing.receipt.ReceiptFormat;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DecimalStyle;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Kashier S6a — renders an owner notice (payment failed, moved to Free, card expiring) as ONE bilingual email, Arabic
+ * first, "[TEST]" for test mode. Built from the stored notice payload only (amount, plan, card brand + last 4, the
+ * downgrade instant, the expiry month) — never a token, agreement id, key or Kashier body.
+ *
+ * <p>The downgrade time is exact, in Cairo: "tonight at 3:00 AM (Cairo time), Friday 4 December" /
+ * "الليلة الساعة 3 الفجر (بتوقيت القاهرة)، الجمعة 4 ديسمبر" when it is at most 24 h after {@code now}, else
+ * "at 3:00 AM (Cairo time) on Saturday 5 December".
+ */
+public final class BillingNoticeEmail {
+
+    public record Rendered(String subject, String html) {}
+
+    private static final String FONT = "'Geist', -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+    private static final String FONT_AR = "Tahoma, 'Segoe UI', Arial, sans-serif";
+    private static final DateTimeFormatter EN_DAY = DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.ENGLISH);
+    private static final DateTimeFormatter AR_DAY = DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.forLanguageTag("ar"))
+            .withDecimalStyle(DecimalStyle.STANDARD);
+
+    private BillingNoticeEmail() {}
+
+    public static Rendered render(String kind, JsonNode payload, boolean test, Instant now, String billingUrl) {
+        String prefix = test ? "[TEST] " : "";
+        return switch (kind) {
+            case "payment_failed" -> paymentFailed(prefix, payload, test, now, billingUrl);
+            case "downgraded" -> downgraded(prefix, payload, test, billingUrl);
+            case "card_expiring" -> cardExpiring(prefix, payload, test, billingUrl);
+            default -> throw new IllegalArgumentException("unknown notice kind");
+        };
+    }
+
+    // ── the three notices ─────────────────────────────────────────────────────
+
+    private static Rendered paymentFailed(String prefix, JsonNode p, boolean test, Instant now, String url) {
+        boolean chargeback = "chargeback".equals(text(p, "reason"));
+        String subject = prefix + (chargeback
+                ? "تعذّر تحصيل دفعتك لـ Traced / We couldn't collect your Traced payment"
+                : "تعذّر تجديد اشتراكك في Traced / We couldn't renew your Traced subscription");
+        Instant at = instant(p, "downgrade_at");
+        String plan = ReceiptFormat.planName(text(p, "plan_code"));
+        long amount = p.path("amount_minor").asLong(0);
+
+        List<String[]> ar = new ArrayList<>();
+        List<String[]> en = new ArrayList<>();
+        ar.add(row("الباقة", "Traced " + plan));
+        en.add(row("Plan", "Traced " + plan));
+        if (amount > 0) {
+            ar.add(row("المبلغ", ReceiptFormat.amount(amount) + " ج.م"));
+            en.add(row("Amount", "EGP " + ReceiptFormat.amount(amount)));
+        }
+        String cardAr = card(p, "بطاقة");
+        String cardEn = card(p, "Card");
+        if (cardEn != null) {
+            ar.add(row("البطاقة", cardAr));
+            en.add(row("Card", cardEn));
+        }
+        String whenAr = at == null ? "" : downgradeAr(at, now);
+        String whenEn = at == null ? "" : downgradeEn(at, now);
+
+        String introAr = chargeback
+                ? "تم استرجاع دفعتك الأخيرة لـ Traced من خلال البنك، لذلك لم نستلم قيمة اشتراكك."
+                : "حاولنا تجديد اشتراكك لكن البنك رفض العملية على بطاقتك المحفوظة.";
+        String introEn = chargeback
+                ? "Your last Traced payment was reversed by your bank, so your subscription isn't paid."
+                : "We tried to renew your subscription, but your bank declined the charge on your saved card.";
+        String nextAr = at == null ? "" : "سينتقل حسابك إلى الباقة المجانية " + whenAr + " ما لم تتم عملية الدفع قبل ذلك. "
+                + (chargeback ? "تواصل معنا لتسوية الدفعة." : "ادفع الآن من الإعدادات ← الفوترة.")
+                + " لن يتم حذف أي شيء من بياناتك.";
+        String nextEn = at == null ? "" : "Your account moves to the Free plan " + whenEn + " unless the payment is made "
+                + "before then. " + (chargeback ? "Contact us to settle the payment." : "Pay now from Settings → Billing.")
+                + " Nothing in your account is deleted.";
+        return new Rendered(subject, page(subject, test,
+                chargeback ? "لم يتم تحصيل الدفعة" : "تعذّر تجديد الاشتراك", introAr, nextAr, ar,
+                chargeback ? "Payment not collected" : "Renewal failed", introEn, nextEn, en,
+                chargeback ? null : "ادفع الآن", chargeback ? null : "Pay now", url));
+    }
+
+    private static Rendered downgraded(String prefix, JsonNode p, boolean test, String url) {
+        String subject = prefix + "تم نقل حسابك إلى الباقة المجانية / Your Traced account moved to the Free plan";
+        String plan = ReceiptFormat.planName(text(p, "plan_code"));
+        List<String[]> ar = new ArrayList<>();
+        List<String[]> en = new ArrayList<>();
+        if (!plan.isEmpty()) {
+            ar.add(row("الباقة السابقة", "Traced " + plan));
+            en.add(row("Previous plan", "Traced " + plan));
+        }
+        ar.add(row("الباقة الحالية", "Traced Free"));
+        en.add(row("Current plan", "Traced Free"));
+        return new Rendered(subject, page(subject, test,
+                "حسابك الآن على الباقة المجانية",
+                "لم نستلم دفعة اشتراكك، لذلك نقلنا حسابك إلى الباقة المجانية.",
+                "لم يتم حذف أي شيء — كل بياناتك ومخزونك كما هي. يمكنك الاشتراك مرة أخرى في أي وقت من الإعدادات ← الفوترة.", ar,
+                "Your account is now on the Free plan",
+                "We didn't receive your subscription payment, so your account moved to the Free plan.",
+                "Nothing was deleted — your data and stock are all still there. Subscribe again any time from "
+                        + "Settings → Billing.", en,
+                "اشترك مرة أخرى", "Subscribe again", url));
+    }
+
+    private static Rendered cardExpiring(String prefix, JsonNode p, boolean test, String url) {
+        String subject = prefix + "بطاقتك المحفوظة ستنتهي قريبًا / Your saved card expires soon";
+        String expiry = String.format("%02d/%d", p.path("exp_month").asInt(), p.path("exp_year").asInt());
+        Instant renewal = instant(p, "renewal_at");
+        LocalDate day = renewal == null ? null : renewal.atZone(BillingLaunch.CAIRO).toLocalDate();
+        List<String[]> ar = new ArrayList<>();
+        List<String[]> en = new ArrayList<>();
+        String cardAr = card(p, "بطاقة");
+        String cardEn = card(p, "Card");
+        if (cardEn != null) {
+            ar.add(row("البطاقة", cardAr));
+            en.add(row("Card", cardEn));
+        }
+        ar.add(row("تنتهي في", expiry));
+        en.add(row("Expires", expiry));
+        if (day != null) {
+            ar.add(row("التجديد القادم", ReceiptFormat.dateAr(day)));
+            en.add(row("Next renewal", ReceiptFormat.dateEn(day)));
+        }
+        return new Rendered(subject, page(subject, test,
+                "بطاقتك المحفوظة ستنتهي قبل التجديد القادم",
+                "البطاقة التي نجدد بها اشتراكك في Traced ستنتهي صلاحيتها قبل موعد التجديد القادم.",
+                "إذا لم تنجح عملية التجديد، يمكنك الدفع ببطاقة أخرى من الإعدادات ← الفوترة.", ar,
+                "Your saved card expires before your next renewal",
+                "The card we renew your Traced subscription with expires before your next renewal date.",
+                "If the renewal doesn't go through, you can pay with another card from Settings → Billing.", en,
+                null, null, url));
+    }
+
+    // ── downgrade wording ──────────────────────────────────────────────────────
+
+    static boolean tonight(Instant at, Instant now) {
+        return !at.isBefore(now) && Duration.between(now, at).compareTo(Duration.ofHours(24)) <= 0;
+    }
+
+    public static String downgradeEn(Instant at, Instant now) {
+        String day = EN_DAY.format(at.atZone(BillingLaunch.CAIRO));
+        return tonight(at, now) ? "tonight at 3:00 AM (Cairo time), " + day : "at 3:00 AM (Cairo time) on " + day;
+    }
+
+    public static String downgradeAr(Instant at, Instant now) {
+        String day = AR_DAY.format(at.atZone(BillingLaunch.CAIRO));
+        return tonight(at, now) ? "الليلة الساعة 3 الفجر (بتوقيت القاهرة)، " + day : "الساعة 3 الفجر (بتوقيت القاهرة) يوم " + day;
+    }
+
+    // ── layout ──────────────────────────────────────────────────────────────────
+
+    private static String page(String subject, boolean test, String titleAr, String introAr, String nextAr,
+                               List<String[]> rowsAr, String titleEn, String introEn, String nextEn,
+                               List<String[]> rowsEn, String buttonAr, String buttonEn, String url) {
+        StringBuilder h = new StringBuilder(6_000);
+        h.append("<!DOCTYPE html>\n<html lang=\"ar\">\n<head>\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\" />\n")
+         .append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n")
+         .append("<title>").append(esc(subject)).append("</title>\n</head>\n")
+         .append("<body style=\"margin:0; padding:0; background-color:#F4F5F7;\">\n")
+         .append("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"background-color:#F4F5F7;\"><tr>")
+         .append("<td align=\"center\" style=\"padding:32px 16px;\">\n")
+         .append("<table role=\"presentation\" width=\"600\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:600px; max-width:600px;\">\n")
+         .append("<tr><td align=\"left\" style=\"padding:0 0 16px 4px; font-family:").append(FONT)
+         .append("; font-size:20px; font-weight:bold; color:#1F2937;\">traced</td></tr>\n");
+        if (test) {
+            h.append("<tr><td style=\"padding:0 0 12px 0;\"><div style=\"background-color:#FEF3C7; border:1px solid #F59E0B; ")
+             .append("border-radius:8px; padding:10px 16px; font-family:").append(FONT)
+             .append("; font-size:14px; color:#92400E; text-align:center;\">")
+             .append("[TEST] وضع تجريبي · [TEST] Test mode</div></td></tr>\n");
+        }
+        h.append("<tr><td style=\"background-color:#FFFFFF; border:1px solid #E5E7EB; border-radius:12px;\">\n");
+        section(h, "rtl", "right", FONT_AR, titleAr, introAr, nextAr, rowsAr, buttonAr, url);
+        h.append("<tr><td style=\"padding:0 40px;\"><div style=\"border-top:1px solid #E5E7EB; height:1px; line-height:1px;\">&nbsp;</div></td></tr>\n");
+        section(h, "ltr", "left", FONT, titleEn, introEn, nextEn, rowsEn, buttonEn, url);
+        h.append("</td></tr>\n</table>\n</td></tr></table>\n</body>\n</html>\n");
+        return h.toString();
+    }
+
+    private static void section(StringBuilder h, String dir, String align, String font, String title, String intro,
+                                String next, List<String[]> rows, String button, String url) {
+        h.append("<table role=\"presentation\" dir=\"").append(dir)
+         .append("\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\">\n");
+        h.append("<tr><td align=\"").append(align).append("\" style=\"padding:32px 40px 0 40px; font-family:").append(font)
+         .append("; font-size:22px; line-height:30px; font-weight:bold; color:#1F2937;\">").append(esc(title)).append("</td></tr>\n");
+        h.append("<tr><td align=\"").append(align).append("\" style=\"padding:8px 40px 0 40px; font-family:").append(font)
+         .append("; font-size:16px; line-height:26px; color:#4B5563;\">").append(esc(intro)).append("</td></tr>\n");
+        h.append("<tr><td style=\"padding:16px 40px 0 40px;\"><table role=\"presentation\" dir=\"").append(dir)
+         .append("\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\">\n");
+        for (String[] row : rows) {
+            h.append("<tr><td align=\"").append(align).append("\" style=\"padding:6px 0; font-family:").append(font)
+             .append("; font-size:14px; color:#6B7280; width:40%;\">").append(esc(row[0]))
+             .append("</td><td align=\"").append(align).append("\" style=\"padding:6px 0; font-family:").append(font)
+             .append("; font-size:14px; color:#1F2937;\" dir=\"auto\">").append(esc(row[1])).append("</td></tr>\n");
+        }
+        h.append("</table></td></tr>\n");
+        if (next != null && !next.isBlank()) {
+            h.append("<tr><td align=\"").append(align).append("\" style=\"padding:16px 40px 0 40px; font-family:").append(font)
+             .append("; font-size:16px; line-height:26px; font-weight:bold; color:#1F2937;\">").append(esc(next)).append("</td></tr>\n");
+        }
+        if (button != null && url != null && url.startsWith("http")) {
+            h.append("<tr><td align=\"").append(align).append("\" style=\"padding:20px 40px 0 40px;\"><a href=\"")
+             .append(esc(url)).append("\" style=\"display:inline-block; background-color:#1F2937; color:#FFFFFF; ")
+             .append("font-family:").append(font).append("; font-size:15px; font-weight:bold; text-decoration:none; ")
+             .append("padding:12px 24px; border-radius:8px;\">").append(esc(button)).append("</a></td></tr>\n");
+        }
+        h.append("<tr><td style=\"padding:0 0 32px 0;\">&nbsp;</td></tr>\n</table>\n");
+    }
+
+    private static String[] row(String k, String v) {
+        return new String[]{k, v};
+    }
+
+    private static String card(JsonNode p, String fallback) {
+        String brand = text(p, "card_brand");
+        String last4 = text(p, "card_last4");
+        if (brand.isEmpty() && last4.isEmpty()) return null;
+        return (brand.isEmpty() ? fallback : brand) + (last4.isEmpty() ? "" : " •••• " + last4);
+    }
+
+    private static String text(JsonNode p, String key) {
+        JsonNode n = p.path(key);
+        return n.isTextual() ? n.asText() : "";
+    }
+
+    private static Instant instant(JsonNode p, String key) {
+        String s = text(p, key);
+        if (s.isEmpty()) return null;
+        try {
+            return Instant.parse(s);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static String esc(String s) {
+        return BillingReceiptEmail.esc(s);
+    }
+}

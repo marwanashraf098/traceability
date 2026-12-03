@@ -7,6 +7,7 @@ import com.traceability.billing.kashier.KashierClient.OrderInfo;
 import com.traceability.billing.kashier.KashierClient.OrderLookup;
 import com.traceability.billing.kashier.KashierClient.OrderTransaction;
 import com.traceability.billing.checkout.BillingActivationJob;
+import com.traceability.billing.renewal.BillingRenewalAlerter;
 import com.traceability.billing.renewal.BillingRenewalSettleJob;
 import com.traceability.billing.kashier.MerchantOrderIds;
 import com.traceability.tenancy.TenantContext;
@@ -74,13 +75,18 @@ public class KashierWebhookVerifier {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final JobScheduler jobs;
+    private final BillingRenewalAlerter alerter;
+
+    /** S6a: what Kashier may send that Traced knows how to read. Anything else (a chargeback, a void…) alerts ops. */
+    static final Set<String> KNOWN_OPERATIONS = Set.of("pay", "refund");
 
     public KashierWebhookVerifier(KashierOrderLookup kashier, JdbcTemplate jdbc, PlatformTransactionManager txm,
-                                  JobScheduler jobs) {
+                                  JobScheduler jobs, BillingRenewalAlerter alerter) {
         this.kashier = kashier;
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(txm);
         this.jobs = jobs;
+        this.alerter = alerter;
     }
 
     /** Verifies one stored webhook. Returns null when there is nothing to do (gone, or no longer 'pending'). */
@@ -182,6 +188,7 @@ public class KashierWebhookVerifier {
             firstPaymentHook(row);
             renewalHook(row);
         }
+        unknownOperationAlert(row, c, event);
         return true;
     }
 
@@ -209,13 +216,45 @@ public class KashierWebhookVerifier {
         });
     }
 
+    /**
+     * S6a — passive chargeback watch: Kashier's own transaction for this webhook is an operation Traced doesn't handle
+     * (a chargeback, a dispute, a void — anything but pay / refund), or none could be named. Nothing changes: a WARN
+     * (field names only) and, after commit, an operator email — ops records a chargeback by hand
+     * ({@code POST /api/v1/ops/billing/attempts/{id}/chargeback}).
+     */
+    private void unknownOperationAlert(Row row, Comparison c, String event) {
+        if (event != null && KNOWN_OPERATIONS.contains(event)) return;
+        if (event == null && c.result() != Result.CONFIRMED && c.result() != Result.MISMATCH) return;   // not found yet
+        String op = event == null ? "unknown" : event;
+        log.warn("kashier webhook with an operation Traced doesn't handle tenant={} webhook_event={} operation={} "
+                + "verify_result={} — possible chargeback, ops alerted", row.tenantId(), row.id(), op, c.result());
+        UUID tenantId = row.tenantId();
+        UUID eventId = row.id();
+        String ref = row.merchantOrderId();
+        String result = c.result().name().toLowerCase(Locale.ROOT);
+        Runnable send = () -> alerter.alert("Kashier sent an operation Traced doesn't handle (" + op + ")",
+                "tenant " + tenantId + ", webhook event " + eventId + ", reference " + ref + ", operation " + op
+                        + ", verify result " + result + ". If this is a chargeback, record it: POST "
+                        + "/api/v1/ops/billing/attempts/{attemptId}/chargeback (dry run first). Nothing was changed.");
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    send.run();
+                }
+            });
+        } else {
+            send.run();
+        }
+    }
+
     /** S4 — see the class comment. Runs inside the write transaction (tenant context = row's tenant). */
     private void firstPaymentHook(Row row) {
         MerchantOrderIds.Ref ref = MerchantOrderIds.parse(row.merchantOrderId()).orElse(null);
         if (ref == null || !ref.tenantId().equals(row.tenantId())) return;
         List<java.util.Map<String, Object>> attempts = jdbc.queryForList("""
                 SELECT amount_minor, currency FROM billing_charge_attempts
-                 WHERE id = ? AND tenant_id = ? AND kind = 'first' AND status = 'pending' FOR UPDATE
+                 WHERE id = ? AND tenant_id = ? AND kind IN ('first', 'recovery') AND status = 'pending' FOR UPDATE
                 """, ref.attemptId(), row.tenantId());
         if (attempts.isEmpty()) return;
         java.util.Map<String, Object> a = attempts.get(0);

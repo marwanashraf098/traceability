@@ -1,0 +1,84 @@
+package com.traceability.billing.recovery;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.jobrunr.scheduling.JobScheduler;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Kashier S6a — the ONLY writer of {@code billing_notices} rows (V264). {@link #queue} runs INSIDE the caller's
+ * transaction (the decline, the downgrade, the chargeback, the card-expiry scan) on the app pool under the tenant's RLS:
+ * one row per (tenant, kind, key) — a second queue of the same notice is a no-op, so an owner gets each email at most
+ * once. After commit ONE {@link BillingNoticeEmailJob} is enqueued (ids only). With
+ * {@code TRACED_BILLING_NOTICES_ENABLED} off nothing is written (turning it on later never sends old news).
+ *
+ * <p>The payload carries amounts, plan codes, card brand + last 4, instants and the expiry month only — never a token,
+ * agreement id, key or Kashier body.
+ */
+@Component
+public class BillingNotices {
+
+    private static final Logger log = LoggerFactory.getLogger(BillingNotices.class);
+
+    public static final Set<String> KINDS = Set.of("payment_failed", "downgraded", "card_expiring");
+
+    private final JdbcTemplate jdbc;
+    private final JobScheduler jobs;
+    private final BillingRecoverySettings settings;
+
+    public BillingNotices(JdbcTemplate jdbc, JobScheduler jobs, BillingRecoverySettings settings) {
+        this.jdbc = jdbc;
+        this.jobs = jobs;
+        this.settings = settings;
+    }
+
+    /** Inside the caller's transaction (tenant context set). Returns the new notice id, or null (off / already there). */
+    public UUID queue(UUID tenantId, String kind, String key, String mode, ObjectNode payload) {
+        if (!KINDS.contains(kind)) throw new IllegalArgumentException("unknown notice kind");
+        if (!settings.noticesEnabled()) {
+            log.info("billing notice not queued (TRACED_BILLING_NOTICES_ENABLED off) tenant={} kind={}", tenantId, kind);
+            return null;
+        }
+        List<UUID> ids = jdbc.queryForList("""
+                INSERT INTO billing_notices (tenant_id, kind, notice_key, mode, payload)
+                VALUES (?, ?, ?, ?, ?::jsonb)
+                ON CONFLICT (tenant_id, kind, notice_key) DO NOTHING
+                RETURNING id
+                """, UUID.class, tenantId, kind, key, mode, payload.toString());
+        if (ids.isEmpty()) return null;
+        UUID id = ids.get(0);
+        log.info("billing notice queued tenant={} kind={} notice={}", tenantId, kind, id);
+        afterCommit(() -> BillingNoticeEmailJob.enqueue(jobs, tenantId, id));
+        return id;
+    }
+
+    private static void afterCommit(Runnable r) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            safely(r);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                safely(r);
+            }
+        });
+    }
+
+    private static void safely(Runnable r) {
+        try {
+            r.run();
+        } catch (RuntimeException e) {
+            log.warn("billing notice: enqueue after commit failed (the sweep sends it) error={}",
+                    e.getClass().getSimpleName());
+        }
+    }
+}

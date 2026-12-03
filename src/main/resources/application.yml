@@ -168,6 +168,18 @@ traced:
     receipts:
       vat-note-en: ${TRACED_RECEIPT_VAT_NOTE:incl. VAT}
       vat-note-ar: ${TRACED_RECEIPT_VAT_NOTE_AR:شاملة ضريبة القيمة المضافة}
+    # Failed payments (S6a, BillingRecoverySettings). Every switch defaults off / dry run.
+    # pay-now: the owner's past_due bar + panel, "Pay now" on the saved card (≤ daily-cap tries per Cairo day) and
+    # "Use another card" (a hosted Kashier page). downgrade: the 03:00 Cairo move to Free (+ hourly catch-up) — only
+    # logs "would downgrade" while dry-run is true. notices: owner emails (payment failed / moved to Free / card
+    # expiring) to every active owner.
+    pay-now:
+      enabled: ${TRACED_BILLING_PAY_NOW_ENABLED:false}
+    downgrade:
+      enabled: ${TRACED_BILLING_DOWNGRADE_ENABLED:false}
+      dry-run: ${TRACED_BILLING_DOWNGRADE_DRY_RUN:true}
+    notices:
+      enabled: ${TRACED_BILLING_NOTICES_ENABLED:false}
   # Returns portal fees per-store rollout (PortalFeesRollout): comma-separated tenant ids that get fees while
   # traced.portal-fees.settings-enabled stays false. Empty = no store (today's behaviour).
   portal-fees:

@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { BillingOverview, BillingPlan, ServerMessageError, getBillingOverview, isKashierPaymentUrl, startCheckout } from '../../api'
+import { BillingOverview, BillingPlan, ServerMessageError, getBillingOverview, isKashierPaymentUrl, payNowAnotherCard,
+  payNowSavedCard, startCheckout } from '../../api'
+import { downgradeTimeText } from '../../components/BillingPastDueBar'
 import { Button, Skeleton, cn } from '../../components/ui'
 import PaymentHistory from './PaymentHistory'
 
@@ -26,6 +28,44 @@ export default function BillingTab() {
   useEffect(() => {
     getBillingOverview().then(d => setData(d)).catch(() => setLoadError(true))
   }, [])
+
+  const [payMsg, setPayMsg] = useState<string | null>(null)
+
+  function reload() {
+    getBillingOverview().then(d => setData(d)).catch(() => setLoadError(true))
+  }
+
+  // S6a — "Pay now" on the saved card: one charge of the declined renewal.
+  async function payNow() {
+    setBusy('pay-now')
+    setError(null)
+    setPayMsg(null)
+    try {
+      const r = await payNowSavedCard()
+      setPayMsg(t(`billing.pastDue.result.${r.status}`))
+      reload()
+    } catch (e) {
+      setError(e instanceof ServerMessageError ? e.messageFor(i18n.language) : t('billing.pastDue.payError'))
+      reload()
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  // S6a — "Use another card": Kashier's hosted page for the declined renewal (the new card replaces the saved one).
+  async function anotherCard() {
+    setBusy('another-card')
+    setError(null)
+    setPayMsg(null)
+    try {
+      const r = await payNowAnotherCard()
+      if (!isKashierPaymentUrl(r.redirectUrl)) throw new Error('bad_redirect')
+      window.location.assign(r.redirectUrl)
+    } catch (e) {
+      setError(e instanceof ServerMessageError ? e.messageFor(i18n.language) : t('settings.billing.startError'))
+      setBusy(null)
+    }
+  }
 
   async function subscribe(code: string) {
     setBusy(code)
@@ -75,6 +115,52 @@ export default function BillingTab() {
               </p>
             )}
           </div>
+
+          {data.pastDue && (
+            <div role="alert" className="rounded-2xl border border-danger/30 bg-danger/[0.06] px-4 py-3 space-y-2"
+              data-testid="billing-past-due">
+              <p className="text-body font-semibold text-primary">
+                {t(data.pastDue.reason === 'declined' ? 'billing.pastDue.panel.titleDeclined' : 'billing.pastDue.panel.titleOther')}
+              </p>
+              <p className="text-small text-primary" data-testid="billing-past-due-when">
+                {t('billing.pastDue.panel.when', { when: downgradeTimeText(data.pastDue.downgradeAt, i18n.language === 'ar' ? 'ar' : 'en') })}
+              </p>
+              {data.pastDue.amountMinor != null && (
+                <p className="text-small text-muted">
+                  {t('billing.pastDue.panel.amount', { amount: egp(data.pastDue.amountMinor, i18n.language) })}
+                  {data.pastDue.card?.last4 && <span dir="ltr"> · {(data.pastDue.card.brand ?? t('settings.billing.history.cardFallback'))} •••• {data.pastDue.card.last4}</span>}
+                </p>
+              )}
+              {data.pastDue.reason !== 'declined' && (
+                <p className="text-small text-muted">{t('billing.pastDue.panel.contact')}</p>
+              )}
+              {data.pastDue.processing && (
+                <p role="status" className="text-small text-muted">{t('billing.pastDue.panel.processing')}</p>
+              )}
+              {data.pastDue.canPay && !data.pastDue.processing && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {data.pastDue.card && (data.pastDue.savedCardTriesLeft ?? 0) > 0 && (
+                    <span data-testid="billing-pay-now">
+                      <Button onClick={payNow} loading={busy === 'pay-now'} disabled={busy !== null}>
+                        {t('billing.pastDue.panel.payNow')}
+                      </Button>
+                    </span>
+                  )}
+                  <span data-testid="billing-another-card">
+                    <Button variant="secondary" onClick={anotherCard} loading={busy === 'another-card'} disabled={busy !== null}>
+                      {t('billing.pastDue.panel.anotherCard')}
+                    </Button>
+                  </span>
+                </div>
+              )}
+              {data.pastDue.canPay && !data.pastDue.processing && data.pastDue.card && data.pastDue.savedCardTriesLeft === 0 && (
+                <p className="text-caption text-muted">{t('billing.pastDue.panel.limit')}</p>
+              )}
+              <p className="text-caption text-muted">{t('billing.pastDue.panel.nothingDeleted')}</p>
+            </div>
+          )}
+
+          {payMsg && <p role="status" className="text-small text-primary" data-testid="billing-pay-result">{payMsg}</p>}
 
           {data.checkout && data.checkout.status === 'checking' && (
             <p role="status" className="text-small text-muted">{t('settings.billing.checking')}</p>

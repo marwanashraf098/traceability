@@ -1358,6 +1358,16 @@ export interface Me {
   hasEverScannedReturn?: boolean
   /** Paid plans announcement — absent when off, for demo / review tenants, or once the date has passed. */
   paidPlansAnnouncement?: PaidPlansAnnouncement
+  /** Kashier S6a — the owner's "renewal failed" bar; absent unless the subscription is past_due (and Pay now is on). */
+  billingNotice?: BillingNotice
+}
+
+/** S6a: the subscription is past_due — the account moves to Free at `downgradeAt` (an instant; 03:00 Cairo). */
+export interface BillingNotice {
+  kind: 'past_due'
+  /** declined = a renewal the bank declined (Pay now works); other = e.g. a chargeback (contact support). */
+  reason: 'declined' | 'other'
+  downgradeAt: string
 }
 
 /** The tenant's paid start date (YYYY-MM-DD, BillingLaunch.paidStartDate) and what this user should see. */
@@ -5598,6 +5608,23 @@ export interface BillingOverview {
                   currentPeriodEnd?: string; trialEndsAt?: string }
   plans: BillingPlan[]
   checkout?: { attemptId: string; status: CheckoutStatus; planCode: string; interval: string }
+  /** S6a — present only while the subscription is past_due. */
+  pastDue?: BillingPastDue
+}
+
+export interface BillingPastDue {
+  since: string
+  /** The exact move-to-Free instant (03:00 Cairo). */
+  downgradeAt: string
+  reason: 'declined' | 'other'
+  amountMinor?: number
+  card?: { brand?: string; last4?: string }
+  /** Pay now / Use another card are offered. */
+  canPay: boolean
+  /** A payment is being confirmed — wait. Present with a declined renewal. */
+  processing?: boolean
+  /** Saved-card tries left today (Cairo). Present with a declined renewal. */
+  savedCardTriesLeft?: number
 }
 
 export interface CheckoutCurrent {
@@ -5606,6 +5633,8 @@ export interface CheckoutCurrent {
   planCode?: string
   interval?: string
   amountMinor?: number
+  /** S6a: 'recovery' for a "Use another card" payment; absent for a first payment. */
+  kind?: 'recovery'
 }
 
 export function getBillingOverview() {
@@ -5616,7 +5645,7 @@ export function getBillingOverview() {
 export interface BillingPayment {
   id: string
   date: string
-  kind: 'first' | 'renewal'
+  kind: 'first' | 'renewal' | 'recovery'
   planCode?: string
   interval?: string
   periodFrom?: string
@@ -5624,7 +5653,7 @@ export interface BillingPayment {
   amountMinor: number
   currency: string
   card?: { brand?: string; last4?: string }
-  status: 'paid' | 'declined' | 'not_charged' | 'processing'
+  status: 'paid' | 'declined' | 'not_charged' | 'processing' | 'charged_back'
   receiptNumber?: string
   test: boolean
 }
@@ -5656,6 +5685,25 @@ export async function startCheckout(planCode: string, interval: string): Promise
     throw new ServerMessageError(res.status, b?.code, b?.message_en ?? `${res.status}`, b?.message_ar)
   }
   return res.json()
+}
+
+async function billingPost<T>(path: string): Promise<T> {
+  const res = await authFetch(path, { method: 'POST' })
+  if (!res.ok) {
+    const b = await res.json().catch(() => null) as { code?: string; message_en?: string; message_ar?: string } | null
+    throw new ServerMessageError(res.status, b?.code, b?.message_en ?? `${res.status}`, b?.message_ar)
+  }
+  return res.json()
+}
+
+/** S6a — "Pay now" on the saved card (one charge of the declined renewal). Refusals → ServerMessageError. */
+export function payNowSavedCard() {
+  return billingPost<{ status: 'paid' | 'declined' | 'failed' | 'checking' }>('/billing/pay-now')
+}
+
+/** S6a — "Use another card": a Kashier hosted page for the declined renewal. Refusals → ServerMessageError. */
+export function payNowAnotherCard() {
+  return billingPost<{ attemptId: string; redirectUrl: string }>('/billing/pay-now/session')
 }
 
 /** Only ever leave for Kashier's own hosted page. */

@@ -42,6 +42,14 @@ public class UserService {
         this.billingRollout = billingRollout;
     }
 
+    /** Kashier S6a — /me's {@code billingNotice} key (past_due owner bar). Optional like billingRollout. */
+    private com.traceability.billing.recovery.BillingPastDueNotice billingPastDueNotice;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setBillingPastDueNotice(com.traceability.billing.recovery.BillingPastDueNotice billingPastDueNotice) {
+        this.billingPastDueNotice = billingPastDueNotice;
+    }
+
     /** Paid plans announcement — /me's {@code paidPlansAnnouncement} key. Optional like billingRollout. */
     private com.traceability.billing.PaidPlansAnnouncement paidPlansAnnouncement;
 
@@ -150,6 +158,11 @@ public class UserService {
         // this transaction's tenant): sent as true or not at all, so every other /me is unchanged.
         if ("owner".equals(self.get("role")) && billingRollout != null && billingRollout.on(tenantId)) {
             self.put("billing", true);
+            // Kashier S6a — the past_due bar (absent unless past_due and Pay now is switched on).
+            if (billingPastDueNotice != null) {
+                Map<String, Object> notice = billingPastDueNotice.forMe(tenantId);
+                if (notice != null) self.put(com.traceability.billing.recovery.BillingPastDueNotice.ME_KEY, notice);
+            }
         }
         // Paid plans announcement — {paidStartDate, showBar, showPopup, supportContact?} or absent (off, demo / review,
         // date passed): every other /me is unchanged. PaidPlansAnnouncement is the one rule.

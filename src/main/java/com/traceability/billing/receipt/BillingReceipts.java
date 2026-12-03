@@ -117,7 +117,7 @@ public class BillingReceipts {
                   LEFT JOIN billing_periods p ON p.id = a.period_id AND p.tenant_id = a.tenant_id
                   LEFT JOIN LATERAL (""" + CARD_SQL + """
                        ) pm ON true
-                 WHERE a.id = ? AND a.tenant_id = ? AND a.status = 'succeeded' AND a.kind IN ('first', 'renewal')
+                 WHERE a.id = ? AND a.tenant_id = ? AND a.status = 'succeeded' AND a.kind IN ('first', 'renewal', 'recovery')
                    FOR UPDATE OF a
                 """, (rs, i) -> new Source(rs.getString("kind"), rs.getString("mode"), rs.getLong("amount_minor"),
                         rs.getString("currency"), rs.getString("transaction_id"), rs.getString("merchant_order_id"),
@@ -146,9 +146,17 @@ public class BillingReceipts {
                      period_start, period_end, amount_minor, currency, card_brand, card_last4, payment_reference,
                      billed_to)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
-                """, UUID.class, tenantId, attemptId, a.mode(), series, seq, number, a.kind(), a.paidAt(),
+                """, UUID.class, tenantId, attemptId, a.mode(), series, seq, number,
+                // S6a: a recovery ("Use another card") pays a renewal period — its receipt is a renewal receipt.
+                "recovery".equals(a.kind()) ? "renewal" : a.kind(), a.paidAt(),
                 a.planCode(), a.interval(), a.periodStart(), a.periodEnd(), a.amountMinor(), a.currency(),
                 a.brand(), a.last4(), reference, a.billedTo());
+        // S6a (H): the ledger records the receipt — in the same savepoint, so a failed issue leaves no row either.
+        jdbc.update("""
+                INSERT INTO billing_events (tenant_id, type, actor_type, details)
+                VALUES (?, 'receipt_issued', 'system',
+                        jsonb_build_object('receipt_id', ?::text, 'receipt_number', ?::text, 'attempt_id', ?::text))
+                """, tenantId, id.toString(), number, attemptId.toString());
         return new Issued(id, true);
     }
 

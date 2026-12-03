@@ -10,7 +10,11 @@ import com.traceability.billing.kashier.KashierAmount;
 import com.traceability.billing.kashier.KashierClient;
 import com.traceability.billing.kashier.KashierProvider;
 import com.traceability.billing.kashier.MerchantOrderIds;
+import com.traceability.billing.checkout.BillingException;
 import com.traceability.billing.receipt.BillingReceipts;
+import com.traceability.billing.recovery.BillingDowngrade;
+import com.traceability.billing.recovery.BillingNotices;
+import com.traceability.billing.recovery.BillingRecoverySettings;
 import com.traceability.tenancy.TenantContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -89,10 +93,13 @@ public class BillingRenewalService {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final BillingReceipts receipts;
+    private final BillingNotices notices;
+    private final BillingRecoverySettings recovery;
 
     public BillingRenewalService(BillingRenewalKashier kashier, KashierProvider provider, BillingCardCipher cipher,
                                  BillingRollout rollout, BillingRenewalSettings settings, BillingRenewalAlerter alerter,
-                                 JdbcTemplate jdbc, PlatformTransactionManager txm, BillingReceipts receipts) {
+                                 JdbcTemplate jdbc, PlatformTransactionManager txm, BillingReceipts receipts,
+                                 BillingNotices notices, BillingRecoverySettings recovery) {
         this.kashier = kashier;
         this.provider = provider;
         this.cipher = cipher;
@@ -102,6 +109,8 @@ public class BillingRenewalService {
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(txm);
         this.receipts = receipts;
+        this.notices = notices;
+        this.recovery = recovery;
     }
 
     public String runningMode() {
@@ -456,7 +465,11 @@ public class BillingRenewalService {
                      WHERE id = ? AND status = ?
                     """, txId, kashierOrderId, settledBy(source), a.id(), locked.status());
             jdbc.update("UPDATE billing_periods SET status = 'paid' WHERE id = ? AND status = 'open'", a.periodId());
-            boolean advanced = new BillingSubscriptionWriter(jdbc).advanceRenewal(a.tenantId(), subId, start, end);
+            BillingSubscriptionWriter writer = new BillingSubscriptionWriter(jdbc);
+            boolean moved = writer.advanceRenewal(a.tenantId(), subId, start, end);
+            // S6a: a declined period paid after all (Pay now on the saved card) — past_due → active, same anchor.
+            boolean recovered = !moved && writer.recoverFromPastDue(a.tenantId(), subId, start, end);
+            boolean advanced = moved || recovered;
             // S5b: the receipt, under a savepoint — a receipt problem never stops this payment being recorded.
             receipts.issueWithinSettle(s, a.tenantId(), a.id());
             ObjectNode d = details(a.id(), a.ref(), a.amountMinor(), a.mode(), source);
@@ -466,6 +479,12 @@ public class BillingRenewalService {
             if (a.paymentMethodId() != null) d.put("payment_method_id", a.paymentMethodId().toString());
             d.put("subscription_advanced", advanced);
             ledger(a.tenantId(), subId, "renewal_succeeded", source, d);
+            if (recovered) {
+                ObjectNode r = details(a.id(), a.ref(), a.amountMinor(), a.mode(), source);
+                r.put("period_id", a.periodId().toString());
+                r.put("via", "saved_card");
+                ledger(a.tenantId(), subId, "subscription_recovered", source, r);
+            }
             return new Done(advanced, subId);
         }));
         if (done == null) return Outcome.NOTHING;
@@ -499,6 +518,7 @@ public class BillingRenewalService {
             d.put("period_id", a.periodId().toString());
             d.put("past_due", moved);
             ledger(a.tenantId(), subId, "renewal_declined", source, d);
+            if (moved) queuePaymentFailed(a.tenantId(), subId, a.amountMinor(), a.mode(), "declined", a.paymentMethodId());
             return moved;
         }));
         if (pastDue == null) return Outcome.NOTHING;
@@ -715,6 +735,126 @@ public class BillingRenewalService {
             return true;
         }));
         return Boolean.TRUE.equals(done);
+    }
+
+    // ── S6a: "Pay now" on the saved card ───────────────────────────────────────
+
+    /**
+     * S6a — the owner's "Pay now" on the SAVED card for a {@code past_due} subscription: ONE new 'renewal' attempt on
+     * the declined period (a NEW reference, {@code created_by} = the owner), through the same claim-before-call path as
+     * the daily run (claim committed → send_started_at stamped → ONE payWithToken, no transaction open → the same
+     * classification and settle). Paid → the subscription is active again on the same anchor. Declined again → it stays
+     * past_due, the 03:00 time does not move. At most {@code daily-cap} (3) owner tries per declined period per Cairo
+     * day. Throws {@link BillingException} when refused (nothing written, Kashier not called).
+     */
+    public Outcome payNow(UUID tenantId, UUID userId) {
+        if (!provider.available()) throw new BillingException(BillingException.Code.PAY_NOW_UNAVAILABLE);
+        String mode = runningMode();
+        UUID attemptId = TenantContext.runAs(tenantId, () -> tx.execute(s -> claimPayNow(tenantId, userId, mode)));
+        log.info("billing pay now claimed tenant={} attempt={}", tenantId, attemptId);
+        return send(tenantId, attemptId, "pay_now");
+    }
+
+    private UUID claimPayNow(UUID tenantId, UUID userId, String mode) {
+        jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", tenantId + ":billing-checkout");
+        List<UUID> subIds = jdbc.queryForList("SELECT id FROM billing_subscriptions WHERE tenant_id = ?", UUID.class,
+                tenantId);
+        Sub sub = subIds.isEmpty() ? null : loadSub(tenantId, subIds.get(0));
+        if (sub == null || !"past_due".equals(sub.state())) throw new BillingException(BillingException.Code.NOT_PAST_DUE);
+        if (!mode.equals(sub.mode()) || sub.periodEnd() == null) {
+            throw new BillingException(BillingException.Code.PAY_NOW_UNAVAILABLE);
+        }
+        Map<String, Object> period = declinedPeriod(jdbc, tenantId, sub.id(), sub.periodEnd());
+        if (period == null) throw new BillingException(BillingException.Code.PAY_NOW_UNAVAILABLE);
+        UUID periodId = (UUID) period.get("id");
+        Map<String, Object> counts = jdbc.queryForMap("""
+                SELECT count(*) FILTER (WHERE status IN ('pending', 'failed_ambiguous', 'needs_review')) AS in_flight,
+                       count(*) FILTER (WHERE status = 'succeeded') AS succeeded,
+                       count(*) FILTER (WHERE kind = 'renewal' AND created_by IS NOT NULL
+                                          AND created_at >= ?) AS owner_tries_today
+                  FROM billing_charge_attempts WHERE period_id = ?
+                """, cairoDayStart(java.time.Instant.now()), periodId);
+        if (((Number) counts.get("in_flight")).longValue() > 0 || ((Number) counts.get("succeeded")).longValue() > 0) {
+            throw new BillingException(BillingException.Code.PAYMENT_IN_PROGRESS);
+        }
+        if (((Number) counts.get("owner_tries_today")).longValue() >= recovery.payNowDailyCap()) {
+            throw new BillingException(BillingException.Code.PAY_NOW_LIMIT);
+        }
+        List<UUID> pm = jdbc.queryForList("SELECT id FROM billing_payment_methods WHERE tenant_id = ? AND mode = ? "
+                + "AND status = 'active'", UUID.class, tenantId, sub.mode());
+        if (pm.isEmpty()) throw new BillingException(BillingException.Code.NO_SAVED_CARD);
+        List<String> customer = jdbc.queryForList("SELECT customer_reference FROM billing_customers WHERE tenant_id = ? "
+                + "AND mode = ?", String.class, tenantId, sub.mode());
+        if (customer.isEmpty()) throw new BillingException(BillingException.Code.PAY_NOW_UNAVAILABLE);
+        long amount = ((Number) period.get("amount_minor")).longValue();
+
+        UUID attemptId = UUID.randomUUID();
+        String ref = MerchantOrderIds.generate(tenantId, attemptId);
+        try {
+            jdbc.update("""
+                    INSERT INTO billing_charge_attempts
+                        (id, tenant_id, period_id, kind, merchant_order_id, amount_minor, mode, status, plan_code,
+                         interval, plan_version, payment_method_id, created_by)
+                    VALUES (?, ?, ?, 'renewal', ?, ?, ?, 'pending', ?, ?, ?, ?, ?)
+                    """, attemptId, tenantId, periodId, ref, amount, sub.mode(), period.get("plan_code"),
+                    period.get("interval"), period.get("plan_version"), pm.get(0), userId);
+        } catch (DuplicateKeyException e) {
+            throw new BillingException(BillingException.Code.PAYMENT_IN_PROGRESS);
+        }
+        ObjectNode det = details(attemptId, ref, amount, sub.mode(), "pay_now");
+        det.put("period_id", periodId.toString());
+        det.put("payment_method_id", pm.get(0).toString());
+        jdbc.update("INSERT INTO billing_events (tenant_id, subscription_id, type, actor_type, actor_id, details) "
+                + "VALUES (?, ?, 'pay_now_claimed', 'user', ?, ?::jsonb)", tenantId, sub.id(), userId, det.toString());
+        return attemptId;
+    }
+
+    /** Start of the Cairo calendar day containing {@code now}. */
+    static OffsetDateTime cairoDayStart(java.time.Instant now) {
+        return now.atZone(BillingPeriods.CAIRO).toLocalDate().atStartOfDay(BillingPeriods.CAIRO).toOffsetDateTime();
+    }
+
+    /**
+     * The period a past_due subscription owes: the one starting at its current period's end, still 'open', with a
+     * declined attempt. Null when there is none (e.g. a chargeback made it past_due — Pay now doesn't apply). In the
+     * caller's transaction.
+     */
+    public static Map<String, Object> declinedPeriod(JdbcTemplate jdbc, UUID tenantId, UUID subscriptionId,
+                                                     OffsetDateTime start) {
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT p.id, p.amount_minor, p.plan_code, p.interval, p.plan_version, p.period_start, p.period_end
+                  FROM billing_periods p
+                 WHERE p.tenant_id = ? AND p.subscription_id = ? AND p.period_start = ? AND p.status = 'open'
+                   AND EXISTS (SELECT 1 FROM billing_charge_attempts a WHERE a.period_id = p.id AND a.status = 'declined')
+                """, tenantId, subscriptionId, start);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /** Inside the decline's transaction: the owners' "payment failed" notice (once per subscription + past_due_since). */
+    private void queuePaymentFailed(UUID tenantId, UUID subId, long amountMinor, String mode, String reason, UUID pmId) {
+        Map<String, Object> sub = jdbc.queryForMap("SELECT plan_code, interval, past_due_since FROM billing_subscriptions "
+                + "WHERE id = ?", subId);
+        java.time.Instant since = toInstant(sub.get("past_due_since"));
+        ObjectNode p = JSON.createObjectNode();
+        p.put("reason", reason);
+        p.put("plan_code", (String) sub.get("plan_code"));
+        p.put("interval", (String) sub.get("interval"));
+        p.put("amount_minor", amountMinor);
+        p.put("downgrade_at", BillingDowngrade.downgradeAt(since, recovery.downgradeMinGrace()).toString());
+        if (pmId != null) {
+            jdbc.queryForList("SELECT brand, last4 FROM billing_payment_methods WHERE id = ? AND tenant_id = ?", pmId,
+                    tenantId).stream().findFirst().ifPresent(c -> {
+                        if (c.get("brand") != null) p.put("card_brand", (String) c.get("brand"));
+                        if (c.get("last4") != null) p.put("card_last4", (String) c.get("last4"));
+                    });
+        }
+        notices.queue(tenantId, "payment_failed", subId + ":" + since, mode, p);
+    }
+
+    private static java.time.Instant toInstant(Object v) {
+        if (v instanceof java.sql.Timestamp t) return t.toInstant();
+        if (v instanceof OffsetDateTime o) return o.toInstant();
+        throw new IllegalStateException("unexpected timestamp type");
     }
 
     // ── reconciler entry points ────────────────────────────────────────────────

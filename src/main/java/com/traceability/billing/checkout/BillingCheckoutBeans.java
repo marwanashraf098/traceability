@@ -26,6 +26,11 @@ public class BillingCheckoutBeans {
             public KashierClient.OrderLookup orderByReference(String merchantOrderId) {
                 return kashier.client().getOrderByReference(merchantOrderId);
             }
+
+            @Override
+            public KashierClient.DeleteResult deleteToken(String cardToken, String customerReference) {
+                return kashier.client().deleteToken(cardToken, customerReference);
+            }
         };
     }
 }

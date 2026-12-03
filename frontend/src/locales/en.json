@@ -3143,11 +3143,13 @@
         "receipt": "Receipt",
         "first": "first payment",
         "renewal": "renewal",
+        "recovery": "renewal (another card)",
         "status": {
           "paid": "Paid",
           "declined": "Declined",
           "not_charged": "Not charged",
-          "processing": "Processing"
+          "processing": "Processing",
+          "charged_back": "Charged back"
         },
         "test": "Test",
         "cardFallback": "Card",
@@ -8289,6 +8291,34 @@
     }
   },
   "billing": {
+    "pastDue": {
+      "bar": {
+        "declined": "We couldn't renew your subscription.",
+        "other": "Your last payment wasn't collected.",
+        "when": "Your account moves to the Free plan {{when}} unless it's paid.",
+        "payNow": "Pay now",
+        "details": "Details"
+      },
+      "panel": {
+        "titleDeclined": "Your bank declined the renewal",
+        "titleOther": "Your last payment wasn't collected",
+        "when": "Your account moves to the Free plan {{when}} unless the payment is made before then.",
+        "amount": "Amount due: EGP {{amount}}",
+        "contact": "Contact us to settle the payment.",
+        "processing": "A payment is being confirmed. This page updates once it's done.",
+        "payNow": "Pay now with saved card",
+        "anotherCard": "Use another card",
+        "limit": "You've tried your saved card 3 times today. Use another card, or try again tomorrow.",
+        "nothingDeleted": "Nothing in your account is deleted if it moves to Free."
+      },
+      "result": {
+        "paid": "Payment received — your subscription is active again.",
+        "declined": "Your bank declined the payment again. Try another card.",
+        "failed": "The payment didn't go through. Nothing was charged — try again.",
+        "checking": "We're confirming this payment with Kashier. This page updates once it's done."
+      },
+      "payError": "The payment couldn't be started. Nothing was charged — try again."
+    },
     "return": {
       "confirming": {
         "title": "Confirming your payment…",

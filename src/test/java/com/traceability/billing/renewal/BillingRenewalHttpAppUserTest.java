@@ -275,7 +275,8 @@ class BillingRenewalHttpAppUserTest {
         assertThat(ts(s.get("current_period_start"))).isEqualTo(f.periodEnd().toInstant());
         assertThat(ts(s.get("current_period_end"))).isEqualTo(expectedEnd.toInstant());
         assertThat(ts(s.get("anchor_at"))).isEqualTo(f.periodStart().toInstant());
-        assertThat(ledgerTypes(f.tenant())).containsExactly("renewal_claimed", "renewal_succeeded");
+        // S6a (H, approved): the receipt is recorded in the ledger, inside the settle's savepoint.
+        assertThat(ledgerTypes(f.tenant())).containsExactly("renewal_claimed", "receipt_issued", "renewal_succeeded");
 
         // Not due any more: a second run (same day) charges nothing.
         chargeJob.charge(f.tenant(), f.sub());

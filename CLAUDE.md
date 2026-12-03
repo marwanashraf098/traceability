@@ -740,6 +740,27 @@ to plans or checkout. The screen keeps it off station mode and `PAID_PLANS_EXCLU
 - **`GET /api/v1/billing/payments`** (owner only, under RLS, newest first, size ≤ 50): first-payment attempts only once
   paid / declined / in review; status paid | declined | not_charged | processing; no reference, code or token.
 
+**S6a (V264, 2026-12-03) — failed payments, package `billing.recovery`. Every switch off / dry run by default**
+(`TRACED_BILLING_PAY_NOW_ENABLED`, `TRACED_BILLING_DOWNGRADE_ENABLED`, `TRACED_BILLING_DOWNGRADE_DRY_RUN` = true,
+`TRACED_BILLING_NOTICES_ENABLED`).
+- **Downgrade time has ONE function, `BillingDowngrade.downgradeAt`:** the first 03:00 Africa/Cairo ≥ 6 h after
+  `past_due_since` — the job, /me `billingNotice`, the Settings panel and the emails all use it. `BillingDowngradeService`
+  (03:00 Cairo + hourly :15 UTC catch-up): running mode only; HELD (one `downgrade_held` row per reason) while billing is
+  off for the tenant, any attempt is needs_review, or any attempt is pending / failed_ambiguous; → Free through
+  `BillingSubscriptionWriter.moveToFree`, open periods 'unpaid', users untouched. A chargeback is NOT needs_review.
+- **Pay now:** saved card (`BillingRenewalService.payNow`, ≤ `pay-now.daily-cap` (3) per declined period per Cairo
+  day, claim under the tenant `:billing-checkout` lock, ONE payWithToken outside any transaction, settled by the S5
+  table) or another card (a 'recovery' hosted session, settled ONLY by `BillingActivationService` — same anchor, new
+  card replaces the old). Recovery = `recoverFromPastDue`, never a new anchor. After Free: only a new checkout.
+- **Old card token deletion (`BillingTokenDeletion`) runs AFTER the recovery commits** and never blocks it: one
+  deleteToken per try, no transaction open, failure recorded + ops alert, retried by `BillingRecoverySweepJob` (≤ 5).
+- **Owner notices: `BillingNotices` is the ONLY inserter of `billing_notices`** (once per kind + key, in the caller's
+  transaction, sent after commit); `BillingNoticeSender` claims before sending and sends to ALL active owners
+  (receipts stay with the oldest owner). Never a token, key or Kashier body in a payload.
+- **Chargebacks are ops-recorded** (`POST /api/v1/ops/billing/attempts/{id}/chargeback[/resolve] {apply}`, X-Ops-Secret,
+  dry run by default): attempt stays 'succeeded' + `charged_back_at`; an active subscription → past_due (reason other,
+  no Pay now). A webhook read-back naming any operation but pay / refund only alerts ops (`KashierWebhookVerifier`).
+
 ## Pre-merge checklist
 
 - **Any change to a shared component in `frontend/src/components/ui.tsx`:** run `npm run test:browser` (from

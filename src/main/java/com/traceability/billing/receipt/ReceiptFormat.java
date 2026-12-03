@@ -37,22 +37,22 @@ public final class ReceiptFormat {
         return first != null && last.isBefore(first) ? first : last;
     }
 
-    static String dateEn(LocalDate d) {
+    public static String dateEn(LocalDate d) {
         return d == null ? "" : EN_DATE.format(d);
     }
 
     /** Arabic month names, Western digits (the dashboard shows the same). */
-    static String dateAr(LocalDate d) {
+    public static String dateAr(LocalDate d) {
         return d == null ? "" : AR_DATE.withDecimalStyle(java.time.format.DecimalStyle.STANDARD).format(d);
     }
 
     /** "1,999.00" — grouping, always two decimals. */
-    static String amount(long minor) {
+    public static String amount(long minor) {
         DecimalFormat f = new DecimalFormat("#,##0.00", DecimalFormatSymbols.getInstance(Locale.ENGLISH));
         return f.format(BigDecimal.valueOf(minor, 2));
     }
 
-    static String planName(String code) {
+    public static String planName(String code) {
         if (code == null || code.isBlank()) return "";
         return code.substring(0, 1).toUpperCase(Locale.ROOT) + code.substring(1).toLowerCase(Locale.ROOT);
     }

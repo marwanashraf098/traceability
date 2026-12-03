@@ -30,7 +30,7 @@ public class BillingPaymentHistory {
 
     static final String VISIBLE_SQL = """
             a.kind = 'renewal'
-            OR (a.kind = 'first' AND a.status IN ('succeeded', 'declined', 'needs_review', 'failed_ambiguous'))
+            OR (a.kind IN ('first', 'recovery') AND a.status IN ('succeeded', 'declined', 'needs_review', 'failed_ambiguous'))
             """;
 
     private final JdbcTemplate jdbc;
@@ -47,7 +47,7 @@ public class BillingPaymentHistory {
         int n = size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
         return tx.execute(s -> {
             List<Map<String, Object>> rows = jdbc.query("""
-                    SELECT a.id, a.kind, a.status, a.mode, a.amount_minor, a.currency, a.created_at, a.settled_at,
+                    SELECT a.id, a.kind, a.status, a.mode, a.amount_minor, a.currency, a.created_at, a.settled_at, a.charged_back_at,
                            COALESCE(p.plan_code, a.plan_code) AS plan_code, COALESCE(p.interval, a.interval) AS interval,
                            p.period_start, p.period_end,
                            COALESCE(r.card_brand, pm.brand) AS brand, COALESCE(r.card_last4, pm.last4) AS last4,
@@ -98,7 +98,8 @@ public class BillingPaymentHistory {
             if (last4 != null) card.put("last4", last4);
             m.put("card", card);
         }
-        m.put("status", status(rs.getString("status")));
+        // S6a: a charge the bank reversed (recorded by ops) shows as charged back.
+        m.put("status", rs.getObject("charged_back_at") != null ? "charged_back" : status(rs.getString("status")));
         String number = rs.getString("receipt_number");
         if (number != null) m.put("receiptNumber", number);
         m.put("test", "test".equals(rs.getString("mode")));

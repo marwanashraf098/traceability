@@ -21,7 +21,23 @@ public class BillingException extends ApiException {
             "ما زلنا نراجع عملية الدفع الأخيرة. تواصل مع الدعم إذا استمر ذلك."),
         PAYMENT_PAGE_UNAVAILABLE(HttpStatus.BAD_GATEWAY,
             "The payment page couldn't be opened. Nothing was charged — try again.",
-            "تعذّر فتح صفحة الدفع. لم يتم خصم أي مبلغ — حاول مرة أخرى.");
+            "تعذّر فتح صفحة الدفع. لم يتم خصم أي مبلغ — حاول مرة أخرى."),
+        // S6a — Pay now / Use another card
+        NOT_PAST_DUE(HttpStatus.CONFLICT,
+            "There's no unpaid renewal to pay.",
+            "لا يوجد تجديد غير مدفوع."),
+        PAY_NOW_UNAVAILABLE(HttpStatus.CONFLICT,
+            "This payment can't be paid here. Contact support.",
+            "لا يمكن دفع هذه العملية من هنا. تواصل مع الدعم."),
+        PAYMENT_IN_PROGRESS(HttpStatus.CONFLICT,
+            "A payment is already being processed. Wait a few minutes and check again.",
+            "هناك عملية دفع قيد المعالجة. انتظر بضع دقائق ثم تحقق مرة أخرى."),
+        PAY_NOW_LIMIT(HttpStatus.TOO_MANY_REQUESTS,
+            "You've tried your saved card 3 times today. Use another card, or try again tomorrow.",
+            "حاولت الدفع ببطاقتك المحفوظة 3 مرات اليوم. استخدم بطاقة أخرى أو حاول غدًا."),
+        NO_SAVED_CARD(HttpStatus.CONFLICT,
+            "There's no saved card. Use another card.",
+            "لا توجد بطاقة محفوظة. استخدم بطاقة أخرى.");
 
         final HttpStatus status;
         final String en;

@@ -14,4 +14,12 @@ public interface BillingKashier {
     KashierClient.SessionPayment sessionPayment(String sessionId);
 
     KashierClient.OrderLookup orderByReference(String merchantOrderId);
+
+    /**
+     * S6a — deletes a replaced card's token at Kashier (after "Use another card"). One attempt; the caller records the
+     * outcome and retries later — it never blocks the recovery. Default: not available (a stub without it fails cleanly).
+     */
+    default KashierClient.DeleteResult deleteToken(String cardToken, String customerReference) {
+        throw new UnsupportedOperationException("deleteToken not wired");
+    }
 }

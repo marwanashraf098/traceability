@@ -55,7 +55,7 @@ public class BillingReceiptSweepJob {
             """;
 
     static final String MISSING_SQL = """
-            a.status = 'succeeded' AND a.kind IN ('first', 'renewal') AND a.settled_at >= ?
+            a.status = 'succeeded' AND a.kind IN ('first', 'renewal', 'recovery') AND a.settled_at >= ?
             AND a.settled_at < now() - make_interval(secs => ?)
             AND NOT EXISTS (SELECT 1 FROM billing_receipts r WHERE r.attempt_id = a.id)
             """;
