@@ -781,7 +781,7 @@ The suite runs ~19 min with test classes in 3 parallel Surefire JVMs (`surefire.
   - ExchangeBackfillTest — expected red, left as it is.
   - GenericG3IsolationGoldenTest can fail between 23:00 and midnight Cairo in the first days after the October clock change — 48 real hours = 1 calendar day then. Test-timing quirk, not a product bug. If it fails in that hour, rerun after midnight; a failure outside that hour is real.
   - BostaPollJobTest.p6 — can flake under load (passes alone); see the follow-up note in docs/PROGRESS.md.
-  - `PortalOnDemandLookupTest.e1_twoConcurrentLookups_oneRow` — class-level race (pre-existing since P4c; fix tracked separately): expected SUCCESS, was NOT_FOUND at :567, only when the whole class runs. 2026-11-29: failed on clean origin/main 9f251fac too (whole class, 1 of 2 runs); e1 alone 9/9 green on main and on the S5 branch.
+  - `PortalOnDemandLookupTest.e1_twoConcurrentLookups_oneRow` — class-level race (pre-existing since P4c; fix tracked separately): expected SUCCESS, was NOT_FOUND at :567, only when the whole class runs. 2026-11-29: failed on clean origin/main 9f251fac too (whole class, 1 of 2 runs); e1 alone 9/9 green on main and on the S5 branch. 2026-12-03: fails ~1 in 7 when the class runs alone on clean main (3a007bb0), a race since P4c.
   - `DemoStartTest` — errors in the full run only (7 errors seen 2026-11-28); green alone.
   - Browser suite: the 6 "unhandled errors" (TourCard → `tourState.ts:75` `getMe().then` on a mocked `getMe` returning undefined) reported while `scannerBurst.browser.test.tsx` runs — on main too; every test passes, not failures.
 

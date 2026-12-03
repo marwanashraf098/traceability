@@ -5,7 +5,14 @@
 ## Current state
 
 **Open follow-ups (logged in ClickUp, 2026-12-01):**
-- **URGENT:** Bosta state 41 unmapped for EXCHANGE (type 30). **BUILT + MERGED to main 2026-12-03 (`fix/bosta-exchange-41`), NOT DEPLOYED:**
+- **Bosta state 41 unmapped for EXCHANGE (type 30): DEPLOYED 2026-12-03 ~15:26 Cairo** (main includes 743f98c0 + the raw-order fix 81db4a83).
+  - App recreated; `BOSTA_EXCHANGE_LEG_REPAIR_*` removed from `.env`; no repair lines after the restart.
+  - Prod results:
+    - Nuvira 1105682874 and Dolt.eg 7691061285 restored to delivered, with 0 piece writes.
+    - `exchange_return_refused` fired for Dolt.eg (13:02:58) and BROEK (13:03:34).
+    - Dolt.eg 7691061285's raw was overwritten by the old `newerRaw` bug. It self-heals through the settlement refresh after 2026-12-04 13:08 Cairo.
+  - **Open follow-up:** verify 7691061285 self-heal 2026-12-04 (check at 13:40 Cairo: provider_state 105, raw back on on_hold, still delivered, alert back in the app).
+  - Build history:
   - D1: the poll guard and the walk's list-item check no longer run the generic mapper for a type 30.
   - D3: a delivered type-30 forward leg never changes `internal_state` again. The one rule is `ExchangeDeliveredLeg`, used by `applyMappedState`. Later events still write raw, provider_state and a history row.
   - D4: on_hold is a known step. A new HIGH alert, `exchange_return_refused`, is detected from the stored raw.
@@ -22,7 +29,7 @@
     - The apply then wrote that snapshot over `shipments.raw` and set `provider_state` to 10.
     - Internal state is delivered and no piece moved.
     - The `exchange_return_refused` alert had already fired for both tenants (13:02 / 13:03). Since the apply, Dolt.eg's alert has dropped off the list.
-    - **Raw-order fix merged, not deployed; Dolt.eg 7691061285 self-heals via settlement refresh after 2026-12-04 13:08 Cairo.** What it changes:
+    - **Raw-order fix: deployed 2026-12-03 (81db4a83); Dolt.eg 7691061285 self-heals via settlement refresh after 2026-12-04 13:08 Cairo.** What it changes:
       - The restore uses only the leg's own payload and keeps `provider_state`.
       - `newer()` compares real instants via `PreConnectDeliveryFilter.parseBostaTime`.
       - Tests: `BostaExchangeRawOrderTest` (r1, r1b, r3) and `BostaRawNewerTest` (r2).
