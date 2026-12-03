@@ -22,7 +22,7 @@
     - The apply then wrote that snapshot over `shipments.raw` and set `provider_state` to 10.
     - Internal state is delivered and no piece moved.
     - The `exchange_return_refused` alert had already fired for both tenants (13:02 / 13:03). Since the apply, Dolt.eg's alert has dropped off the list.
-    - **Fix on `fix/bosta-exchange-raw-order` (not merged):**
+    - **Raw-order fix merged, not deployed; Dolt.eg 7691061285 self-heals via settlement refresh after 2026-12-04 13:08 Cairo.** What it changes:
       - The restore uses only the leg's own payload and keeps `provider_state`.
       - `newer()` compares real instants via `PreConnectDeliveryFilter.parseBostaTime`.
       - Tests: `BostaExchangeRawOrderTest` (r1, r1b, r3) and `BostaRawNewerTest` (r2).
