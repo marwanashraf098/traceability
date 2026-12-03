@@ -607,6 +607,83 @@ class PlanLimitsHttpAppUserTest {
         assertThat(me.path("planLimitNotice").path("dimension").asText()).isIn("pieces", "locations");
     }
 
+    /**
+     * Transfers are NEVER limited: a Free store over EVERY limit (pieces 200 / 150, users 4 / 1, locations 3 / 1), with
+     * enforcement ON and dry run off, runs every transfer action — round trip (create, scan-out, send, reconcile,
+     * scan-back, close), one-way move (create, scan-out, close-one-way) and its bring-back (create, return-scan-out, send,
+     * reconcile, scan-back, close). None answers an entitlement 409 / 404. The add guard really is refusing (control).
+     */
+    @Test
+    void t1_overEveryLimit_enforced_everyTransferActionWorks() {
+        T t = tenant(null);
+        List<String> ps = pieces(t, 200, "available");
+        for (int i = 0; i < 3; i++) {
+            pg.update("INSERT INTO users (id, tenant_id, name, role, active, pin_code) VALUES (?, ?, ?, 'worker'::user_role, true, 'x')",
+                UUID.randomUUID(), t.tenant(), "W" + i);
+        }
+        UUID shopA = UUID.randomUUID();
+        UUID shopB = UUID.randomUUID();
+        pg.update("INSERT INTO locations (id, tenant_id, name) VALUES (?, ?, 'Shop A')", shopA, t.tenant());
+        pg.update("INSERT INTO locations (id, tenant_id, name) VALUES (?, ?, 'Shop B')", shopB, t.tenant());
+        String tok = owner(t);
+
+        // Control: the guard is live and refusing adds for this store.
+        ResponseEntity<String> add = send(HttpMethod.POST, "/api/v1/locations", tok, "{\"name\":\"Shop C\"}");
+        assertThat(add.getStatusCode().value()).isEqualTo(409);
+        assertThat(json(add).path("code").asText()).isEqualTo("LOCATION_LIMIT_REACHED");
+
+        // Round trip main → Shop A and back.
+        String rt = json(ok(send(HttpMethod.POST, "/api/v1/transfers", tok,
+            "{\"destinationLocationId\":\"" + shopA + "\",\"transferType\":\"showroom\",\"transferMode\":\"round_trip\"}")))
+            .path("id").asText();
+        ok(send(HttpMethod.POST, "/api/v1/transfers/" + rt + "/scan-out", tok, scan(ps.get(0))));
+        ok(send(HttpMethod.POST, "/api/v1/transfers/" + rt + "/mark-sent", tok, null));
+        ok(send(HttpMethod.POST, "/api/v1/transfers/" + rt + "/begin-reconcile", tok, null));
+        ok(send(HttpMethod.POST, "/api/v1/transfers/" + rt + "/scan-back", tok, scanBack(ps.get(0))));
+        ok(send(HttpMethod.POST, "/api/v1/transfers/" + rt + "/close", tok, null));
+
+        // One-way move main → Shop B.
+        String ow = json(ok(send(HttpMethod.POST, "/api/v1/transfers", tok,
+            "{\"destinationLocationId\":\"" + shopB + "\",\"transferType\":\"other\",\"transferMode\":\"relocate_out\"}")))
+            .path("id").asText();
+        ok(send(HttpMethod.POST, "/api/v1/transfers/" + ow + "/scan-out", tok, scan(ps.get(1))));
+        ok(send(HttpMethod.POST, "/api/v1/transfers/" + ow + "/close-one-way", tok, null));
+        assertThat(pg.queryForObject("SELECT status::text FROM pieces WHERE id = ?", String.class, ps.get(1)))
+            .isEqualTo("transferred_out");
+
+        // Bring-back Shop B → main.
+        String bb = json(ok(send(HttpMethod.POST, "/api/v1/transfers", tok,
+            "{\"destinationLocationId\":\"" + t.main() + "\",\"transferType\":\"other\",\"transferMode\":\"relocate_return\","
+                + "\"sourceLocationId\":\"" + shopB + "\"}"))).path("id").asText();
+        ok(send(HttpMethod.POST, "/api/v1/transfers/" + bb + "/return-scan-out", tok, scan(ps.get(1))));
+        ok(send(HttpMethod.POST, "/api/v1/transfers/" + bb + "/mark-sent", tok, null));
+        ok(send(HttpMethod.POST, "/api/v1/transfers/" + bb + "/begin-reconcile", tok, null));
+        ok(send(HttpMethod.POST, "/api/v1/transfers/" + bb + "/scan-back", tok, scanBack(ps.get(1))));
+        ok(send(HttpMethod.POST, "/api/v1/transfers/" + bb + "/close", tok, null));
+
+        assertThat(pg.queryForList("SELECT status::text FROM pieces WHERE id IN (?, ?)", String.class, ps.get(0), ps.get(1)))
+            .containsOnly("available");
+        assertThat(pg.queryForObject("SELECT count(*) FROM transfers WHERE tenant_id = ? AND status = 'closed'",
+            Integer.class, t.tenant())).isEqualTo(3);
+    }
+
+    private ResponseEntity<String> ok(ResponseEntity<String> r) {
+        assertThat(r.getStatusCode().is2xxSuccessful()).as(r.getStatusCode() + " " + r.getBody()).isTrue();
+        String b = r.getBody() == null ? "" : r.getBody();
+        assertThat(b).doesNotContain("LIMIT_REACHED").doesNotContain("FEATURE_NOT_IN_PLAN");
+        // A scan answers 200 with success=false on refusal — that would be a refusal too.
+        if (b.contains("\"success\"")) assertThat(json(r).path("success").asBoolean()).as(b).isTrue();
+        return r;
+    }
+
+    private static String scan(String pieceId) {
+        return "{\"barcode\":\"S6B-" + pieceId + "\"}";
+    }
+
+    private static String scanBack(String pieceId) {
+        return "{\"barcode\":\"S6B-" + pieceId + "\",\"condition\":\"good\"}";
+    }
+
     // ── notices ─────────────────────────────────────────────────────────────────
 
     @Test

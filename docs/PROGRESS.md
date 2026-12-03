@@ -112,8 +112,23 @@ switch is off / dry run by default: `TRACED_ENTITLEMENTS_ENFORCED` (false), `TRA
   guard call in TransferService → g2; effective()'s catch narrowed → f1.
 - **Full suite (mvn clean, 2026-12-03 15:03 Cairo):** 5,621 run, 1 failure + 1 error — ExchangeBackfillTest (known);
   BazarOnlineStockTest.reset:128 `CannotStubVoidMethodWithReturnValue` naming `pushTransferOut` while stubbing another
-  method (a background thread hit the mock mid-stubbing) — green alone 2/2, S6b doesn't touch the transfer push. NEW
-  flake, not seen before.
+  method (a background thread hit the mock mid-stubbing) — green alone 2/2. NOT S6b (pre-review check, 2026-12-03):
+  10/10 green alone, 5/5 green with PlanLimitsHttpAppUserTest + EntitlementsGuardTest + PlanLimitPieceStatusTest in one
+  JVM; S6b adds no @Async / event / executor / afterCommit / enqueue anywhere and changes the transfer path by one SQL
+  filter only. Mechanism (pre-existing, test-side): m1 / m2 / m3 `bazar.markSent` in 'remove' mode → the after-commit
+  @Async `TransferShopifySync.push` → the mocked `pushTransferOut`, never awaited; landing during the next test's
+  `reset()` stubbing (line 128) Mockito reports CannotStubVoidMethodWithReturnValue naming it. Follow-up (test only):
+  await the push in m1–m3 or `Mockito.reset` after draining the async executor.
+- **Transfers are never limited (pre-merge check 2026-12-03):** S6b's only transfer change is
+  `TransferService.createTransfer`'s destination lookup `AND archived_at IS NULL` (an archived location is not a
+  destination — the existing TRANSFER_DESTINATION_NOT_FOUND, not an entitlement; archive itself is refused while a
+  transfer to the location is open, and the main warehouse can't be archived, so no open trip / bring-back is stranded).
+  No transfer code calls EntitlementGuard (EntitlementsGuardTest.g2 pins the call sites). Bazar event create / start is
+  the approved Bazar POS gate (a bazar's top-up and leftovers aren't checked). t1 (PlanLimitsHttpAppUserTest): Free store
+  over every limit (pieces 200/150, users 4/1, locations 3/1), enforced ON, dry run off — the add guard refuses (control),
+  then round trip (create, scan-out, mark-sent, begin-reconcile, scan-back, close), one-way move (create, scan-out,
+  close-one-way) and bring-back (create, return-scan-out, mark-sent, begin-reconcile, scan-back, close) all 2xx / scan
+  success, no LIMIT_REACHED / FEATURE_NOT_IN_PLAN; revert check (an entitlement 409 thrown in scanOut) → red, restored.
 - **Approved test edits (registries, pre-approved):** MigrationSmokeTest V1–V265 (264 files); NotTracedBackfillTest
   +V265 (209); RecurringJobZonesTest +billing-plan-usage-notices; PortalOrderLeakTest + ShadowOrderLeakTest +POST
   /api/v1/locations/{id}/archive. No other existing test edited (LocationController keeps a no-arg `list()` for
