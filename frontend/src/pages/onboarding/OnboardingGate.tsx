@@ -3,12 +3,13 @@ import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Check, Clock, Info, Store, Truck, Tent, Layers } from 'lucide-react'
 import { Button, Input, Spinner, cn } from '../../components/ui'
-import StoreFinder, { ErrorAlert } from '../settings/connections/StoreFinder'
+import { ErrorAlert } from '../settings/connections/ConnectAlerts'
+import InstallFromShopify from '../settings/connections/InstallFromShopify'
 import { callbackErrorKey } from '../settings/connections/ShopifyConnectionCard'
 import ShippingRatesInstruction, { ShippingRatesConfirmed, ShippingCoverage } from '../settings/connections/ShippingRatesInstruction'
 import {
   getConnections, getRoleFromToken, getSetupAddress, getSetupShopifyLocations, saveSetupAddress, saveSetupPurpose,
-  ServerMessageError, type ConnectionsStatus, type SetupAddressView, type SetupGovernorate, type SetupStep,
+  ServerMessageError, shopifyInitiate, TransferCommandError, type ConnectionsStatus, type SetupAddressView, type SetupGovernorate, type SetupStep,
   type ShopifyLocationOption,
 } from '../../api'
 import { anyFilled, prefillFrom, withTimeout } from './addressPrefill'
@@ -20,7 +21,8 @@ export { GateFrame }
 // Onboarding gate (design/onboarding/Traced_onboarding_Flow-1-Shopify, Flow-2-Address): a full-screen page
 // shown in place of any owner / manager screen while GET /me's setupStep is not null. Outside Layout (no
 // sidebar): SetupLayout's frame with the stepper, "Need help?", the language toggle and Log out.
-// Owner: step 1 connects Shopify (the Settings StoreFinder), step 2 saves the main warehouse address.
+// Owner: step 1 connects Shopify (App Store 2.3.1, 2026-12-03: never a typed shop domain — a bound store reconnects with
+// one button, any other installs Traced from the Shopify App Store), step 2 saves the main warehouse address.
 // Manager: a "waiting for the owner" screen. A failed Shopify connect comes back to
 // /settings?tab=connections&shopify_error=… — which is behind this gate — so the gate shows that error itself.
 // Restyle only: who is gated, what is required and what is saved are unchanged.
@@ -33,10 +35,13 @@ function firstName(name: string | null | undefined) {
 }
 
 function ConnectStep({ name }: { name: string | null }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [searchParams, setSearchParams] = useSearchParams()
   const [callbackError] = useState<string | null>(() => searchParams.get('shopify_error'))
   const [linkedShop, setLinkedShop] = useState<string | null>(null)
+  const [listingUrl, setListingUrl] = useState<string | null>(null)
+  const [reconnecting, setReconnecting] = useState(false)
+  const [reconnectError, setReconnectError] = useState<string | null>(null)
 
   // This device saw the Shopify step: once the store is connected, the gate shows "Connected" first (Flow-1).
   useEffect(() => { markShopifyStepSeen() }, [])
@@ -47,17 +52,34 @@ function ConnectStep({ name }: { name: string | null }) {
     setSearchParams(prev => { const n = new URLSearchParams(prev); n.delete('shopify_error'); return n }, { replace: true })
   }, [searchParams, setSearchParams])
 
-  // Shop binding rule: a tenant that was connected before can only reconnect that same shop.
+  // Shop binding rule: a tenant that was connected before can only reconnect that same shop — one button, the shop is
+  // read on the server (/oauth/initiate). Anyone else installs Traced from the App Store; the embedded onboarding's
+  // pending link brings them back to /connect/shopify (outside this gate) and then here.
   useEffect(() => {
     let cancelled = false
     getConnections()
       .then(c => {
         if (cancelled) return
         if (!c.shopify.connected && c.shopify.status === 'disconnected' && c.shopify.shopDomain) setLinkedShop(c.shopify.shopDomain)
+        setListingUrl(c.appStoreListingUrl ?? null)
       })
-      .catch(() => { /* the finder still works */ })
+      .catch(() => { /* the install copy still shows */ })
     return () => { cancelled = true }
   }, [])
+
+  async function reconnect() {
+    setReconnectError(null)
+    setReconnecting(true)
+    try {
+      const res = await shopifyInitiate()
+      window.location.href = res.consentUrl
+    } catch (err) {
+      setReconnectError(err instanceof TransferCommandError
+        ? (i18n.language === 'ar' ? err.messageAr : err.messageEn) || t('connections.shopify.error')
+        : t('connections.shopify.error'))
+      setReconnecting(false)
+    }
+  }
 
   const who = firstName(name)
   return (
@@ -78,7 +100,16 @@ function ConnectStep({ name }: { name: string | null }) {
             <span>{t('connections.shopify.linkedShop', { shop: linkedShop })}</span>
           </p>
         )}
-        <StoreFinder initialInput={linkedShop ?? undefined} hideIntro />
+        {linkedShop ? (
+          <div className="space-y-2" data-testid="onboarding-reconnect">
+            {reconnectError && <ErrorAlert title={reconnectError} />}
+            <Button variant="primary" className="w-full" onClick={() => void reconnect()} loading={reconnecting}>
+              {reconnecting ? t('connections.shopify.connecting') : t('connections.shopify.reviewer.cta')}
+            </Button>
+          </div>
+        ) : (
+          <InstallFromShopify listingUrl={listingUrl} comeBack testId="onboarding-install" />
+        )}
         <p className="text-small text-muted border-t border-line pt-3">{t('setupGate.connectFooter')}</p>
       </SetupCard>
     </SetupColumns>

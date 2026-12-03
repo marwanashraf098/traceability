@@ -26,9 +26,6 @@ public class ShopifyController {
 
     private static final Logger log = LoggerFactory.getLogger(ShopifyController.class);
 
-    @Value("${app.custom-app-connect-enabled:false}")
-    private boolean customAppConnectEnabled;
-
     private final ShopifySyncService        syncService;
     private final ShopifyGateway            shopifyGateway;
     private final ShopifyImportJob          importJob;
@@ -65,89 +62,12 @@ public class ShopifyController {
         this.disconnectService = disconnectService;
     }
 
-    // POST /connect (admin-token paste, 100-year expiry, no flag) was removed 2026-10-05 (GDPR
-    // build A): a store is connected only through OAuth or, while it's on, /custom-connect below.
-    public record CustomConnectRequest(String shopDomain, String clientId, String clientSecret) {}
-    public record ConnectResponse(String storeId, String importStatus) {}
+    // POST /connect (admin-token paste, 100-year expiry) was removed 2026-10-05 (GDPR build A), and POST
+    // /custom-connect (custom-app client credentials, typed shop domain) on 2026-12-03 (App Store requirement 2.3.1):
+    // a store is connected only by installing Traced from the Shopify App Store (or reconnected through OAuth on its
+    // bound shop). The custom-app stores connected before keep working: ShopifyTokenProvider's client-credentials
+    // re-exchange, the per-store webhook HMAC, refresh-cc-scopes below and the Build C upgrade to OAuth are unchanged.
     public record StoreStatusResponse(String storeId, String importStatus, Object importSummary) {}
-
-    /**
-     * POST /api/v1/shopify/custom-connect — DEV/pilot custom-app CC connection path.
-     *
-     * Guarded by the app.custom-app-connect-enabled feature flag (default: false).
-     *
-     * Uses Shopify's client-credentials grant: POST /admin/oauth/access_token with
-     * grant_type=client_credentials. Token lifetime ~24h; re-exchanged on expiry by
-     * ShopifyTokenProvider using the stored clientId + clientSecret.
-     *
-     * Required scopes on the Dev Dashboard custom app:
-     *   read_orders, read_products, read_fulfillments, write_webhooks.
-     * The app MUST be installed on the store (Install in Dev Dashboard) before connecting.
-     */
-    @PostMapping("/custom-connect")
-    @PreAuthorize("hasRole('OWNER')")
-    public ResponseEntity<ConnectResponse> customConnect(
-            @RequestBody CustomConnectRequest req,
-            @AuthenticationPrincipal CustomUserDetails principal) {
-
-        if (!customAppConnectEnabled) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
-                "Custom-app connection is not available in this environment");
-        }
-
-        if (req.shopDomain() == null || !req.shopDomain().matches("[a-zA-Z0-9][a-zA-Z0-9\\-]*\\.myshopify\\.com")) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid shop domain format");
-        }
-        if (req.clientId() == null || req.clientId().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "clientId is required");
-        }
-        if (req.clientSecret() == null || req.clientSecret().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "clientSecret is required");
-        }
-
-        String shopDomain    = req.shopDomain().trim();
-        String clientId      = req.clientId().trim();
-        String clientSecret  = req.clientSecret().trim();
-
-        // Exchange Client ID + Client Secret for a short-lived access token.
-        ShopifyGateway.TokenResponse tokens;
-        try {
-            tokens = shopifyGateway.exchangeClientCredentials(shopDomain, clientId, clientSecret);
-        } catch (ShopifyStoreNeedsReauthException e) {
-            String msg = e.getMessage() != null ? e.getMessage() : "";
-            if (msg.contains("shop_not_permitted")) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "This app and store are not in the same Shopify organization. " +
-                    "Create the custom app from your store's own Dev Dashboard.");
-            }
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                "Invalid Client ID or Client Secret — check your Dev Dashboard API credentials.");
-        } catch (ShopifyTransientException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
-                "Could not reach Shopify — try again shortly.");
-        }
-
-        // Validate the token by fetching the shop resource.
-        try {
-            shopifyGateway.fetchShop(shopDomain, tokens.accessToken());
-        } catch (Exception e) {
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
-                "Could not verify store access with the obtained token");
-        }
-
-        // Persist CC store row.
-        ShopifySyncService.ConnectResult result = syncService.connectCustomAppCC(
-            principal.tenantId(), shopDomain, clientId, clientSecret,
-            tokens.accessToken(), tokens.expiresIn());
-
-        UUID storeId  = result.storeId();
-        UUID tenantId = principal.tenantId();
-        jobScheduler.enqueue(() -> importJob.run(storeId, tenantId));
-        jobScheduler.enqueue(() -> webhooksJob.run(storeId, tenantId));
-
-        return ResponseEntity.accepted()
-            .body(new ConnectResponse(storeId.toString(), "pending"));
-    }
 
     /** Lists all connected stores for the current tenant. */
     @GetMapping("/stores")
@@ -234,7 +154,7 @@ public class ShopifyController {
     /**
      * Forces an immediate CC token re-exchange + real granted-scope read for one
      * connection_type=custom_app_cc store — without requiring the merchant to re-enter
-     * Client ID/Secret through /custom-connect. Use this after updating the custom app's
+     * Client ID/Secret (the /custom-connect form was removed 2026-12-03). Use this after updating the custom app's
      * Admin API access scopes in the store admin: a fresh client-credentials exchange always
      * reflects the app's CURRENTLY configured scopes, and this triggers that exchange right
      * now instead of waiting up to ~24h for the natural near-expiry refresh cycle.

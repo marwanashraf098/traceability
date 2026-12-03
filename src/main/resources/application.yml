@@ -92,9 +92,6 @@ app:
   # the app refuses to start when APP_ENCRYPTION_KEY_V2 is missing, not Base64, not exactly 32 bytes
   # or all zero. Losing it breaks every stored Shopify / Bosta connection and refund detail.
   encryption-key-v2: ${APP_ENCRYPTION_KEY_V2:}
-  # Feature flag: enable the temporary custom-app connect path (DEV/pilot only).
-  # Set CUSTOM_APP_CONNECT_ENABLED=true in .env to activate.
-  custom-app-connect-enabled: ${CUSTOM_APP_CONNECT_ENABLED:false}
 
 # Returns portal (Step 4a). HMAC-SHA256 key for the stateless lookup token. No default:
 # PortalTokenService fails fast at startup when it is missing or shorter than 32 bytes.
@@ -341,6 +338,10 @@ shopify:
   # Orders older than this are excluded from the pick queue and the initial import.
   # Override via SHOPIFY_IMPORT_LOOKBACK_DAYS env var.
   import-lookback-days: ${SHOPIFY_IMPORT_LOOKBACK_DAYS:30}
+  # App Store requirement 2.3.1 (2026-12-03): Traced never asks for a shop domain; a store with none is connected by
+  # installing Traced from its Shopify App Store listing. The listing's URL (https://apps.shopify.com/<handle>) —
+  # set it in production. Empty = the Install button is hidden and the screens just say to install from the App Store.
+  app-store-listing-url: ${SHOPIFY_APP_STORE_LISTING_URL:}
   # Public OAuth app credentials (set via env in production).
   client-id: ${SHOPIFY_CLIENT_ID:dev-client-id}
   client-secret: ${SHOPIFY_CLIENT_SECRET:dev-client-secret-development-ok!!}

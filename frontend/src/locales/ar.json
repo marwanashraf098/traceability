@@ -377,17 +377,17 @@
       "viewAllItems": "عرض جميع المنتجات",
       "removedInShopify": "أُزيل في Shopify",
       "undoArrival": {
-          "arrivedSellable": "القطعة {{unit}} رجعت · صالحة للبيع",
-          "arrivedDamaged": "القطعة {{unit}} رجعت · تالفة",
-          "action": "إلغاء الوصول",
-          "blockedReceived": "تم استلامها في المخزون بالفعل",
-          "blockedSessionOpen": "ألغِها من مسح المرتجعات (الجلسة ما زالت مفتوحة)",
-          "title": "إلغاء وصول هذه القطعة؟",
-          "body": "استخدم هذا عندما لم ترجع القطعة فعلاً في الطرد {{awb}}. المخزون وشوبيفاي لا يتغيّران.",
-          "confirm": "إلغاء الوصول",
-          "conflict": "لا يمكن إلغاء هذا الوصول الآن — أعد تحميل الطلب."
-        },
-        "addedAfterShipping": "أُضيف بعد الشحن — ليس في هذا الطرد",
+        "arrivedSellable": "القطعة {{unit}} رجعت · صالحة للبيع",
+        "arrivedDamaged": "القطعة {{unit}} رجعت · تالفة",
+        "action": "إلغاء الوصول",
+        "blockedReceived": "تم استلامها في المخزون بالفعل",
+        "blockedSessionOpen": "ألغِها من مسح المرتجعات (الجلسة ما زالت مفتوحة)",
+        "title": "إلغاء وصول هذه القطعة؟",
+        "body": "استخدم هذا عندما لم ترجع القطعة فعلاً في الطرد {{awb}}. المخزون وشوبيفاي لا يتغيّران.",
+        "confirm": "إلغاء الوصول",
+        "conflict": "لا يمكن إلغاء هذا الوصول الآن — أعد تحميل الطلب."
+      },
+      "addedAfterShipping": "أُضيف بعد الشحن — ليس في هذا الطرد",
       "traceTimeline": "سجل التتبع",
       "timelineEmpty": "لم يُسجَّل أي نشاط بعد",
       "timelineError": "تعذّر تحميل النشاط",
@@ -2877,12 +2877,7 @@
       "shopDomain": "المتجر",
       "importStatus": "الاستيراد",
       "lastSync": "آخر مزامنة",
-      "connectTitle": "ربط متجر Shopify",
-      "shopLabel": "نطاق المتجر",
-      "shopPlaceholder": "your-store.myshopify.com",
-      "connectBtn": "ربط Shopify",
       "connecting": "جارٍ التوجيه إلى Shopify…",
-      "domainInvalid": "أدخل نطاق *.myshopify.com صحيح.",
       "error": "تعذّر بدء الاتصال بـ Shopify. حاول مرة أخرى.",
       "disconnectBtn": "قطع الاتصال",
       "disconnecting": "جارٍ قطع الاتصال…",
@@ -2904,94 +2899,11 @@
         "ownerOnly": "اطلب من مالك المتجر إعادة تشغيله من هذه الصفحة."
       },
       "actionNeeded": "إجراء مطلوب",
-      "merchant": {
-        "badge": "للتجار",
-        "title": "اربط متجرك الآن",
-        "body": "قائمتنا في متجر تطبيقات Shopify قيد المراجعة. إلى أن تُنشر، اربط متجرك عبر تطبيق خاص — يعمل على جميع خطط Shopify بما فيها Basic.",
-        "cta": "اربط متجري"
-      },
       "reviewer": {
         "badge": "التطبيق الرسمي",
         "title": "الاتصال عبر Shopify",
         "body": "أعد ربط هذا المتجر عبر تطبيق Traced الرسمي.",
         "cta": "الاتصال عبر Shopify"
-      },
-      "choose": {
-        "title": "كيف تريد إتمام الإعداد؟",
-        "subtitle": "يستغرق كلا الخيارين نحو ١٠–١٥ دقيقة.",
-        "call": {
-          "title": "احجز مكالمة إعداد",
-          "recommend": "الأسهل",
-          "body": "نربط متجرك معًا في مكالمة قصيرة. الأنسب إن كنت تفضّل عدم تغيير الإعدادات بنفسك."
-        },
-        "self": {
-          "title": "سأتولى الإعداد بنفسي",
-          "body": "اتبع دليلًا قصيرًا. ستنشئ تطبيقًا خاصًا في Shopify وتلصق مفتاحين هنا."
-        }
-      },
-      "wizard": {
-        "title": "الربط عبر تطبيق خاص",
-        "stepLabel": "الخطوة {{current}} من {{total}}",
-        "back": "رجوع",
-        "next": "التالي",
-        "copy": "نسخ",
-        "copied": "تم النسخ",
-        "toggleOn": "فعّله",
-        "toggleOff": "اتركه مغلقًا (false)",
-        "step1": {
-          "title": "افتح Develop apps في Shopify",
-          "body": "من لوحة تحكم متجرك، اذهب إلى الإعدادات ← التطبيقات وقنوات البيع ← Develop apps."
-        },
-        "step2": {
-          "title": "أنشئ تطبيقًا باسم Traced",
-          "body": "اضغط Create an app، وسمِّه Traced، ثم أكِّد."
-        },
-        "step3": {
-          "title": "أضِف رابط التطبيق (App URL)",
-          "body": "في إعدادات التطبيق، اضبط App URL على:"
-        },
-        "step4": {
-          "title": "ضمّن التطبيق داخل لوحة Shopify",
-          "body": "فعّل خيار \"Embed app in Shopify admin\"."
-        },
-        "step5": {
-          "title": "اضبط إصدار الـ API للـ Webhooks",
-          "body": "من قسم Webhooks، اضبط إصدار الـ API على:"
-        },
-        "step6": {
-          "title": "أضِف نطاقات الوصول (API access scopes)",
-          "body": "من قسم API access scopes، أضِف كل هذه:"
-        },
-        "step7": {
-          "title": "اترك legacy install flow مغلقًا",
-          "body": "أبقِ \"Use legacy install flow\" على false — اتركه كما هو."
-        },
-        "step8": {
-          "title": "أضِف رابط إعادة التوجيه",
-          "body": "من Allowed redirection URL(s)، أضِف:"
-        },
-        "step9": {
-          "title": "أصدِر التطبيق وثبّته",
-          "body": "اضغط Release، ثم ثبّت التطبيق على متجرك."
-        },
-        "step10": {
-          "title": "اربط متجرك",
-          "body": "احصل على نطاق متجرك من الإعدادات ← Domains (نطاق ‎.myshopify.com الأساسي). انسخ Client ID و Client Secret من إعدادات التطبيق، ثم الصق الثلاثة بالأسفل.",
-          "domain": "نطاق المتجر",
-          "clientId": "Client ID",
-          "clientIdPlaceholder": "الصق Client ID",
-          "secret": "Client Secret",
-          "secretPlaceholder": "الصق Client Secret",
-          "secure": "مفاتيحك مشفّرة وتُستخدم فقط لمزامنة متجرك.",
-          "cta": "اتصل",
-          "domainInvalid": "أدخل نطاق *.myshopify.com صحيح.",
-          "clientIdRequired": "Client ID مطلوب.",
-          "secretRequired": "Client Secret مطلوب."
-        }
-      },
-      "connectingPanel": {
-        "title": "جارٍ ربط متجرك…",
-        "subtitle": "نتحقق من مفاتيحك ونبدأ أول مزامنة."
       },
       "connectedPanel": {
         "title": "تم ربط المتجر",
@@ -3042,50 +2954,15 @@
       },
       "linkedShop": "هذا الحساب مرتبط بالمتجر {{shop}}. لا يمكن إلا إعادة ربط هذا المتجر.",
       "finder": {
-        "title": "اربط متجرك على Shopify",
-        "body": "الصق عنوان متجرك. سنجده، ثم يطلب منك Shopify الموافقة على Traced.",
-        "label": "عنوان المتجر أو رابط لوحة تحكم Shopify",
-        "placeholder": "yourstore.myshopify.com أو رابط لوحة تحكم Shopify",
-        "find": "ابحث عن متجري",
-        "where": "أين أجد هذا؟",
-        "recognisedAddress": "عنوان المتجر",
-        "recognisedAdmin": "رابط لوحة تحكم Shopify",
-        "foundTitle": "وجدنا متجرك",
-        "fromAddress": "من عنوان متجرك",
-        "fromAdmin": "من رابط لوحة تحكم Shopify",
-        "notMine": "ليس متجري",
-        "connect": "اربط هذا المتجر",
-        "connecting": "جارٍ فتح Shopify…",
-        "next": "بعد ذلك يطلب منك Shopify الموافقة على Traced، ثم تعود إلى هنا مباشرة.",
-        "errNotAddressTitle": "هذا لا يبدو عنوان متجر.",
-        "errNotAddressBody": "جرّب عنوان ‎.myshopify.com‎ الخاص بمتجرك أو الرابط من لوحة تحكم Shopify.",
-        "errNotShopifyTitle": "هذا ليس عنوان Shopify.",
-        "errNotShopifyBody": "الصق الرابط من لوحة تحكم Shopify.",
         "errNotFoundTitle": "لم نجد متجرًا باسم",
-        "errNotFoundBody": "تحقق من الإملاء.",
-        "changeAddress": "غيّر العنوان"
+        "errNotFoundBody": "تحقق من الإملاء."
       },
-      "guide": {
-        "title": "اعثر على عنوان متجرك",
-        "s1Title": "افتح لوحة تحكم Shopify",
-        "s1Body": "على جهاز كمبيوتر، سجّل الدخول إلى Shopify وافتح متجرك: الصفحة التي ترى فيها الطلبات والمنتجات.",
-        "openAdmin": "افتح admin.shopify.com",
-        "phoneLink": "تستخدم هاتفك؟",
-        "s2Title": "انسخ شريط العنوان",
-        "s2Body": "اضغط على شريط العنوان أعلى المتصفح وانسخ كل ما فيه.",
-        "s2Tip": "انسخ بالضغط على Ctrl + C في Windows أو ⌘ + C في Mac. الجزء بعد /store/ هو اسم متجرك.",
-        "s3Title": "الصقه هنا",
-        "s3Body": "الصق العنوان الذي نسخته. سنجد متجرك منه.",
-        "phoneDivider": "على هاتفك",
-        "phoneTitle": "افتح الإعدادات › النطاقات في Shopify",
-        "phoneBody": "في تطبيق Shopify، اذهب إلى الإعدادات › النطاقات. ينتهي عنوان متجرك بـ ‎.myshopify.com‎. انسخه والصقه هنا.",
-        "phoneTip": "استخدم العنوان الذي ينتهي بـ ‎.myshopify.com‎، وليس عنوان موقعك الخاص.",
-        "phoneScreen": "النطاقات",
-        "phoneShopifyDomain": "نطاق تديره Shopify",
-        "phoneOtherDomains": "نطاقات خارجية",
-        "haveIt": "لديّ العنوان",
-        "back": "رجوع",
-        "next": "التالي"
+      "install": {
+        "title": "اربط متجرك على Shopify",
+        "body": "ثبّت Traced من متجر تطبيقات Shopify. يفتح Shopify تطبيق Traced داخل لوحة التحكم ويربط متجرك بهذا الحساب. لن تحتاج إلى كتابة عنوان متجرك.",
+        "noListing": "ثبّت Traced من متجر تطبيقات Shopify. يفتح Shopify تطبيق Traced داخل لوحة التحكم ويربط متجرك بهذا الحساب.",
+        "cta": "التثبيت من متجر تطبيقات Shopify",
+        "comeBack": "بعد الموافقة على Traced في Shopify، ستعود إلى هنا لإكمال الإعداد."
       }
     },
     "bosta": {
@@ -3920,8 +3797,6 @@
     "oauth": {
       "connectTitle": "ربط Shopify",
       "connectSubtitle": "اربط متجرك على Shopify لبدء مزامنة الطلبات والمخزون.",
-      "shopLabel": "نطاق المتجر",
-      "shopPlaceholder": "your-store.myshopify.com",
       "connectButton": "ربط",
       "connecting": "جارٍ الربط…",
       "success": "تم ربط Shopify بنجاح. جارٍ استيراد الطلبات…",
@@ -3932,8 +3807,7 @@
         "SHOPIFY_PATH2_NOT_YET": "تسجيل التجار الجدد قادم قريباً.",
         "SHOPIFY_REQUEST_EXPIRED": "انتهت صلاحية هذا الرابط. يرجى بدء عملية الربط مرة أخرى.",
         "SHOPIFY_STORE_ALREADY_CONNECTED": "هذا المتجر مرتبط بحساب آخر بالفعل. تواصل مع الدعم إذا كنت تعتقد أن هذا خطأ.",
-        "MAGIC_LINK_INVALID": "رابط تسجيل الدخول غير صالح أو منتهي الصلاحية أو مستخدم مسبقاً. يرجى طلب رابط جديد.",
-        "invalidDomain": "يرجى إدخال نطاق *.myshopify.com صالح."
+        "MAGIC_LINK_INVALID": "رابط تسجيل الدخول غير صالح أو منتهي الصلاحية أو مستخدم مسبقاً. يرجى طلب رابط جديد."
       }
     }
   },

@@ -1083,14 +1083,10 @@ export interface ConnectionsStatus {
     /** Review mode (V130): the courier is simulated — connected is true with no Bosta account. */
     simulated?: boolean
   }
-  customAppAvailable: boolean
   oauthAvailable: boolean
-  shopifySetup: {
-    appUrl: string
-    redirectUrl: string
-    webhookApiVersion: string
-    scopes: string[]
-  }
+  /** App Store requirement 2.3.1: the only way to add a store is installing Traced from its Shopify App Store listing
+   *  (SHOPIFY_APP_STORE_LISTING_URL). null = not configured — the screens say where to install from, with no button. */
+  appStoreListingUrl: string | null
 }
 
 export function getConnections() {
@@ -1128,34 +1124,11 @@ export function getShopifyInventoryReconcileReport() {
   return request<ShopifyReconcileReport>('/shopify/inventory/reconcile')
 }
 
-// ── Shopify custom-app connect (custom_app_cc pilot path) ─────────────────────
+// ── Shopify OAuth: reconnect the tenant's own store ───────────────────────────
 //
-// Uses transferCommandRequest (not request) so a same-shop-guard rejection
-// (SHOPIFY_SHOP_MISMATCH, 409 — see ShopifySameShopGuard) and other
-// ShopifyOAuthException-shaped errors from the backend surface as a
-// TransferCommandError with messageEn/messageAr, rendered AS-IS by the caller.
-
-export function shopifyCustomConnect(shopDomain: string, clientId: string, clientSecret: string) {
-  return transferCommandRequest<{ storeId: string; importStatus: string }>('/shopify/custom-connect', {
-    method: 'POST',
-    body: JSON.stringify({ shopDomain, clientId, clientSecret }),
-  })
-}
-
-// ── Shopify OAuth: initiate install flow ──────────────────────────────────────
-//
-// Same TransferCommandError contract as shopifyCustomConnect — a same-shop-guard
-// rejection here (tenant already bound to a different shop_domain) is the same
-// SHOPIFY_SHOP_MISMATCH shape.
-
-/** "Find your store" — a .myshopify.com address or Shopify admin link → <handle>.myshopify.com (owner only).
- *  Throws TransferCommandError NOT_SHOPIFY_ADDRESS for anything else. */
-export function shopifyResolveStore(input: string) {
-  return transferCommandRequest<{ shopDomain: string; source: 'myshopify' | 'admin_link' }>('/shopify/resolve-store', {
-    method: 'POST',
-    body: JSON.stringify({ input }),
-  })
-}
+// App Store requirement 2.3.1 (2026-12-03): Traced never asks for a shop domain. /oauth/initiate reconnects the shop the
+// account is already bound to — read on the server; nothing is sent. A store is ADDED only by installing Traced from the
+// Shopify App Store. Errors are TransferCommandError (409 NO_LINKED_STORE, STORE_NOT_FOUND …).
 
 // Build D — "I already have a Traced account": the pending link the embedded app parked in Shopify.
 // The nonce goes in the request body, never a URL of these calls. Errors: 410 PENDING_LINK_INVALID,
@@ -1174,10 +1147,10 @@ export function shopifyPendingLinkConfirm(link: string) {
   })
 }
 
-export function shopifyInitiate(shop: string) {
+export function shopifyInitiate() {
   return transferCommandRequest<{ consentUrl: string }>('/shopify/oauth/initiate', {
     method: 'POST',
-    body: JSON.stringify({ shop }),
+    body: JSON.stringify({}),
   })
 }
 

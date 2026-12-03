@@ -4,7 +4,7 @@ import { CheckCircle2, Store } from 'lucide-react'
 import AuthLayout from '../../components/AuthLayout'
 import { Button } from '../../components/ui'
 import { shopifyPendingLinkConfirm, shopifyPendingLinkPreview, TransferCommandError } from '../../api'
-import { ErrorAlert } from '../settings/connections/StoreFinder'
+import { ErrorAlert } from '../settings/connections/ConnectAlerts'
 
 // Build D — /connect/shopify?link=<nonce>: the Traced side of "I already have a Traced account".
 // The merchant arrives here in the TOP-LEVEL window from the embedded app (RequireAuth sends them

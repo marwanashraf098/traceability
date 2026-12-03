@@ -2,22 +2,18 @@ import { useState, useEffect, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
 import { Check, AlertTriangle, ArrowUpRight, X } from 'lucide-react'
-import { Badge, Button, Spinner, cn } from '../../../components/ui'
-import SetupWizard from './SetupWizard'
+import { Badge, Button, cn } from '../../../components/ui'
 import ShippingRatesInstruction, { ShippingRatesConfirmed, ShippingCoverage, ShippingCheckButton } from './ShippingRatesInstruction'
-import StoreFinder, { ErrorAlert, StoreNotFoundAlert } from './StoreFinder'
+import { ErrorAlert, StoreNotFoundAlert } from './ConnectAlerts'
+import InstallFromShopify from './InstallFromShopify'
 import {
-  shopifyInitiate, shopifyCustomConnect, shopifyDisconnect, TransferCommandError,
+  shopifyInitiate, shopifyDisconnect, TransferCommandError,
   listLocations, checkShopifyLocation, resendShopifyLocationFailures, getRoleFromToken,
   tracedLocationNeedsTurnBackOn, turnTracedLocationBackOn,
   ConnectionsStatus, LocationRow,
 } from '../../../api'
 
-const SHOP_RE = /^[a-zA-Z0-9][a-zA-Z0-9-]*\.myshopify\.com$/
-
-type UiState =
-  | 'disconnected' | 'choose' | 'guide' | 'connecting'
-  | 'connected-ea' | 'connected-official' | 'attention'
+type UiState = 'disconnected' | 'connected-ea' | 'connected-official' | 'attention'
 
 // custom_app (legacy dev-only /connect) has no official/early-access distinction of its
 // own in the product model — it's treated as "early access" for badge purposes, same as
@@ -370,41 +366,26 @@ function FulfillmentActivationItem({
   )
 }
 
-// ── Shopify connection card — state machine wrapper ────────────────────────────
+// ── Shopify connection card ─────────────────────────────────────────────────────
 //
-// uiState splits into two kinds: server-derived (disconnected / connected-ea /
-// connected-official / attention — recomputed from `shopify` on every prop update)
-// and local-only UI states (choose / guide / connecting) that exist only while the
-// user is mid-flow and have no server representation. `override` holds the local
-// state when set; null means "trust the server-derived value". Every successful
-// write (connect, disconnect) calls `reload()` (the parent's getConnections()
-// re-fetch) and then clears the override, letting the freshly-derived state show.
+// App Store requirement 2.3.1 (2026-12-03): no state of this card asks for a shop domain.
+//   - A store the account is bound to (disconnected / needs_reauth / error): one button reconnects THAT store through
+//     OAuth — /oauth/initiate reads the shop on the server (nothing is sent).
+//   - No store (or a review tenant, whose old disconnected rows /connections never returns): "Install from the
+//     Shopify App Store" (appStoreListingUrl); Shopify opens Traced inside the admin and the embedded onboarding
+//     links the store to this account. The custom-app wizard and "Find your store" were removed.
+// The state is derived from `shopify` on every prop update; a disconnect calls `reload()` (the parent's re-fetch).
 
 export default function ShopifyConnectionCard({
-  shopify, customAppAvailable, oauthAvailable, shopifySetup, reload,
+  shopify, oauthAvailable, appStoreListingUrl, reload,
 }: {
   shopify: ConnectionsStatus['shopify']
-  customAppAvailable: boolean
   oauthAvailable: boolean
-  shopifySetup: ConnectionsStatus['shopifySetup']
+  appStoreListingUrl: string | null
   reload: () => Promise<void>
 }) {
   const { t, i18n } = useTranslation()
   const isAr = i18n.language === 'ar'
-
-  const [override, setOverride] = useState<UiState | null>(null)
-  const [wizardKey, setWizardKey] = useState(0)
-  const [wizardStartStep, setWizardStartStep] = useState(1)
-  const [wizardError, setWizardError] = useState('')
-
-  // Step 10's fields live here, not in SetupWizard — that component fully unmounts
-  // while uiState is 'connecting', so anything it owned locally would be lost on a
-  // failed submit. Cleared only on success (handleWizardSubmit) or on actually leaving
-  // the wizard (closeWizard) — never on a failed-submit retry (openWizard, used by
-  // handleWizardSubmit's catch branch, deliberately does not touch these).
-  const [wizardShopDomain, setWizardShopDomain] = useState('')
-  const [wizardClientId, setWizardClientId] = useState('')
-  const [wizardClientSecret, setWizardClientSecret] = useState('')
 
   // Reconnect (a linked, disconnected shop): no input — one button that runs initiate on that shop.
   const [reconnecting, setReconnecting] = useState(false)
@@ -432,71 +413,25 @@ export default function ShopifyConnectionCard({
     }, { replace: true })
   }, [searchParams, setSearchParams])
 
-  const uiState: UiState = override ?? deriveUiState(shopify)
+  const uiState: UiState = deriveUiState(shopify)
 
-  // Shop binding rule (ShopifySameShopGuard): a tenant whose store is disconnected can only
-  // reconnect that same shop — /connections still returns its domain (a simulated review
-  // tenant gets none). Shown as a notice and prefilled into both connect forms; a different
-  // shop is refused by the backend with a message naming this one.
+  // Shop binding rule (ShopifySameShopGuard): a tenant whose store is disconnected can only reconnect that same shop —
+  // /connections returns its domain (never for a review tenant: its disconnected rows are hidden), shown as a notice.
   const linkedShop = !shopify.connected && shopify.status === 'disconnected' ? shopify.shopDomain : null
-  useEffect(() => {
-    if (!linkedShop) return
-    setWizardShopDomain(prev => prev || linkedShop)
-  }, [linkedShop])
 
-  // Review mode S7 (fix A): the embedded app's "Open Traced" link carries ?shop=<the store it was
-  // opened from>. Prefill the connect forms with it — only a *.myshopify.com domain; anything else
-  // is ignored (the backend validates again on initiate).
-  const shopParam = searchParams.get('shop')?.trim().toLowerCase() ?? ''
   // The app-wide upgrade notice links here with ?focus=upgrade: bring the upgrade banner into view and mark it.
   const focusUpgrade = searchParams.get('focus') === 'upgrade'
   const upgradeBannerRef = useCallback((el: HTMLDivElement | null) => {
     if (el && focusUpgrade) el.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
   }, [focusUpgrade])
-  const prefillShop = SHOP_RE.test(shopParam) ? shopParam : null
-  useEffect(() => {
-    if (!prefillShop || linkedShop) return
-    setWizardShopDomain(prev => prev || prefillShop)
-  }, [prefillShop, linkedShop])
-
-  // Reopens the wizard preserving whatever the merchant already typed — used only by
-  // handleWizardSubmit's catch branch (a failed submit lands back on step 10 with the
-  // same values and an error, not a blank form).
-  function openWizard(startStep: number, error = '') {
-    setWizardStartStep(startStep)
-    setWizardError(error)
-    setWizardKey(k => k + 1)
-    setOverride('guide')
-  }
-
-  // Opens the wizard fresh — "Set it up myself" from choose, or "Reconnect" for a
-  // custom_app_cc store from attention. Clears any leftover field values from a
-  // previous session (there shouldn't be any at this point, but this is the one path
-  // that's explicitly "starting over", so it's the right place to guarantee it).
-  function openFreshWizard(startStep: number) {
-    setWizardShopDomain(linkedShop ?? '')
-    setWizardClientId('')
-    setWizardClientSecret('')
-    openWizard(startStep)
-  }
-
-  // Leaving the wizard back to "choose" (Back at step 1) — clears the fields, matching
-  // "clear only on success or on leaving the wizard".
-  function closeWizard() {
-    setWizardShopDomain(linkedShop ?? '')
-    setWizardClientId('')
-    setWizardClientSecret('')
-    setOverride('choose')
-  }
-
-  // Reconnect the linked shop through the official app: /oauth/initiate runs the same store check as the
-  // finder's "Connect this store" (only a clear not-found comes back as STORE_NOT_FOUND).
+  // Reconnect the linked shop through the official app: /oauth/initiate reads the bound shop on the server and runs the
+  // store check (only a clear not-found — the store was deleted — comes back as STORE_NOT_FOUND).
   async function handleReconnect() {
     if (!linkedShop) return
     setReconnectError(null)
     setReconnecting(true)
     try {
-      const res = await shopifyInitiate(linkedShop)
+      const res = await shopifyInitiate()
       window.location.href = res.consentUrl
     } catch (err) {
       setReconnectError(err instanceof TransferCommandError && err.code === 'STORE_NOT_FOUND'
@@ -506,9 +441,9 @@ export default function ShopifyConnectionCard({
     }
   }
 
-  async function handleOAuthConnect(shopDomain: string, onError: (msg: string) => void, endLoading: () => void) {
+  async function handleOAuthConnect(onError: (msg: string) => void, endLoading: () => void) {
     try {
-      const res = await shopifyInitiate(shopDomain)
+      const res = await shopifyInitiate()
       window.location.href = res.consentUrl
     } catch (err) {
       onError(connectErrorMessage(err, isAr, t('connections.shopify.error')))
@@ -520,20 +455,16 @@ export default function ShopifyConnectionCard({
     if (!shopify.shopDomain) return
     setUpgradeError('')
     setUpgrading(true)
-    await handleOAuthConnect(shopify.shopDomain, setUpgradeError, () => setUpgrading(false))
+    await handleOAuthConnect(setUpgradeError, () => setUpgrading(false))
   }
 
+  // Every store needing attention reconnects through the official app — a custom-app store with it upgrades to OAuth
+  // (Build C: same row, same tenant). The custom-app credential form is gone (App Store 2.3.1).
   async function handleAttentionReconnect() {
     if (!shopify.shopDomain) return
-    if (shopify.connectionType === 'oauth') {
-      setAttentionError('')
-      setAttentionReconnecting(true)
-      await handleOAuthConnect(shopify.shopDomain, setAttentionError, () => setAttentionReconnecting(false))
-    } else {
-      // custom_app / custom_app_cc: reconnect is re-submitting fresh credentials —
-      // reopen the wizard at the connect form, not the whole 10-step walkthrough.
-      openFreshWizard(10)
-    }
+    setAttentionError('')
+    setAttentionReconnecting(true)
+    await handleOAuthConnect(setAttentionError, () => setAttentionReconnecting(false))
   }
 
   async function handleDisconnect() {
@@ -544,27 +475,10 @@ export default function ShopifyConnectionCard({
     try {
       await shopifyDisconnect(shopify.storeId)
       await reload()
-      setOverride(null)
     } catch {
       setDisconnectError(t('connections.shopify.disconnectError'))
     } finally {
       setDisconnecting(false)
-    }
-  }
-
-  async function handleWizardSubmit(shopDomain: string, clientId: string, clientSecret: string) {
-    setOverride('connecting')
-    try {
-      await shopifyCustomConnect(shopDomain, clientId, clientSecret)
-      await reload()
-      setOverride(null)
-      setWizardShopDomain('')
-      setWizardClientId('')
-      setWizardClientSecret('')
-    } catch (err) {
-      // Deliberately does NOT clear wizardShopDomain/clientId/clientSecret — the
-      // merchant retries from step 10 with everything they already typed still there.
-      openWizard(10, connectErrorMessage(err, isAr, t('connections.shopify.error')))
     }
   }
 
@@ -601,111 +515,31 @@ export default function ShopifyConnectionCard({
 
       {uiState === 'disconnected' && (
         <div className="space-y-3">
-          {linkedShop && (
-            <p className="text-small text-muted rounded-xl border border-line bg-elevated px-4 py-3" data-testid="shopify-linked-shop">
-              {t('connections.shopify.linkedShop', { shop: linkedShop })}
-            </p>
-          )}
-          {customAppAvailable && (
-            <div className="rounded-xl border border-brand/20 bg-brand/5 p-4 space-y-2">
-              <span className="inline-block text-xs font-semibold text-brand bg-brand/10 rounded px-2 py-0.5">
-                {t('connections.shopify.merchant.badge')}
-              </span>
-              <h4 className="text-body-lg font-semibold text-primary">{t('connections.shopify.merchant.title')}</h4>
-              <p className="text-small text-muted">{t('connections.shopify.merchant.body')}</p>
-              <Button variant="primary" className="w-full" onClick={() => setOverride('choose')}>
-                {t('connections.shopify.merchant.cta')}
-              </Button>
-            </div>
-          )}
-
           {linkedShop ? (
-            <div className="space-y-2" data-testid="shopify-reconnect">
-              <span className="inline-block text-xs font-semibold text-brand bg-brand/10 rounded-full px-2.5 py-0.5">
-                {t('connections.shopify.reviewer.badge')}
-              </span>
-              <h4 className="text-body-lg font-semibold text-primary">{t('connections.shopify.reviewer.title')}</h4>
-              <p className="text-small text-muted">{t('connections.shopify.reviewer.body')}</p>
-              {reconnectError && ('notFound' in reconnectError
-                ? <StoreNotFoundAlert shop={linkedShop} />
-                : <ErrorAlert title={reconnectError.text} />)}
-              <Button variant="primary" className="w-full" onClick={() => void handleReconnect()} loading={reconnecting}>
-                {reconnecting ? t('connections.shopify.connecting') : t('connections.shopify.reviewer.cta')}
-              </Button>
-            </div>
-          ) : (
-            <StoreFinder initialInput={prefillShop ?? ''} />
-          )}
-        </div>
-      )}
-
-      {uiState === 'choose' && (
-        <div className="space-y-3">
-          <button
-            type="button"
-            onClick={() => setOverride('disconnected')}
-            className="text-small text-muted hover:text-primary font-medium"
-          >
-            {t('common.back')}
-          </button>
-          <h3 className="text-h4 text-primary">{t('connections.shopify.choose.title')}</h3>
-          <p className="text-small text-muted">{t('connections.shopify.choose.subtitle')}</p>
-
-          <button
-            type="button"
-            onClick={() => window.open(import.meta.env.VITE_CALENDLY_SETUP_URL, '_blank', 'noopener')}
-            className="w-full flex items-start gap-3 rounded-xl border border-line p-4 hover:border-brand/40 hover:bg-brand/5 transition-colors text-start"
-          >
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-2">
-                <strong className="text-body font-semibold text-primary">{t('connections.shopify.choose.call.title')}</strong>
-                <span className="text-xs font-semibold text-brand bg-brand/10 rounded px-1.5 py-0.5">
-                  {t('connections.shopify.choose.call.recommend')}
+            <>
+              <p className="text-small text-muted rounded-xl border border-line bg-elevated px-4 py-3" data-testid="shopify-linked-shop">
+                {t('connections.shopify.linkedShop', { shop: linkedShop })}
+              </p>
+              <div className="space-y-2" data-testid="shopify-reconnect">
+                <span className="inline-block text-xs font-semibold text-brand bg-brand/10 rounded-full px-2.5 py-0.5">
+                  {t('connections.shopify.reviewer.badge')}
                 </span>
+                <h4 className="text-body-lg font-semibold text-primary">{t('connections.shopify.reviewer.title')}</h4>
+                <p className="text-small text-muted">{t('connections.shopify.reviewer.body')}</p>
+                {reconnectError && ('notFound' in reconnectError
+                  ? <StoreNotFoundAlert shop={linkedShop} />
+                  : <ErrorAlert title={reconnectError.text} />)}
+                <Button variant="primary" className="w-full" onClick={() => void handleReconnect()} loading={reconnecting}>
+                  {reconnecting ? t('connections.shopify.connecting') : t('connections.shopify.reviewer.cta')}
+                </Button>
               </div>
-              <p className="text-small text-muted mt-0.5">{t('connections.shopify.choose.call.body')}</p>
+            </>
+          ) : (
+            <div className="space-y-2">
+              <h4 className="text-body-lg font-semibold text-primary">{t('connections.shopify.install.title')}</h4>
+              <InstallFromShopify listingUrl={appStoreListingUrl} />
             </div>
-            <ArrowUpRight size={18} className="text-muted flex-shrink-0" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => openFreshWizard(1)}
-            className="w-full flex items-start gap-3 rounded-xl border border-line p-4 hover:border-brand/40 hover:bg-brand/5 transition-colors text-start"
-          >
-            <div className="flex-1 min-w-0">
-              <strong className="text-body font-semibold text-primary">{t('connections.shopify.choose.self.title')}</strong>
-              <p className="text-small text-muted mt-0.5">{t('connections.shopify.choose.self.body')}</p>
-            </div>
-            <ArrowUpRight size={18} className="text-muted flex-shrink-0" />
-          </button>
-        </div>
-      )}
-
-      {uiState === 'guide' && (
-        <SetupWizard
-          key={wizardKey}
-          shopifySetup={shopifySetup}
-          initialStep={wizardStartStep}
-          initialError={wizardError}
-          shopDomain={wizardShopDomain}
-          clientId={wizardClientId}
-          clientSecret={wizardClientSecret}
-          onShopDomainChange={setWizardShopDomain}
-          onClientIdChange={setWizardClientId}
-          onClientSecretChange={setWizardClientSecret}
-          onBack={closeWizard}
-          onSubmit={handleWizardSubmit}
-        />
-      )}
-
-      {uiState === 'connecting' && (
-        <div className="py-8 text-center space-y-3">
-          <Spinner size={28} />
-          <div>
-            <h3 className="text-h4 text-primary">{t('connections.shopify.connectingPanel.title')}</h3>
-            <p className="text-small text-muted mt-1">{t('connections.shopify.connectingPanel.subtitle')}</p>
-          </div>
+          )}
         </div>
       )}
 

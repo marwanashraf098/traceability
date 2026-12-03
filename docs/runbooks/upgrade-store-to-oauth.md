@@ -104,11 +104,7 @@ the reconcile job.
 
 ## 7. Rollback (back to the custom app)
 
-Only possible while the custom app still exists (not deleted).
-1. Set `CUSTOM_APP_CONNECT_ENABLED=true` in prod `.env` and restart.
-2. The merchant re-enters the custom app's Client ID / Secret in Settings → Connections (custom-app setup). The same
-   row flips back to `custom_app_cc` with the custom-app token and secret.
-3. **Leave the official app installed.** Traced's `app/uninstalled` handler disconnects the store by shop domain, whichever
-   app sent it — uninstalling the official app would disconnect the store again.
-4. The official app's webhook subscriptions keep arriving (verified with Traced's own secret) alongside the custom app's;
-   order upserts are idempotent, so duplicates are harmless.
+**Not available in the app since 2026-12-03.** The custom-app connect path (`POST /api/v1/shopify/custom-connect`, the
+Settings setup wizard and `CUSTOM_APP_CONNECT_ENABLED`) was removed for App Store requirement 2.3.1: Traced never asks
+for a shop domain. An upgraded store stays on the official app. Going back to a custom app would need a reviewed ops
+change; there is no in-app or env-flag path. Stores still on a custom app are unaffected.

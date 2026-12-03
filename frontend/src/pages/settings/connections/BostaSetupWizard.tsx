@@ -5,14 +5,11 @@ import { Button, Input, Progress } from '../../../components/ui'
 const TOTAL_STEPS = 5
 
 // ── Bosta setup wizard — 5-step static instructional guide ending in the
-// existing API-key connect form. Deliberately NOT a generalization of
-// SetupWizard.tsx (the Shopify wizard): that component is coupled to
-// server-sourced shopifySetup config and a 3-field step-10 form. Bosta's guide
-// is pure narrative copy with no server-sourced values, so this duplicates the
-// small Progress + "Step n of N" + Back/Next + StepBody shell rather than
-// forcing a shared abstraction two call sites don't yet justify.
+// existing API-key connect form. Pure narrative copy with no server-sourced
+// values (the Shopify custom-app wizard it was once modelled on was removed
+// 2026-12-03, App Store 2.3.1).
 //
-// Unlike SetupWizard, this component never unmounts during submit (no
+// This component never unmounts during submit (no
 // "connecting" full-panel swap in the parent) — apiKey/loading/error can
 // safely live here as local state; a failed submit just re-renders step 5
 // in place with the error shown, nothing to preserve across a remount.

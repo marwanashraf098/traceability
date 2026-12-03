@@ -1,8 +1,8 @@
 import { ReactNode } from 'react'
 import { Progress } from '../../../components/ui'
 
-// Shared pieces of the Connections step wizards (the custom-app SetupWizard and the "Find your store"
-// guide): the title + "Step x of y" + progress header, and one step's title/body block.
+// Shared pieces of the Connections step wizards (today the Bosta setup wizard; the Shopify custom-app wizard and the
+// "Find your store" guide were removed 2026-12-03): the title + "Step x of y" + progress header, and a step's body.
 
 export function WizardHeader({ title, stepLabel, step, total }: {
   title: string
