@@ -27,6 +27,10 @@
       - `newer()` compares real instants via `PreConnectDeliveryFilter.parseBostaTime`.
       - Tests: `BostaExchangeRawOrderTest` (r1, r1b, r3) and `BostaRawNewerTest` (r2).
     - Audit: 7691061285 is the only affected leg. It self-heals through the settlement refresh, at the first :23 UTC run after 2026-12-04 13:08 Cairo.
+    - Merge checks (2026-12-03):
+      - Two full runs on the rebased branch. Run 1: ExchangeBackfillTest (baseline), PortalOnDemandLookupTest.e1, and GenericCourierG4aTest (12 errors, `text/plain` response; 14/14 alone). Run 2: only ExchangeBackfillTest.
+      - **`PortalOnDemandLookupTest.e1` is red on clean main too:** at 3a007bb0 (S6a), run alone 7 times, it failed once ("expected: SUCCESS but was: NOT_FOUND", :567). The branch, run alone, passed 3 of 3 and failed once in an earlier solo run.
+      - e1 is the known whole-class race, pre-existing since P4c (see the e1 entries above). It wasn't bisected, since it's intermittent. Not fixed.
 - Reconcile custody query takes up to 75 s.
 - Portal serves a stale bundle after a deploy.
 - Area guess can pick a district from the wrong city.
