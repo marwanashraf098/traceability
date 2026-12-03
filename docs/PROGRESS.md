@@ -48,7 +48,8 @@
     the dashboard webhook ("temporarily disabled"; optional — every session carries serverWebhook).
 
 **Kashier billing S6a — failed payments (2026-12-03; branch `feat/kashier-s6a-failed-payments`; MIGRATION V264,
-free on origin/main 743f98c0 on 2026-12-03 — re-check before merge; NOT merged, NOT deployed).** Every new switch
+free on origin/main 743f98c0 and every origin branch on 2026-12-03 — re-check before merge; committed d2eec07f and
+REBASED onto origin/main 743f98c0; NOT merged, NOT deployed).** Every new switch
 defaults OFF / dry run: `TRACED_BILLING_PAY_NOW_ENABLED` (false), `TRACED_BILLING_DOWNGRADE_ENABLED` (false),
 `TRACED_BILLING_DOWNGRADE_DRY_RUN` (true), `TRACED_BILLING_NOTICES_ENABLED` (false).
 - **Decisions (Marawan 2026-12-03):** billing off for a tenant = unlimited (S10: BillingRollout on for every tenant at
@@ -79,8 +80,25 @@ defaults OFF / dry run: `TRACED_BILLING_PAY_NOW_ENABLED` (false), `TRACED_BILLIN
 - **Full suite (mvn clean, 2026-12-03 ~02:30 Cairo):** 5,577 run, 11 failures — ExchangeBackfillTest (known); count /
   registry gates needing approval: MigrationSmokeTest (V1–V264), NotTracedBackfillTest (+V264), PortalOrderLeakTest +
   ShadowOrderLeakTest (the 4 new POST endpoints unclassified), RecurringJobZonesTest.z1 (2 new daily Cairo jobs);
-  ReturnsExpectedBackTest w1–w5 (worker 404) — green alone 12/12, no S6a code on that path; watch on the next run.
-- **Approved test edit:** BillingRenewalHttpAppUserTest.r1 ledger order (+ receipt_issued). "Nothing changed" counts
+  ReturnsExpectedBackTest w1–w5 (worker 404) — investigated, NOT reproduced, cause unknown (see below).
+- **Full suite #2 (rebased onto origin/main 743f98c0, mvn clean, 2026-12-03 12:04 Cairo, Tomcat access log on):** 5,588
+  run, 2 failures, both known flakes — ExchangeBackfillTest; PortalOnDemandLookupTest.e1 (expected SUCCESS, :567).
+  ReturnsExpectedBackTest 12/12; the access log shows its 8 HTTP calls reaching its own Tomcat (port 65419) with the
+  expected 200 / 409 / 403 / 200.
+- **ReturnsExpectedBackTest 404 investigation (run #1 only):** (1) S6a adds no servlet filter, no mutable static, no
+  broad path match (`BillingEndpointsOffFilter` unchanged, exact `/api/v1/billing[/…]`; chargeback ops under
+  `/api/v1/ops/billing/attempts`; the only @ConditionalOn* is the usual JobRunr-server gate). (2) In run #1 the class
+  ran in JVM 82942 (Tomcat port 64289); no S6a test class ran before it in that JVM (BillingRenewalHttpAppUserTest ran
+  after). Replaying that JVM's 110 classes serially: 993 tests green. (3) w4's worker `mismatch` answers 403
+  NEEDS_MANAGER before any DB read, yet it got 404 — so no Traced handler ran for those calls. Theory checked and
+  ruled out: a leaked test stub (10 classes bind a JDK HttpServer on 127.0.0.1 and never stop it — none S6a) holding
+  the same port — macOS never hands a port-0 bind a port held by another socket, in either order, in-process or
+  cross-process (0 / 3,000, 0 / 5,000, 0 / 5,000). Not proven to be a flake and not shown on origin/main; no evidence
+  ties it to S6a. Next time it fails: rerun with the access log (`-DargLine=-Dserver.tomcat.accesslog.enabled=true …`)
+  to see which server answered.
+- **Approved test edits:** BillingRenewalHttpAppUserTest.r1 ledger order (+ receipt_issued); RecurringJobZonesTest.z1
+  (+ billing-downgrade-nightly, billing-card-expiry-notice); MigrationSmokeTest V1–V264 (263 files);
+  NotTracedBackfillTest + V264 (208); Portal/ShadowOrderLeakTest + 4 SKIP entries. "Nothing changed" counts
   re-checked — unchanged, still green.
 - **Not done / later:** card update while active (later slice); S6b limits; a live decline test (Marawan asking Kashier
   for a declining test card).
