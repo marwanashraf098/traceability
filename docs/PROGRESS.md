@@ -58,7 +58,7 @@
   - (a) ~~Card expiry is NOT captured~~ — done in S5: saved at activation from `sourceOfFunds.expiryMonth/expiryYear`;
     existing cards via `POST /api/v1/ops/billing/card-expiry-backfill` (dry run, then `{"apply":true}`).
   - (b) **Kashier asked about the 2026-12-02 14:23 HTTP 500** (Pay with Token, test-fep) — awaiting an answer.
-  - (c) **Live decline test deferred to S6** (needs a declined card for the Free-at-3AM + Pay now path).
+  - (c) ~~Live decline test deferred to S6~~ — moved to S10 (see "S6 closed" follow-up (b)).
   - (d) **Renewals dry run stays ON until S10**; flip `TRACED_BILLING_RENEWALS_DRY_RUN=false` at go-live.
   - (e) **S10:** ops script to reset tenant "marwan"'s test-mode billing to free — subscription, test card
     (soft-delete + deleteToken at Kashier), and now also its 2 paid periods + renewal attempts.
@@ -68,8 +68,27 @@
   - (f) Kashier pending: live non-3DS enablement, webhook IPs, `session_expired` signing recipe, a decline test path,
     the dashboard webhook ("temporarily disabled"; optional — every session carries serverWebhook).
 
-**Kashier billing S6b — plan limits (2026-12-03; branch `feat/kashier-s6b-plan-limits`; MIGRATION V265, free on
-origin/main 81db4a83 and every origin branch on 2026-12-03 — re-check before merge; NOT merged, NOT deployed).** Every
+**Kashier billing — S6 closed (2026-12-03). Open follow-ups:**
+- (a) **S10 switch-on list:** `TRACED_BILLING_RENEWALS_DRY_RUN=false`, `TRACED_BILLING_DOWNGRADE_DRY_RUN=false`,
+  `TRACED_BILLING_PAY_NOW_ENABLED=true`, `TRACED_BILLING_NOTICES_ENABLED=true`, `TRACED_ENTITLEMENTS_ENFORCED=true` +
+  `TRACED_ENTITLEMENTS_DRY_RUN=false` (only after reading the prod WOULD BLOCK lines per tenant),
+  `TRACED_ENTITLEMENTS_NOTICES_ENABLED=true`, BillingRollout on for all tenants.
+- (b) **Live decline test at S10:** Kashier has NO declining test card — delete the saved test token at Kashier, then
+  renew → invalid card → declined → past_due → the 03:00 downgrade path.
+- (c) **BazarOnlineStockTest m1–m3** should wait for the async Shopify push (`TransferShopifySync.push` after
+  `bazar.markSent` in 'remove' mode) — test race, seen once in the S6b full suite.
+- (d) **ReturnsExpectedBackTest 404 (S6a run #1, unreproduced):** if it recurs, rerun with the Tomcat access log
+  (`-DargLine=-Dserver.tomcat.accesslog.enabled=true …`) to see which server answered.
+- (e) **Kashier pending:** live non-3DS (via the account manager — contacted), the dashboard webhook (Kashier says
+  updates are in progress), CONTAUTH for owner retries, chargebacks in webhooks, webhook IPs, live key refund permission
+  + IP allowlist.
+
+**Kashier billing S6b — plan limits (2026-12-03; MIGRATION V265; merged 9f39b8bc; DEPLOYED 2026-12-03 ~16:05 Cairo).**
+- **Prod after deploy:** `billing_limit_states` has RLS forced; job `billing-plan-usage-notices` registered; switches
+  `TRACED_ENTITLEMENTS_ENFORCED=false`, `TRACED_ENTITLEMENTS_DRY_RUN=true`, `TRACED_ENTITLEMENTS_NOTICES_ENABLED=false`.
+  Live check on the test tenant (Plus; 40 / 1000 pieces, 5 / 2 users, 8 / 1 locations): Settings › Billing usage bars
+  correct; adding a user went through and logged `entitlement WOULD BLOCK … action=user_create dimension=users
+  counted=5 adding=1 limit=2`. Every
 switch is off / dry run by default: `TRACED_ENTITLEMENTS_ENFORCED` (false), `TRACED_ENTITLEMENTS_DRY_RUN` (true),
 `TRACED_ENTITLEMENTS_NOTICES_ENABLED` (false); all only where BillingRollout is on for the tenant.
 - **Built (approved Step 0 design):** V265 (`locations.archived_at / archived_by` + CHECKs — never the main / default
@@ -136,9 +155,12 @@ switch is off / dry run by default: `TRACED_ENTITLEMENTS_ENFORCED` (false), `TRA
 - **Next:** S7 (the "choose what to keep" picker, plan changes). Before turning enforcement on: dry run in prod and
   read the WOULD BLOCK lines per tenant.
 
-**Kashier billing S6a — failed payments (2026-12-03; branch `feat/kashier-s6a-failed-payments`; MIGRATION V264,
-free on origin/main 743f98c0 and every origin branch on 2026-12-03 — re-check before merge; committed d2eec07f and
-REBASED onto origin/main 743f98c0; NOT merged, NOT deployed).** Every new switch
+**Kashier billing S6a — failed payments (2026-12-03; MIGRATION V264; merged d2eec07f; DEPLOYED 2026-12-03 ~13:50
+Cairo).**
+- **Prod after deploy:** 9 billing jobs registered, including billing-downgrade-nightly / catch-up,
+  billing-card-expiry-notice and the recovery sweep; switches: downgrade ENABLED in DRY RUN
+  (`TRACED_BILLING_DOWNGRADE_ENABLED=true`, `TRACED_BILLING_DOWNGRADE_DRY_RUN=true`), Pay now OFF, notices OFF. The S5b
+  payment-history polish is visible ("Not charged" struck through, the status pill no longer wraps). Every new switch
 defaults OFF / dry run: `TRACED_BILLING_PAY_NOW_ENABLED` (false), `TRACED_BILLING_DOWNGRADE_ENABLED` (false),
 `TRACED_BILLING_DOWNGRADE_DRY_RUN` (true), `TRACED_BILLING_NOTICES_ENABLED` (false).
 - **Decisions (Marawan 2026-12-03):** billing off for a tenant = unlimited (S10: BillingRollout on for every tenant at
