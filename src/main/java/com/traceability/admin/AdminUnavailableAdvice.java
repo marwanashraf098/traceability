@@ -22,7 +22,8 @@ import java.util.Map;
  * a clean 503 {@code ADMIN_UNAVAILABLE}, not ApiExceptionHandler's 500 DATABASE_ERROR. The session filter does the same
  * for the cookie lookup ({@link AdminSessionFilter}). Merchant controllers are untouched (assignableTypes).
  */
-@RestControllerAdvice(assignableTypes = {AdminAuthController.class, AdminSecurityController.class})
+@RestControllerAdvice(assignableTypes = {AdminAuthController.class, AdminSecurityController.class,
+        com.traceability.admin.search.AdminSearchController.class})
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class AdminUnavailableAdvice {
 

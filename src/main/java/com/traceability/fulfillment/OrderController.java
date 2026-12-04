@@ -77,7 +77,7 @@ public class OrderController {
      * counts and the list's deliveryState filter): alias {@code sh}, used inside a LATERAL aliased {@code s}.
      * UUIDv4 is not time-ordered — order by created_at, never id.
      */
-    static final String LATEST_FORWARD_LEG_SQL = """
+    public static final String LATEST_FORWARD_LEG_SQL = """
             FROM shipments sh
             WHERE order_id = o.id AND tenant_id = o.tenant_id
               AND shipment_leg = 'forward'

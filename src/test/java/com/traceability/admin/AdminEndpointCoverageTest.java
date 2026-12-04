@@ -45,8 +45,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   a3 with a half-way (password-stage) session, every endpoint not explicitly listed for an earlier stage → 403 — a
  *      new endpoint is signed-in-only by default.
  *   a4 every listed endpoint exists (no stale entry).
+ *   a5 (A2a) search and reveal are discovered and signed-in-only (in no earlier-stage list: a1 / a3 cover them); HEAD of
+ *      the shell and an asset answers like GET (200, was 401); the admin host never sends the app's own HSTS (nginx's
+ *      admin server block sends the one copy).
  *
  * Revert check (2026-12-03): `.anyRequest().hasAuthority(FULL)` → `.anyRequest().permitAll()` → a1 + a3 red.
+ * Revert checks (2026-12-04): the HEAD permitAll removed → a5 red (401); the HSTS disable removed → a5 red.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -185,5 +189,37 @@ class AdminEndpointCoverageTest {
         listed.addAll(AdminEndpoints.ENROLLING_STAGE);
         listed.addAll(AdminEndpoints.REGISTER);
         assertThat(patterns).containsAll(listed);
+    }
+
+    @Test
+    void a5_searchRevealFullOnly_headLikeGet_noAppHsts() throws Exception {
+        Set<String> patterns = new TreeSet<>();
+        for (Endpoint e : adminEndpoints()) patterns.add(e.method() + " " + e.pattern());
+        assertThat(patterns).contains("GET " + AdminEndpoints.BASE + "/search", "POST " + AdminEndpoints.BASE + "/reveal");
+        List<String> earlier = new ArrayList<>();
+        earlier.addAll(AdminEndpoints.PUBLIC);
+        earlier.addAll(AdminEndpoints.ANY_SESSION);
+        earlier.addAll(AdminEndpoints.PASSWORD_STAGE);
+        earlier.addAll(AdminEndpoints.ENROLLING_STAGE);
+        earlier.addAll(AdminEndpoints.REGISTER);
+        assertThat(earlier).doesNotContain(AdminEndpoints.BASE + "/search", AdminEndpoints.BASE + "/reveal");
+
+        for (String path : List.of("/admin.html", "/admin-assets/fixture.js")) {
+            var get = mvc.perform(MockMvcRequestBuilders.get(path).header("Host", AdminHttp.HOST).secure(true))
+                    .andReturn().getResponse();
+            var head = mvc.perform(MockMvcRequestBuilders.head(path).header("Host", AdminHttp.HOST).secure(true))
+                    .andReturn().getResponse();
+            assertThat(get.getStatus()).as("GET " + path).isEqualTo(200);
+            assertThat(head.getStatus()).as("HEAD " + path).isEqualTo(200);
+            assertThat(get.getHeader("Strict-Transport-Security")).as("app HSTS on GET " + path).isNull();
+            assertThat(head.getHeader("Strict-Transport-Security")).as("app HSTS on HEAD " + path).isNull();
+        }
+        var api = mvc.perform(MockMvcRequestBuilders.get("/admin-api/auth/session").header("Host", AdminHttp.HOST)
+                .secure(true)).andReturn().getResponse();
+        assertThat(api.getStatus()).isEqualTo(401);
+        assertThat(api.getHeader("Strict-Transport-Security")).isNull();
+        // HEAD of an API path is not opened by this: still the chain's 401.
+        assertThat(mvc.perform(MockMvcRequestBuilders.head("/admin-api/audit/mine").header("Host", AdminHttp.HOST))
+                .andReturn().getResponse().getStatus()).isEqualTo(401);
     }
 }

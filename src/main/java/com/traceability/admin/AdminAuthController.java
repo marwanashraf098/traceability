@@ -104,7 +104,7 @@ public class AdminAuthController {
         return ResponseEntity.ok().header(HttpHeaders.SET_COOKIE, sessions.cookie(token).toString()).body(body);
     }
 
-    static Client client(HttpServletRequest req) {
+    public static Client client(HttpServletRequest req) {
         return new Client(req.getRemoteAddr(), req.getHeader("User-Agent"));
     }
 }

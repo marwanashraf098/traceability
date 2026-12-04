@@ -41,6 +41,15 @@ export interface AdminSession {
 }
 export interface AuditEvent { id: string; action: string; ip: string; userAgent: string; at: string; details: string }
 
+export interface SearchMatch {
+  tenantId: string; tenantName: string; entityType: string; entityId: string; label: string
+  matchedAs: string[]; summary?: Record<string, unknown>
+}
+export interface SearchResult {
+  query: string; detected: { kind: string; label: string }[]; total: number; truncated: boolean; cap: number
+  groups: { entityType: string; matches: SearchMatch[] }[]
+}
+
 export const adminApi = {
   session: () => call<SessionInfo>('GET', '/auth/session'),
   loginPassword: (email: string, password: string) =>
@@ -62,4 +71,7 @@ export const adminApi = {
   revokeAll: () => call<{ revoked: number }>('POST', '/sessions/revoke-all'),
   myAudit: () => call<AuditEvent[]>('GET', '/audit/mine'),
   logout: () => call<{ ok: boolean }>('POST', '/auth/logout'),
+  search: (q: string) => call<SearchResult>('GET', `/search?q=${encodeURIComponent(q)}`),
+  reveal: (tenantId: string, entityType: string, entityId: string, field: string) =>
+    call<{ value: string }>('POST', '/reveal', { tenantId, entityType, entityId, field }),
 }

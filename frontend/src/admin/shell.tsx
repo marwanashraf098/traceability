@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
 import { adminApi, AdminApiError, type AdminSession, type AuditEvent, type Passkey } from './api'
 import { RegisterPasskey } from './auth'
-import { getPasskey, passkeyErrorMessage } from './webauthn'
+import { passkeyErrorMessage } from './webauthn'
+import { RecordPlaceholder, Search } from './search'
+import { withStepUp } from './stepUp'
 
 export interface NavItem { path: string; label: string; ready: boolean }
 
-/** The sidebar. Everything but Audit log and Security is a later slice. */
+/** The sidebar. Everything but Search, Audit log and Security is a later slice. */
 export const NAV: NavItem[] = [
-  { path: '/search', label: 'Search', ready: false },
+  { path: '/search', label: 'Search', ready: true },
   { path: '/merchants', label: 'Merchants', ready: false },
   { path: '/health', label: 'Health', ready: false },
   { path: '/stock-sync', label: 'Stock sync', ready: false },
@@ -35,6 +37,7 @@ export function Shell({ email, path, navigate, onSignedOut }: {
   navigate: (path: string) => void
   onSignedOut: () => void
 }) {
+  // /record (a search result, A2b's detail views) sits under Search.
   const current = NAV.find((n) => n.path === path) ?? NAV[0]
 
   async function logout() {
@@ -71,7 +74,9 @@ export function Shell({ email, path, navigate, onSignedOut }: {
           </div>
         </header>
         <div className="adm-page">
-          {current.path === '/audit' ? <AuditLog />
+          {path === '/record' ? <RecordPlaceholder navigate={navigate} />
+            : current.path === '/search' ? <Search navigate={navigate} />
+            : current.path === '/audit' ? <AuditLog />
             : current.path === '/security' ? <Security onSignedOut={onSignedOut} />
             : <ComingSoon label={current.label} />}
         </div>
@@ -110,6 +115,8 @@ const ACTION_LABELS: Record<string, string> = {
   cli_create_user: 'Created from the CLI',
   cli_disable_user: 'Disabled from the CLI',
   cli_reset_passkeys: 'Passkeys reset from the CLI',
+  search: 'Searched',
+  reveal: 'Revealed a customer field',
 }
 
 export function AuditLog() {
@@ -138,18 +145,6 @@ export function AuditLog() {
       </table>
     </section>
   )
-}
-
-/** Runs `action`; when the server asks for a fresh passkey (STEP_UP_REQUIRED), confirms one and retries once. */
-async function withStepUp<T>(action: () => Promise<T>): Promise<T> {
-  try {
-    return await action()
-  } catch (e) {
-    if (!(e instanceof AdminApiError) || e.code !== 'STEP_UP_REQUIRED') throw e
-    const options = await adminApi.stepUpOptions()
-    await adminApi.stepUpFinish(await getPasskey(options))
-    return action()
-  }
 }
 
 export function Security({ onSignedOut }: { onSignedOut: () => void }) {
