@@ -125,7 +125,9 @@ class ExchangeMultiIngestTest {
     DataSourceTransactionManager appTxm;
 
     static final AtomicLong IDS = new AtomicLong(88_000_000_000_000L);
-    static final Instant APPROVED = Instant.parse("2026-11-10T09:30:00Z");
+    /** Return approval = shadow placed_at. RELATIVE to now: the pick queue only lists orders placed within the 30-day
+     *  lookback (FulfillService.PICKABLE_LOOKBACK_CLAUSE), so a pinned date ages out (this one on 2026-12-10). */
+    static final Instant APPROVED = Instant.now().minus(java.time.Duration.ofDays(3)).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
 
     @BeforeAll
     void appUser() {

@@ -118,7 +118,12 @@ class ShopifyShadowOrdersTest {
     ShopifyShadowOrders shadows;
 
     static final AtomicLong IDS = new AtomicLong(81_000_000_000_000L);
-    static final Instant APPROVED = Instant.parse("2026-11-04T09:30:00Z");
+    /**
+     * The returns' approval time = the shadow orders' placed_at. RELATIVE to now (3 days ago): the Pick &amp; Pack queue
+     * only lists orders placed within shopify.import.lookback-days (30, FulfillService.PICKABLE_LOOKBACK_CLAUSE, the
+     * database's now()) — with the old pinned 2026-11-04, p1's "not in the queue" passed only because the shadow had aged out.
+     */
+    static final Instant APPROVED = Instant.now().minus(java.time.Duration.ofDays(3)).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
 
     @BeforeAll
     void appUser() {
@@ -347,6 +352,10 @@ class ShopifyShadowOrdersTest {
         s.pieces(s.v, 1);
         s.ret(gid("Return"), "OPEN", new Object[]{gid("ExchangeLineItem"), s.restV, 1});
         UUID shadow = (UUID) s.onlyShadow().get("id");
+        // A 'created' forward leg makes the shadow otherwise pickable, so the hold is the ONLY thing keeping it out of
+        // the queue (without a leg the pickable gate alone hides it and the queue check below proves nothing).
+        jdbc.update("INSERT INTO shipments (tenant_id, order_id, provider, tracking_number, internal_state, shipment_leg) " +
+            "VALUES (?, ?, 'bosta', ?, 'created', 'forward')", s.tenant, shadow, "9" + IDS.incrementAndGet());
         UUID worker = jdbc.queryForObject("INSERT INTO users (tenant_id, name, email, password_hash, role) " +
             "VALUES (?, 'W', ?, 'x', 'worker') RETURNING id", UUID.class, s.tenant, "w-" + UUID.randomUUID() + "@t.com");
         String queue = s.as(() -> String.valueOf(fulfill.getQueue()));
