@@ -45,7 +45,8 @@ public final class BillingSubscriptionWriter {
                        current_period_start = EXCLUDED.current_period_start,
                        current_period_end = EXCLUDED.current_period_end, anchor_at = EXCLUDED.anchor_at,
                        trial_ends_at = NULL, cancel_at_period_end = false, scheduled_plan_code = NULL,
-                       scheduled_interval = NULL, past_due_since = NULL, updated_at = now()
+                       scheduled_interval = NULL, scheduled_plan_version = NULL, scheduled_at = NULL,
+                       scheduled_by = NULL, past_due_since = NULL, updated_at = now()
                  WHERE billing_subscriptions.state IN ('free', 'trialing')
                 RETURNING id
                 """, UUID.class, tenantId, plan.code(), plan.interval(), plan.version(), mode, periodStart, periodEnd,
@@ -117,6 +118,163 @@ public final class BillingSubscriptionWriter {
                 """, subscriptionId, tenantId) == 1;
     }
 
+    // ── S7a — plan changes ─────────────────────────────────────────────────────
+
+    /**
+     * S7a — a paid (or free, under 5 EGP) upgrade inside the current period: {@code from} → {@code to}, same interval,
+     * same period, same anchor. Guarded: only an {@code active} subscription still on {@code from} whose current period
+     * still ends at {@code expectedEnd}. Any scheduled change or cancel is cleared (an upgrade supersedes it).
+     *
+     * @return true when the row moved.
+     */
+    public boolean applyUpgrade(UUID tenantId, UUID subscriptionId, Plan from, Plan to,
+                                java.time.OffsetDateTime expectedEnd) {
+        return jdbc.update("""
+                UPDATE billing_subscriptions
+                   SET plan_code = ?, interval = ?, plan_version = ?,
+                       cancel_at_period_end = false, cancel_requested_at = NULL, cancel_requested_by = NULL,
+                       cancel_source = NULL, scheduled_plan_code = NULL, scheduled_interval = NULL,
+                       scheduled_plan_version = NULL, scheduled_at = NULL, scheduled_by = NULL, updated_at = now()
+                 WHERE id = ? AND tenant_id = ? AND state = 'active' AND plan_code = ? AND interval = ?
+                   AND plan_version = ? AND current_period_end = ?
+                """, to.code(), to.interval(), to.version(), subscriptionId, tenantId, from.code(), from.interval(),
+                from.version(), expectedEnd) == 1;
+    }
+
+    /**
+     * S7a — a paid monthly → yearly upgrade: a NEW yearly cycle starts at {@code newStart} (the anchor moves there), the
+     * plan becomes {@code to}. Guarded like {@link #applyUpgrade}; clears any schedule / cancel.
+     *
+     * @return true when the row moved.
+     */
+    public boolean applyIntervalUpgrade(UUID tenantId, UUID subscriptionId, Plan from, Plan to,
+                                        java.time.OffsetDateTime expectedEnd, java.time.OffsetDateTime newStart,
+                                        java.time.OffsetDateTime newEnd) {
+        return jdbc.update("""
+                UPDATE billing_subscriptions
+                   SET plan_code = ?, interval = ?, plan_version = ?, anchor_at = ?, current_period_start = ?,
+                       current_period_end = ?,
+                       cancel_at_period_end = false, cancel_requested_at = NULL, cancel_requested_by = NULL,
+                       cancel_source = NULL, scheduled_plan_code = NULL, scheduled_interval = NULL,
+                       scheduled_plan_version = NULL, scheduled_at = NULL, scheduled_by = NULL, updated_at = now()
+                 WHERE id = ? AND tenant_id = ? AND state = 'active' AND plan_code = ? AND interval = ?
+                   AND plan_version = ? AND current_period_end = ?
+                """, to.code(), to.interval(), to.version(), newStart, newStart, newEnd, subscriptionId, tenantId,
+                from.code(), from.interval(), from.version(), expectedEnd) == 1;
+    }
+
+    /**
+     * S7a — schedules a downgrade / interval change for the end of the current period, at the FROZEN version
+     * {@code to}. Only an {@code active} subscription; replaces an earlier schedule and clears a cancel.
+     *
+     * @return true when the row moved.
+     */
+    public boolean scheduleChange(UUID tenantId, UUID subscriptionId, Plan to, UUID actorUserId) {
+        return jdbc.update("""
+                UPDATE billing_subscriptions
+                   SET scheduled_plan_code = ?, scheduled_interval = ?, scheduled_plan_version = ?, scheduled_at = now(),
+                       scheduled_by = ?, cancel_at_period_end = false, cancel_requested_at = NULL,
+                       cancel_requested_by = NULL, cancel_source = NULL, updated_at = now()
+                 WHERE id = ? AND tenant_id = ? AND state = 'active'
+                """, to.code(), to.interval(), to.version(), actorUserId, subscriptionId, tenantId) == 1;
+    }
+
+    /**
+     * S7a — cancel at the end of the paid period (→ Free then, no charge, no refund). Only an {@code active}
+     * subscription; clears a scheduled change. {@code source}: 'owner' | 'shopify_uninstall'.
+     *
+     * @return true when the row moved (false when not active, or already cancelled).
+     */
+    public boolean scheduleCancel(UUID tenantId, UUID subscriptionId, String source, UUID actorUserId) {
+        return jdbc.update("""
+                UPDATE billing_subscriptions
+                   SET cancel_at_period_end = true, cancel_requested_at = now(), cancel_requested_by = ?,
+                       cancel_source = ?, scheduled_plan_code = NULL, scheduled_interval = NULL,
+                       scheduled_plan_version = NULL, scheduled_at = NULL, scheduled_by = NULL, updated_at = now()
+                 WHERE id = ? AND tenant_id = ? AND state = 'active' AND NOT cancel_at_period_end
+                """, actorUserId, source, subscriptionId, tenantId) == 1;
+    }
+
+    /**
+     * S7a — "Undo": drops the scheduled change or cancel of an {@code active} subscription.
+     *
+     * @return true when something was cleared.
+     */
+    public boolean clearSchedule(UUID tenantId, UUID subscriptionId) {
+        return jdbc.update("""
+                UPDATE billing_subscriptions
+                   SET cancel_at_period_end = false, cancel_requested_at = NULL, cancel_requested_by = NULL,
+                       cancel_source = NULL, scheduled_plan_code = NULL, scheduled_interval = NULL,
+                       scheduled_plan_version = NULL, scheduled_at = NULL, scheduled_by = NULL, updated_at = now()
+                 WHERE id = ? AND tenant_id = ? AND state = 'active'
+                   AND (cancel_at_period_end OR scheduled_plan_code IS NOT NULL)
+                """, subscriptionId, tenantId) == 1;
+    }
+
+    /**
+     * S7a — a cancelled subscription reached the end of its paid period: {@code active} + {@code cancel_at_period_end}
+     * → Free. Guarded on the period end the job decided on, and on that end having passed (never mid-period). No
+     * charge was made for the next period.
+     *
+     * @return true when the row moved.
+     */
+    public boolean endAtPeriodEnd(UUID tenantId, UUID subscriptionId, java.time.OffsetDateTime expectedEnd) {
+        return jdbc.update("""
+                UPDATE billing_subscriptions
+                   SET state = 'free', plan_code = 'free', interval = 'month',
+                       plan_version = (SELECT max(version) FROM billing_plans WHERE code = 'free' AND interval = 'month'),
+                       mode = NULL, current_period_start = NULL, current_period_end = NULL, trial_ends_at = NULL,
+                       cancel_at_period_end = false, scheduled_plan_code = NULL, scheduled_interval = NULL,
+                       scheduled_plan_version = NULL, scheduled_at = NULL, scheduled_by = NULL,
+                       downgraded_at = now(), updated_at = now()
+                 WHERE id = ? AND tenant_id = ? AND state = 'active' AND cancel_at_period_end
+                   AND current_period_end = ? AND current_period_end <= now()
+                """, subscriptionId, tenantId, expectedEnd) == 1;
+    }
+
+    /**
+     * S7a — after a renewal (or a past_due recovery) moved the subscription onto the period starting at
+     * {@code periodStart}: when that period was billed on another plan (a scheduled change), the subscription takes the
+     * period's plan; the anchor moves to the period start when the interval changes. Clears the schedule. Same
+     * transaction as the advance. No-op when the period is on the subscription's own plan.
+     *
+     * @return true when the plan changed.
+     */
+    public boolean switchToPeriodPlan(UUID tenantId, UUID subscriptionId, java.time.OffsetDateTime periodStart) {
+        return jdbc.update("""
+                UPDATE billing_subscriptions s
+                   SET plan_code = p.plan_code, interval = p.interval, plan_version = p.plan_version,
+                       anchor_at = CASE WHEN p.interval <> s.interval THEN p.period_start ELSE s.anchor_at END,
+                       scheduled_plan_code = NULL, scheduled_interval = NULL, scheduled_plan_version = NULL,
+                       scheduled_at = NULL, scheduled_by = NULL, updated_at = now()
+                  FROM billing_periods p
+                 WHERE s.id = ? AND s.tenant_id = ? AND s.state = 'active'
+                   AND p.subscription_id = s.id AND p.tenant_id = s.tenant_id AND p.period_start = ?
+                   AND s.current_period_start = p.period_start
+                   AND (p.plan_code, p.interval, p.plan_version) IS DISTINCT FROM (s.plan_code, s.interval, s.plan_version)
+                """, subscriptionId, tenantId, periodStart) == 1;
+    }
+
+    /**
+     * S7a — ops "close billing" (account deletion): any trialing / active / past_due subscription → Free NOW. No
+     * refund. Everything periodic is cleared.
+     *
+     * @return true when the row moved.
+     */
+    public boolean closeToFree(UUID tenantId, UUID subscriptionId) {
+        return jdbc.update("""
+                UPDATE billing_subscriptions
+                   SET state = 'free', plan_code = 'free', interval = 'month',
+                       plan_version = (SELECT max(version) FROM billing_plans WHERE code = 'free' AND interval = 'month'),
+                       mode = NULL, current_period_start = NULL, current_period_end = NULL, trial_ends_at = NULL,
+                       cancel_at_period_end = false, cancel_requested_at = NULL, cancel_requested_by = NULL,
+                       cancel_source = NULL, scheduled_plan_code = NULL, scheduled_interval = NULL,
+                       scheduled_plan_version = NULL, scheduled_at = NULL, scheduled_by = NULL, past_due_since = NULL,
+                       downgraded_at = now(), updated_at = now()
+                 WHERE id = ? AND tenant_id = ? AND state IN ('trialing', 'active', 'past_due')
+                """, subscriptionId, tenantId) == 1;
+    }
+
     /**
      * S6a — the 03:00 job: a {@code past_due} subscription moves to the Free plan (its latest free version). Guarded on
      * the {@code past_due_since} the job decided on (a recovery or a new decline meanwhile changes nothing). Periods,
@@ -132,6 +290,7 @@ public final class BillingSubscriptionWriter {
                        plan_version = (SELECT max(version) FROM billing_plans WHERE code = 'free' AND interval = 'month'),
                        mode = NULL, current_period_start = NULL, current_period_end = NULL, trial_ends_at = NULL,
                        cancel_at_period_end = false, scheduled_plan_code = NULL, scheduled_interval = NULL,
+                       scheduled_plan_version = NULL, scheduled_at = NULL, scheduled_by = NULL,
                        past_due_since = NULL, downgraded_at = now(), updated_at = now()
                  WHERE id = ? AND tenant_id = ? AND state = 'past_due' AND past_due_since = ?
                 """, subscriptionId, tenantId, expectedPastDueSince) == 1;

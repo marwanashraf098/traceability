@@ -30,13 +30,14 @@ public final class BillingReceiptEmail {
         LocalDate from = ReceiptFormat.cairoDate(r.periodStart());
         LocalDate to = ReceiptFormat.periodLastDay(r.periodStart(), r.periodEnd());
         boolean first = "first".equals(r.kind());
+        boolean upgrade = "proration".equals(r.kind());   // S7a: a prorated upgrade
 
         String descEn = "Traced " + plan + " plan"
                 + (ReceiptFormat.intervalEn(r.interval()).isEmpty() ? "" : " · " + ReceiptFormat.intervalEn(r.interval()))
-                + (first ? " · first payment" : " · renewal");
+                + (first ? " · first payment" : upgrade ? " · plan upgrade (remaining days)" : " · renewal");
         String descAr = "باقة Traced " + plan
                 + (ReceiptFormat.intervalAr(r.interval()).isEmpty() ? "" : " · " + ReceiptFormat.intervalAr(r.interval()))
-                + (first ? " · أول دفعة" : " · تجديد");
+                + (first ? " · أول دفعة" : upgrade ? " · ترقية الباقة (الأيام المتبقية)" : " · تجديد");
 
         String cardEn = card(r, "Card");
         String cardAr = card(r, "بطاقة");

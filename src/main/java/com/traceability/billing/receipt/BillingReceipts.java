@@ -110,14 +110,17 @@ public class BillingReceipts {
         List<Source> rows = jdbc.query("""
                 SELECT a.kind, a.mode, a.amount_minor, a.currency, a.transaction_id, a.merchant_order_id,
                        COALESCE(a.settled_at, now()) AS paid_at, COALESCE(p.plan_code, a.plan_code) AS plan_code,
-                       COALESCE(p.interval, a.interval) AS interval, p.period_start, p.period_end,
+                       COALESCE(p.interval, a.interval) AS interval,
+                       COALESCE(p.period_start, a.covers_from) AS period_start,
+                       COALESCE(p.period_end, a.covers_to) AS period_end,
                        pm.brand, pm.last4, t.name AS billed_to
                   FROM billing_charge_attempts a
                   JOIN tenants t ON t.id = a.tenant_id
                   LEFT JOIN billing_periods p ON p.id = a.period_id AND p.tenant_id = a.tenant_id
                   LEFT JOIN LATERAL (""" + CARD_SQL + """
                        ) pm ON true
-                 WHERE a.id = ? AND a.tenant_id = ? AND a.status = 'succeeded' AND a.kind IN ('first', 'renewal', 'recovery')
+                 WHERE a.id = ? AND a.tenant_id = ? AND a.status = 'succeeded'
+                   AND a.kind IN ('first', 'renewal', 'recovery', 'proration')
                    FOR UPDATE OF a
                 """, (rs, i) -> new Source(rs.getString("kind"), rs.getString("mode"), rs.getLong("amount_minor"),
                         rs.getString("currency"), rs.getString("transaction_id"), rs.getString("merchant_order_id"),

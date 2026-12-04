@@ -661,21 +661,39 @@ public class ShopifyWebhookProcessorJob {
         }
     }
 
-    /** @return null when applied; {@link #UNINSTALL_BEFORE_RELINK_REASON} when the store was relinked after it arrived. */
+    /**
+     * @return null when applied; {@link #UNINSTALL_BEFORE_RELINK_REASON} when the store was relinked after it arrived.
+     * Kashier S7a: billing's uninstall hook runs ONLY on the applied path (never for a skipped / superseded late
+     * uninstall), after the disconnect commits, with the connection type read BEFORE the disconnect (only the OAuth app
+     * cancels; a row that was already disconnected passes null → no change).
+     */
     private String handleAppUninstalled(UUID tenantId, UUID eventId, String shopDomain) {
-        Integer[] outcome = tx.execute(s -> {
+        Object[] outcome = tx.execute(s -> {
+            List<String> types = jdbc.queryForList("SELECT connection_type FROM stores WHERE shop_domain = ? "
+                    + "AND tenant_id = ? AND status <> 'disconnected'", String.class, shopDomain, tenantId);
             int n = jdbc.update(DISCONNECT_STORE_UNINSTALLED, shopDomain, tenantId, eventId);
             Integer rows = n > 0 ? 1 : jdbc.queryForObject(
                 "SELECT count(*)::int FROM stores WHERE shop_domain = ? AND tenant_id = ?", Integer.class, shopDomain, tenantId);
-            return new Integer[]{n, rows};
+            return new Object[]{n, rows, types.isEmpty() ? null : types.get(0)};
         });
-        if (outcome[0] == 0 && outcome[1] > 0) {
+        if ((int) outcome[0] == 0 && (int) outcome[1] > 0) {
             log.info("app/uninstalled: skipped shop={} tenant={} event={} — {}", shopDomain, tenantId, eventId,
                 UNINSTALL_BEFORE_RELINK_REASON);
             return UNINSTALL_BEFORE_RELINK_REASON;
         }
         log.info("app/uninstalled: store disconnected (app_uninstalled) shop={} tenant={}", shopDomain, tenantId);
+        if ((int) outcome[0] > 0 && billingLifecycle != null) {
+            billingLifecycle.onShopUninstalled(tenantId, shopDomain, (String) outcome[2]);
+        }
         return null;
+    }
+
+    /** Kashier S7a — billing's uninstall hook (OAuth app → cancel at period end). Optional: hand-built jobs have none. */
+    private com.traceability.billing.plan.BillingLifecycle billingLifecycle;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setBillingLifecycle(com.traceability.billing.plan.BillingLifecycle billingLifecycle) {
+        this.billingLifecycle = billingLifecycle;
     }
 
     /**

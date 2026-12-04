@@ -799,6 +799,45 @@ action=… dimension=… counted=… adding=… limit=…`, refuses nothing), `T
   notices on, limit_80 / limit_100. `PlanUsageSweepJob` (09:45 Cairo) → `billing_notices` limit_80 / limit_100 (key
   `<dimension>:<epoch>`), re-armed only below 70 % (`billing_limit_states`, written only by `PlanLimitNotices`).
 
+**S7a (V268, 2026-12-03) — plan changes, package `billing.plan`. Switches off / dry run by default:**
+`TRACED_BILLING_PLAN_CHANGES_ENABLED` (false → every owner endpoint 404), `TRACED_BILLING_PLAN_CHANGES_DRY_RUN` (true:
+quotes answer, writes only log), `TRACED_BILLING_UNINSTALL_CANCEL_ENABLED` (false). No refunds, ever
+(`PlanChangeGuardTest.g1`: no caller of `KashierClient.refund` in src/main).
+- **`PlanChangeRules` is THE classification + proration** (rank free < plus < pro < max): higher plan, same interval
+  → UPGRADE (now, monthly AND yearly); month → year at the same or a higher plan → INTERVAL_UPGRADE (now, new yearly
+  cycle anchored now, unused monthly days are a CREDIT, never cash); everything else (lower plan, year → month) →
+  SCHEDULED for `current_period_end`; free → CANCEL. Days: left = ceil, total = round (24 h units). Charge =
+  floor-to-EGP of (new − old) × left / total (interval: newYearly − oldMonthly × left / total); under 5 EGP → the switch
+  is free (ledger `plan_upgraded` reason under_minimum, no attempt).
+- **Upgrade = claim-before-call, kind 'proration'** (`BillingPlanChangeService.upgrade`): tx 1 under the tenant
+  `:billing-checkout` lock — any in-flight attempt of the tenant → 409 PAYMENT_IN_PROGRESS; the shown amount must equal
+  the fresh quote (QUOTE_CHANGED); ≤ `declined-daily-cap` (3) declined upgrades / Cairo day; 'pending' attempt (no
+  period row: `covers_from / covers_to`, from-plan triple, days, credit; V268 partial UNIQUE one proration in flight per
+  tenant). tx 2: stamp `send_started_at` (one sender). ONE `BillingRenewalKashier.pay`, no transaction. Settled only via
+  the exact-reference lookup + `BillingRenewalService.judge` (response, reconciler, webhook `prorationHook` →
+  `BillingProrationSettleJob`). **The plan switches ONLY in the transaction that marks the attempt succeeded**
+  (`BillingSubscriptionWriter.applyUpgrade / applyIntervalUpgrade`, guarded on the from-plan + period end; a guard miss
+  → needs_review + alert). Declined → the subscription untouched (never past_due); ambiguous → never re-sent. The
+  receipt is kind 'proration'. A proration in flight holds the renewal (IN_FLIGHT) and the S6a downgrade.
+- **Scheduled change / cancel / undo** write `scheduled_plan_code / interval / plan_version` (version FROZEN at
+  scheduling) or `cancel_at_period_end` + `cancel_source` (owner | shopify_uninstall) — never both (V268 CHECKs). The
+  renewal waits until `current_period_end` has passed for a scheduled change (`BillingScheduledChangeJob`, :20 UTC,
+  enqueues it), charges the FROZEN version and the period row carries the new plan; `switchToPeriodPlan` (same
+  transaction as the advance / past_due recovery) moves the subscription onto it (anchor = the boundary when the
+  interval changes). A cancel is never charged: the renewal skips it, the hourly job moves it to Free once
+  `current_period_end <= now()` (`endAtPeriodEnd`). Undo = `DELETE /billing/scheduled-change` (either kind).
+- **Shopify uninstall** cancels at the period end ONLY for the OAuth app's row (`BillingLifecycle.onShopUninstalled`,
+  connection_type 'oauth' read before the disconnect, own REQUIRES_NEW tx, never throws into the webhook) — called only
+  on `handleAppUninstalled`'s APPLIED path, never for a late uninstall skipped by the relink guard
+  (`BillingUninstallHookWiringTest`).
+- **Close billing (ops):** `POST /api/v1/ops/billing/tenants/{tenantId}/close {apply}` (X-Ops-Secret, dry run by
+  default): Free now, open periods void, cards 'deleted' + `BillingTokenDeleteJob`; 409 while any attempt is in flight.
+- Owner endpoints (bearer, OWNER): `GET /billing/plan-change`, `GET /billing/plan-change/quote?plan=&interval=`,
+  `POST /billing/upgrade {planCode, interval, expectedAmountMinor}`, `POST / DELETE /billing/scheduled-change`,
+  `POST /billing/cancel`. NOT in S7a: card update while active (deferred), the S7b keep step / plan_held / Shopify.
+- **Every user deactivation revokes the user's refresh tokens** in the same transaction (`UserService.deactivate`,
+  reason `user_deactivated`, V268) — `DeactivateRevokesSessionsHttpAppUserTest`.
+
 ## Pre-merge checklist
 
 - **New dependencies (or a version bump) must pass a no-cache Docker build with an empty Maven cache before merge**

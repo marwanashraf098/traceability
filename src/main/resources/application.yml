@@ -184,6 +184,14 @@ traced:
       dry-run: ${TRACED_BILLING_DOWNGRADE_DRY_RUN:true}
     notices:
       enabled: ${TRACED_BILLING_NOTICES_ENABLED:false}
+    # Plan changes (S7a, PlanChangeSettings). Every switch defaults off / dry run. enabled: the owner's upgrade /
+    # downgrade / cancel / undo endpoints + the hourly end-of-period job (cancel → Free once the period ended). dry-run:
+    # checks + logs "plan change DRY RUN …", writes and charges nothing. uninstall-cancel-enabled: Shopify app uninstall
+    # (OAuth app only) → cancel at the end of the paid period.
+    plan-changes:
+      enabled: ${TRACED_BILLING_PLAN_CHANGES_ENABLED:false}
+      dry-run: ${TRACED_BILLING_PLAN_CHANGES_DRY_RUN:true}
+      uninstall-cancel-enabled: ${TRACED_BILLING_UNINSTALL_CANCEL_ENABLED:false}
   # Returns portal fees per-store rollout (PortalFeesRollout): comma-separated tenant ids that get fees while
   # traced.portal-fees.settings-enabled stays false. Empty = no store (today's behaviour).
   portal-fees:

@@ -72,7 +72,7 @@ public class BillingRenewalService {
 
     record Sub(UUID id, UUID tenantId, String state, String mode, String planCode, String interval, int planVersion,
                OffsetDateTime periodStart, OffsetDateTime periodEnd, OffsetDateTime anchorAt, boolean cancelAtPeriodEnd,
-               String scheduledPlanCode) {}
+               String scheduledPlanCode, String scheduledInterval, Integer scheduledPlanVersion) {}
 
     record Claim(UUID attemptId, UUID periodId, String ref, long amountMinor, OffsetDateTime periodStart,
                  OffsetDateTime periodEnd) {}
@@ -157,7 +157,21 @@ public class BillingRenewalService {
         if (cutoff != null && !sub.periodEnd().isBefore(cutoff)) return new Decision(Outcome.NOT_DUE, null, null);
         if (!rollout.on(tenantId)) return skip(sub, "billing_off", source, dryRun);
         if (sub.cancelAtPeriodEnd()) return skip(sub, "cancel_at_period_end", source, dryRun);
-        if (sub.scheduledPlanCode() != null) return skip(sub, "plan_change_scheduled", source, dryRun);
+        // S7a: a scheduled downgrade / interval change renews at the FROZEN scheduled version, and only once the period
+        // has really ended (never mid-period: the daily 10:00 run waits, the hourly :20 job charges it after the end).
+        boolean scheduled = sub.scheduledPlanCode() != null;
+        if (scheduled && sub.periodEnd().isAfter(OffsetDateTime.now(ZoneOffset.UTC))) {
+            return new Decision(Outcome.NOT_DUE, null, null);
+        }
+        String planCode = scheduled ? sub.scheduledPlanCode() : sub.planCode();
+        String interval = scheduled ? sub.scheduledInterval() : sub.interval();
+        int planVersion = scheduled ? sub.scheduledPlanVersion() : sub.planVersion();
+        // S7a: an upgrade charge in flight (it may change this subscription's plan) holds the renewal.
+        Integer prorations = jdbc.queryForObject("""
+                SELECT count(*) FROM billing_charge_attempts
+                 WHERE tenant_id = ? AND kind = 'proration' AND status IN ('pending', 'failed_ambiguous', 'needs_review')
+                """, Integer.class, tenantId);
+        if (prorations != null && prorations > 0) return new Decision(Outcome.IN_FLIGHT, null, null);
 
         List<UUID> pm = jdbc.queryForList("SELECT id FROM billing_payment_methods WHERE tenant_id = ? AND mode = ? "
                 + "AND status = 'active'", UUID.class, tenantId, sub.mode());
@@ -165,10 +179,10 @@ public class BillingRenewalService {
         List<String> customer = jdbc.queryForList("SELECT customer_reference FROM billing_customers WHERE tenant_id = ? "
                 + "AND mode = ?", String.class, tenantId, sub.mode());
         if (customer.isEmpty()) return skip(sub, "no_customer_reference", source, dryRun);
-        // The price of the subscription's OWN plan version — never the catalog's latest (a price change needs 30 days'
-        // notice and moves plan_version explicitly; S7).
+        // The price of the subscription's OWN plan version (or the scheduled change's frozen version) — never the
+        // catalog's latest (a price change needs 30 days' notice and moves plan_version explicitly).
         List<Long> price = jdbc.queryForList("SELECT amount_minor FROM billing_plans WHERE code = ? AND interval = ? "
-                + "AND version = ?", Long.class, sub.planCode(), sub.interval(), sub.planVersion());
+                + "AND version = ?", Long.class, planCode, interval, planVersion);
         if (price.isEmpty()) return skip(sub, "plan_version_missing", source, dryRun);
         long amount = price.get(0);
         if (amount < KashierAmount.MIN_MINOR || amount > provider.config().maxAmountMinor()) {
@@ -178,10 +192,13 @@ public class BillingRenewalService {
         OffsetDateTime start = sub.periodEnd();
         OffsetDateTime anchor = sub.anchorAt() != null ? sub.anchorAt() : sub.periodStart();
         if (anchor == null) return skip(sub, "no_anchor", source, dryRun);
-        OffsetDateTime end = BillingPeriods.nextBoundary(anchor, sub.interval(), start);
+        // S7a: an interval change starts a new cycle — its anchor is the boundary itself.
+        if (!interval.equals(sub.interval())) anchor = start;
+        OffsetDateTime end = BillingPeriods.nextBoundary(anchor, interval, start);
 
         List<Map<String, Object>> periods = jdbc.queryForList("SELECT id, subscription_id, status, period_end, "
-                + "amount_minor FROM billing_periods WHERE tenant_id = ? AND period_start = ?", tenantId, start);
+                + "amount_minor, plan_code, interval, plan_version FROM billing_periods WHERE tenant_id = ? "
+                + "AND period_start = ?", tenantId, start);
         UUID periodId = null;
         if (!periods.isEmpty()) {
             Map<String, Object> p = periods.get(0);
@@ -200,6 +217,9 @@ public class BillingRenewalService {
             // A declined period is S6's ("Pay now"); the daily job never charges it again.
             if (((Number) counts.get("declined")).longValue() > 0) return skip(sub, "period_declined", source, dryRun);
             amount = ((Number) p.get("amount_minor")).longValue();
+            planCode = (String) p.get("plan_code");
+            interval = (String) p.get("interval");
+            planVersion = ((Number) p.get("plan_version")).intValue();
             end = jdbc.queryForObject("SELECT period_end FROM billing_periods WHERE id = ?",
                     OffsetDateTime.class, periodId);
         }
@@ -214,8 +234,7 @@ public class BillingRenewalService {
                         (tenant_id, subscription_id, period_start, period_end, plan_code, interval, plan_version,
                          amount_minor, status)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open') RETURNING id
-                    """, UUID.class, tenantId, sub.id(), start, end, sub.planCode(), sub.interval(), sub.planVersion(),
-                    amount);
+                    """, UUID.class, tenantId, sub.id(), start, end, planCode, interval, planVersion, amount);
         }
         try {
             jdbc.update("""
@@ -223,8 +242,8 @@ public class BillingRenewalService {
                         (id, tenant_id, period_id, kind, merchant_order_id, amount_minor, mode, status, plan_code,
                          interval, plan_version, payment_method_id)
                     VALUES (?, ?, ?, 'renewal', ?, ?, ?, 'pending', ?, ?, ?, ?)
-                    """, attemptId, tenantId, periodId, ref, amount, sub.mode(), sub.planCode(), sub.interval(),
-                    sub.planVersion(), pm.get(0));
+                    """, attemptId, tenantId, periodId, ref, amount, sub.mode(), planCode, interval, planVersion,
+                    pm.get(0));
         } catch (DuplicateKeyException e) {
             return new Decision(Outcome.IN_FLIGHT, null, null);   // the unique index: someone else holds this period
         }
@@ -232,9 +251,10 @@ public class BillingRenewalService {
         det.put("period_id", periodId.toString());
         det.put("period_start", start.toString());
         det.put("period_end", end.toString());
-        det.put("plan_code", sub.planCode());
-        det.put("interval", sub.interval());
-        det.put("plan_version", sub.planVersion());
+        det.put("plan_code", planCode);
+        det.put("interval", interval);
+        det.put("plan_version", planVersion);
+        if (scheduled) det.put("scheduled_change", true);
         det.put("payment_method_id", pm.get(0).toString());
         ledger(tenantId, sub.id(), "renewal_claimed", source, det);
         return new Decision(Outcome.NOTHING, null, new Claim(attemptId, periodId, ref, amount, start, end));
@@ -372,7 +392,7 @@ public class BillingRenewalService {
     }
 
     /** What Kashier's order says about one attempt. Pure: no DB, no Kashier call. */
-    enum VerdictKind {
+    public enum VerdictKind {
         /** Captured, and reference / transaction / amount / currency all match → succeeded. */
         CAPTURED,
         /** Captured, but something differs ({@code fields}) → needs_review. */
@@ -385,13 +405,22 @@ public class BillingRenewalService {
         IN_PROGRESS
     }
 
-    record Verdict(VerdictKind kind, List<String> fields, String txId, String kashierOrderId, String code) {}
+    public record Verdict(VerdictKind kind, List<String> fields, String txId, String kashierOrderId, String code) {}
 
     /**
      * THE reading of a FOUND order (the response, the reconciler, the webhook settle and the ops resolve all use it).
      * {@code knownTxId}: the transaction id the payWithToken response carried, when there was one.
      */
     static Verdict judge(Attempt a, KashierClient.OrderInfo order, String knownTxId) {
+        return judge(a.ref(), a.amountMinor(), a.currency(), a.transactionId(), order, knownTxId);
+    }
+
+    /**
+     * THE reading of a found Kashier order for one charge attempt, by its fields (S7a: the proration engine uses it
+     * too — one reading for every kind of charge).
+     */
+    public static Verdict judge(String attemptRef, long attemptAmountMinor, String attemptCurrency, String attemptTxId,
+                                KashierClient.OrderInfo order, String knownTxId) {
         List<KashierClient.OrderTransaction> pays = new ArrayList<>();
         List<KashierClient.OrderTransaction> successes = new ArrayList<>();
         for (KashierClient.OrderTransaction t : order.transactions()) {
@@ -404,20 +433,20 @@ public class BillingRenewalService {
                 || (order.capturedMinor() != null && order.capturedMinor() > 0);
         if (captured) {
             List<String> fields = new ArrayList<>();
-            if (!a.ref().equals(order.merchantOrderId())) fields.add("merchant_order_id");
+            if (!attemptRef.equals(order.merchantOrderId())) fields.add("merchant_order_id");
             if (successes.size() != 1) fields.add("transaction_count");
             KashierClient.OrderTransaction t = successes.size() == 1 ? successes.get(0) : null;
             String txId = t == null ? null : t.transactionId();
             if (t != null) {
                 Long txAmount = t.amountMinor() != null ? t.amountMinor() : order.amountMinor();
-                if (txAmount == null || txAmount != a.amountMinor()) fields.add("amount");
+                if (txAmount == null || txAmount != attemptAmountMinor) fields.add("amount");
                 if (txId == null || (knownTxId != null && !knownTxId.equals(txId))
-                        || (a.transactionId() != null && !a.transactionId().equals(txId))) {
+                        || (attemptTxId != null && !attemptTxId.equals(txId))) {
                     fields.add("transaction_id");
                 }
             }
-            if (order.capturedMinor() != null && order.capturedMinor() != a.amountMinor()) fields.add("captured_amount");
-            if (order.currency() == null || !order.currency().equalsIgnoreCase(a.currency())) fields.add("currency");
+            if (order.capturedMinor() != null && order.capturedMinor() != attemptAmountMinor) fields.add("captured_amount");
+            if (order.currency() == null || !order.currency().equalsIgnoreCase(attemptCurrency)) fields.add("currency");
             return fields.isEmpty()
                     ? new Verdict(VerdictKind.CAPTURED, List.of(), txId, order.kashierOrderId(), null)
                     : new Verdict(VerdictKind.CAPTURED_MISMATCH, List.copyOf(fields), txId, order.kashierOrderId(), null);
@@ -470,6 +499,8 @@ public class BillingRenewalService {
             // S6a: a declined period paid after all (Pay now on the saved card) — past_due → active, same anchor.
             boolean recovered = !moved && writer.recoverFromPastDue(a.tenantId(), subId, start, end);
             boolean advanced = moved || recovered;
+            // S7a: a period billed on a scheduled plan → the subscription takes that plan now (the boundary passed).
+            boolean switched = advanced && writer.switchToPeriodPlan(a.tenantId(), subId, start);
             // S5b: the receipt, under a savepoint — a receipt problem never stops this payment being recorded.
             receipts.issueWithinSettle(s, a.tenantId(), a.id());
             ObjectNode d = details(a.id(), a.ref(), a.amountMinor(), a.mode(), source);
@@ -479,6 +510,11 @@ public class BillingRenewalService {
             if (a.paymentMethodId() != null) d.put("payment_method_id", a.paymentMethodId().toString());
             d.put("subscription_advanced", advanced);
             ledger(a.tenantId(), subId, "renewal_succeeded", source, d);
+            if (switched) {
+                ObjectNode c = details(a.id(), a.ref(), a.amountMinor(), a.mode(), source);
+                c.put("period_id", a.periodId().toString());
+                ledger(a.tenantId(), subId, "scheduled_change_applied", source, c);
+            }
             if (recovered) {
                 ObjectNode r = details(a.id(), a.ref(), a.amountMinor(), a.mode(), source);
                 r.put("period_id", a.periodId().toString());
@@ -887,13 +923,16 @@ public class BillingRenewalService {
     private Sub loadSub(UUID tenantId, UUID subscriptionId) {
         List<Sub> rows = jdbc.query("""
                 SELECT id, tenant_id, state, mode, plan_code, interval, plan_version, current_period_start,
-                       current_period_end, anchor_at, cancel_at_period_end, scheduled_plan_code
+                       current_period_end, anchor_at, cancel_at_period_end, scheduled_plan_code, scheduled_interval,
+                       scheduled_plan_version
                   FROM billing_subscriptions WHERE id = ? AND tenant_id = ? FOR UPDATE
                 """, (rs, i) -> new Sub(rs.getObject("id", UUID.class), rs.getObject("tenant_id", UUID.class),
                 rs.getString("state"), rs.getString("mode"), rs.getString("plan_code"), rs.getString("interval"),
                 rs.getInt("plan_version"), rs.getObject("current_period_start", OffsetDateTime.class),
                 rs.getObject("current_period_end", OffsetDateTime.class), rs.getObject("anchor_at", OffsetDateTime.class),
-                rs.getBoolean("cancel_at_period_end"), rs.getString("scheduled_plan_code")), subscriptionId, tenantId);
+                rs.getBoolean("cancel_at_period_end"), rs.getString("scheduled_plan_code"),
+                rs.getString("scheduled_interval"), (Integer) rs.getObject("scheduled_plan_version")), subscriptionId,
+                tenantId);
         return rows.isEmpty() ? null : rows.get(0);
     }
 

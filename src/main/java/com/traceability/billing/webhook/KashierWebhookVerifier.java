@@ -187,6 +187,7 @@ public class KashierWebhookVerifier {
         if (c.result() == Result.CONFIRMED && "pay".equals(event)) {
             firstPaymentHook(row);
             renewalHook(row);
+            prorationHook(row);
         }
         unknownOperationAlert(row, c, event);
         return true;
@@ -212,6 +213,29 @@ public class KashierWebhookVerifier {
             @Override
             public void afterCommit() {
                 BillingRenewalSettleJob.enqueue(jobs, tenantId, attemptId, "webhook");
+            }
+        });
+    }
+
+    /**
+     * S7a — a CONFIRMED {@code pay} for an OPEN upgrade (proration) attempt of this tenant → ONE
+     * {@link com.traceability.billing.plan.BillingProrationSettleJob} after commit (lookup only; the same guarded writes
+     * as the charge's own response and the reconciler). Nothing is written here.
+     */
+    private void prorationHook(Row row) {
+        MerchantOrderIds.Ref ref = MerchantOrderIds.parse(row.merchantOrderId()).orElse(null);
+        if (ref == null || !ref.tenantId().equals(row.tenantId())) return;
+        Integer open = jdbc.queryForObject("""
+                SELECT count(*) FROM billing_charge_attempts
+                 WHERE id = ? AND tenant_id = ? AND kind = 'proration' AND status IN ('pending', 'failed_ambiguous')
+                """, Integer.class, ref.attemptId(), row.tenantId());
+        if (open == null || open == 0) return;
+        UUID tenantId = row.tenantId();
+        UUID attemptId = ref.attemptId();
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                com.traceability.billing.plan.BillingProrationSettleJob.enqueue(jobs, tenantId, attemptId, "webhook");
             }
         });
     }

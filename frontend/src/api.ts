@@ -5681,7 +5681,7 @@ export function getBillingOverview() {
 export interface BillingPayment {
   id: string
   date: string
-  kind: 'first' | 'renewal' | 'recovery'
+  kind: 'first' | 'renewal' | 'recovery' | 'proration'
   planCode?: string
   interval?: string
   periodFrom?: string
@@ -5740,6 +5740,85 @@ export function payNowSavedCard() {
 /** S6a — "Use another card": a Kashier hosted page for the declined renewal. Refusals → ServerMessageError. */
 export function payNowAnotherCard() {
   return billingPost<{ attemptId: string; redirectUrl: string }>('/billing/pay-now/session')
+}
+
+// ── Kashier S7a — plan changes (owner only; 404 unless billing AND plan changes are on) ─────────────────────────
+
+export interface PlanChangeStatus {
+  dryRun: boolean
+  /** Present while the subscription is set to end at its period end. */
+  cancel?: { effectiveAt: string; source: 'owner' | 'shopify_uninstall' }
+  /** Present while a downgrade / interval change waits for the renewal. */
+  scheduled?: { planCode: string; interval: 'month' | 'year'; effectiveAt: string; amountMinor?: number }
+  /** The latest upgrade charge (never a reference or code). */
+  upgrade?: { attemptId: string; status: 'upgraded' | 'declined' | 'not_charged' | 'checking'; planCode: string;
+              interval: string; amountMinor: number }
+}
+
+export interface PlanChangeQuote {
+  kind: 'upgrade' | 'scheduled' | 'cancel' | 'none'
+  fromPlanCode: string
+  fromInterval: string
+  planCode?: string
+  interval?: 'month' | 'year'
+  newPriceMinor?: number
+  /** What an upgrade charges now (0 when free). */
+  chargeMinor: number
+  /** Monthly → yearly: the unused monthly days credited (never cash). */
+  creditMinor?: number
+  free: boolean
+  daysLeft?: number
+  daysTotal?: number
+  effectiveAt: string
+  periodEnd: string
+  /** Monthly → yearly: a new yearly cycle starts today. */
+  newCycle?: boolean
+  dryRun: boolean
+}
+
+/** null when plan changes are off (404). */
+export async function getPlanChangeStatus(): Promise<PlanChangeStatus | null> {
+  const res = await authFetch('/billing/plan-change')
+  if (res.status === 404) return null
+  if (!res.ok) throw new Error(`${res.status}`)
+  return res.json()
+}
+
+async function billingJson<T>(path: string, method: string, body?: unknown): Promise<T> {
+  const res = await authFetch(path, {
+    method,
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  if (!res.ok) {
+    const b = await res.json().catch(() => null) as { code?: string; message_en?: string; message_ar?: string } | null
+    throw new ServerMessageError(res.status, b?.code, b?.message_en ?? `${res.status}`, b?.message_ar)
+  }
+  return res.json()
+}
+
+export function getPlanChangeQuote(planCode: string, interval: string) {
+  return billingJson<PlanChangeQuote>(`/billing/plan-change/quote?plan=${encodeURIComponent(planCode)}`
+    + `&interval=${encodeURIComponent(interval)}`, 'GET')
+}
+
+/** The amount the owner was shown is sent back; a different price now → QUOTE_CHANGED (ServerMessageError). */
+export function upgradePlan(planCode: string, interval: string, expectedAmountMinor: number) {
+  return billingJson<{ status: 'upgraded' | 'declined' | 'not_charged' | 'checking' | 'dry_run' }>(
+    '/billing/upgrade', 'POST', { planCode, interval, expectedAmountMinor })
+}
+
+export function schedulePlanChange(planCode: string, interval: string) {
+  return billingJson<{ status: 'scheduled' | 'dry_run'; effectiveAt?: string }>(
+    '/billing/scheduled-change', 'POST', { planCode, interval })
+}
+
+export function undoScheduledChange() {
+  return billingJson<{ status: 'scheduled' | 'dry_run'; effectiveAt?: string }>('/billing/scheduled-change', 'DELETE')
+}
+
+export function cancelSubscription() {
+  return billingJson<{ status: 'scheduled' | 'dry_run'; effectiveAt?: string }>('/billing/cancel', 'POST')
 }
 
 /** Only ever leave for Kashier's own hosted page. */

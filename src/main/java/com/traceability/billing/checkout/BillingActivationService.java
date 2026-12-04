@@ -307,7 +307,10 @@ public class BillingActivationService {
                            settled_at = now(), settled_by = 'system'
                      WHERE id = ? AND status = 'pending'
                     """, p.kashierOrderId(), p.transactionId(), pmId, a.id());
-            boolean recovered = new BillingSubscriptionWriter(jdbc).recoverFromPastDue(a.tenantId(), subId, start, end);
+            BillingSubscriptionWriter writer = new BillingSubscriptionWriter(jdbc);
+            boolean recovered = writer.recoverFromPastDue(a.tenantId(), subId, start, end);
+            // S7a: the declined period was billed on a scheduled plan → the subscription takes it now.
+            boolean switched = recovered && writer.switchToPeriodPlan(a.tenantId(), subId, start);
             receipts.issueWithinSettle(s, a.tenantId(), a.id());
 
             ObjectNode paid = details(a, source);
@@ -326,6 +329,11 @@ public class BillingActivationService {
             r.put("period_id", a.periodId().toString());
             r.put("via", "another_card");
             ledger(a.tenantId(), subId, "subscription_recovered", r);
+            if (switched) {
+                ObjectNode c = details(a, source);
+                c.put("period_id", a.periodId().toString());
+                ledger(a.tenantId(), subId, "scheduled_change_applied", c);
+            }
             if (oldCard[0] != null) afterCommitDeleteToken(a.tenantId(), oldCard[0]);
             return Outcome.ACTIVATED;
         }));

@@ -30,7 +30,7 @@ public class BillingPaymentHistory {
 
     static final String VISIBLE_SQL = """
             a.kind = 'renewal'
-            OR (a.kind IN ('first', 'recovery') AND a.status IN ('succeeded', 'declined', 'needs_review', 'failed_ambiguous'))
+            OR (a.kind IN ('first', 'recovery', 'proration') AND a.status IN ('succeeded', 'declined', 'needs_review', 'failed_ambiguous'))
             """;
 
     private final JdbcTemplate jdbc;
@@ -49,7 +49,8 @@ public class BillingPaymentHistory {
             List<Map<String, Object>> rows = jdbc.query("""
                     SELECT a.id, a.kind, a.status, a.mode, a.amount_minor, a.currency, a.created_at, a.settled_at, a.charged_back_at,
                            COALESCE(p.plan_code, a.plan_code) AS plan_code, COALESCE(p.interval, a.interval) AS interval,
-                           p.period_start, p.period_end,
+                           COALESCE(p.period_start, a.covers_from) AS period_start,
+                           COALESCE(p.period_end, a.covers_to) AS period_end,
                            COALESCE(r.card_brand, pm.brand) AS brand, COALESCE(r.card_last4, pm.last4) AS last4,
                            r.receipt_number
                       FROM billing_charge_attempts a

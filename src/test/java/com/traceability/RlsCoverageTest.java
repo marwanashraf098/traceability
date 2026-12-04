@@ -327,7 +327,13 @@ class RlsCoverageTest {
             // BillingReceiptsHttpAppUserTest.h1 (another tenant's owner gets an empty list while tenant A's owner sees
             // its 5 rows — the positive control; a manager 403) and h2 (app_user with no tenant / another tenant reads
             // 0 billing_receipts rows).
-            "/api/v1/billing/payments"
+            "/api/v1/billing/payments",
+            // Kashier billing S7a — plan-change status and quote: TenantContext + RLS (billing_subscriptions,
+            // billing_charge_attempts, billing_plans); the whole app as app_user in
+            // BillingPlanChangeHttpAppUserTest.i1 (tenant B's cancel never shows in A's status, each tenant's quote is
+            // priced from its own plan, a manager 403).
+            "/api/v1/billing/plan-change",
+            "/api/v1/billing/plan-change/quote"
     );
 
     // ── Patterns consciously excluded, with reasons ────────────────────────────

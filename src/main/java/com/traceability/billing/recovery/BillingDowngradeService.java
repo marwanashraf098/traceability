@@ -57,8 +57,8 @@ public class BillingDowngradeService {
     /** Attempt statuses that hold the downgrade: money may have moved, or ops must look first. */
     static final String IN_FLIGHT_SQL = """
             SELECT a.status FROM billing_charge_attempts a
-              JOIN billing_periods p ON p.id = a.period_id AND p.tenant_id = a.tenant_id
-             WHERE a.tenant_id = ? AND p.subscription_id = ?
+              LEFT JOIN billing_periods p ON p.id = a.period_id AND p.tenant_id = a.tenant_id
+             WHERE a.tenant_id = ? AND COALESCE(p.subscription_id, a.subscription_id) = ?
                AND a.status IN ('pending', 'failed_ambiguous', 'needs_review')
             """;
 

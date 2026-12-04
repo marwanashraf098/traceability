@@ -24,7 +24,7 @@ fix 94e0248e (Maven snapshot ranges → pins + enforcer), 443 block 9e72d537. ad
 - Prod: V266 applied 16:34; env `SHOPIFY_APP_STORE_LISTING_URL=https://apps.shopify.com/trace-1` set, `CUSTOM_APP_CONNECT_ENABLED` removed. Backfill marked only j90uuk-yz `app_uninstalled`; connected stores untouched (51 oauth + 5 custom_app_cc). X-Shopify-Triggered-At captured on every webhook since the deploy.
 - Live test (testmagiclink.myshopify.com, two cycles): uninstall 17:08:21 → auto-relink 17:08:38 → import done 17:08:44; uninstall 17:10:31 → reinstall from the listing → relink 17:10:53 → import done 17:10:58. Embedded opened straight on Connected (no "not linked" banner, no Traced visit); while uninstalled, Traced Connections showed a one-click Reconnect with no text input. Proof video recorded; Marawan submits it in Partners.
 - Follow-ups open:
-  - a) Billing: undo an uninstall-scheduled cancel on reinstall (`cancel_source = shopify_uninstall`) — built in S7a (V268), pending Marawan's OK.
+  - a) Billing: undo an uninstall-scheduled cancel on reinstall — DECIDED NOT TO BUILD (Marawan 2026-12-04): a reinstall never undoes an uninstall cancel; the owner presses Undo in Settings › Billing.
   - b) Test order on testmagiclink to confirm orders/create webhooks resume after a reinstall — not done yet.
   - c) Shopify install screen warns "Traced doesn't support market-driven shipping" — needs its own ticket + investigation.
   - d) Test fixtures pinned to absolute dates near a time window (Shadow-fix sweep, 2026-12-04): ShopifyShadowOrdersTest + ExchangeMultiIngestTest fixed; still pinned (green today): ShopifyNativeReturnsMirrorTest (T0 2026-11-05), DeletedWaybillReopen(AppUser)Test / ExchangeLegAdvanceAppUserTest (raw createdAt 2026-11-12), ShopifyReturnSyncTest / ShopifyExchangeReturnSyncTest / ReturnsExpectedBackTest (30-day return-intake window), the MainReconcile* family + BazarU1aTest + TransferDamaged(OneWay)Test (30-day reconcile lookback), PaidPlansAnnouncementHttpAppUserTest (paid start 2026-12-10, signup + 14 d). PreConnectPickPack* checked: orders placed at now(), not at risk.
@@ -108,6 +108,91 @@ fix 94e0248e (Maven snapshot ranges → pins + enforcer), 443 block 9e72d537. ad
 - (e) **Kashier pending:** live non-3DS (via the account manager — contacted), the dashboard webhook (Kashier says
   updates are in progress), CONTAUTH for owner retries, chargebacks in webhooks, webhook IPs, live key refund permission
   + IP allowlist.
+
+**Kashier billing S7a — plan changes (2026-12-03; MIGRATION V268; branch `feat/kashier-s7a-plan-changes`; NOT MERGED —
+stopped before merge for review).** Answers to the S7 design questions (Marawan, 2026-12-03): (1) upgrades on yearly are
+immediate with proration; only downgrades and yearly → monthly wait for the year end; (2) monthly → yearly credits the
+unused monthly days, never cash; (3) card update while active DEFERRED (a declined card is already replaced through Pay
+now → "Use another card"); (4) a proration under 5 EGP switches free with a ledger row; (9) only the OAuth app's
+uninstall cancels; (10) ops close-billing endpoint, dry run by default; (12) EVERY user deactivation revokes the
+user's refresh tokens (security fix, in S7a). S7b items (5 keep oldest pieces FIFO by default, 6 keep step 7 days after
+a failed-payment Free move with the picker on the past_due panel, 7 yes, 8 keep today's lost + destroyed counting until
+the partners confirm, 11 undecided) are NOT built.
+- **Switches (all off / dry run by default):** `TRACED_BILLING_PLAN_CHANGES_ENABLED` (false → owner endpoints 404),
+  `TRACED_BILLING_PLAN_CHANGES_DRY_RUN` (true), `TRACED_BILLING_UNINSTALL_CANCEL_ENABLED` (false),
+  `traced.billing.plan-changes.declined-daily-cap` (3).
+- **Built:** V268 (proration columns on `billing_charge_attempts` + one-proration-in-flight partial UNIQUE;
+  `scheduled_plan_version / scheduled_at / scheduled_by`, `cancel_requested_at / _by`, `cancel_source` + CHECKs on
+  `billing_subscriptions`; receipt kind 'proration'; notice kinds downgrade_scheduled / cancel_scheduled;
+  `refresh_tokens` reason user_deactivated). Package `billing.plan`: `PlanChangeRules`, `PlanChangeSettings`,
+  `PlanChangeException` (EN + AR codes), `BillingPlanChangeService` (status / quote / upgrade / schedule / cancel / undo),
+  `BillingProrationSettleJob`, `BillingScheduledChangeJob` (:20 UTC), `BillingLifecycle` (uninstall, close billing),
+  `BillingPlanChangeController`, `BillingCloseOpsController`. Writer: applyUpgrade / applyIntervalUpgrade /
+  scheduleChange / scheduleCancel / clearSchedule / endAtPeriodEnd / switchToPeriodPlan / closeToFree. Renewal: a
+  scheduled change renews at the frozen version only after the period end (the old `plan_change_scheduled` skip is
+  gone), a proration in flight → IN_FLIGHT. Reconciler + webhook settle proration attempts; S6a downgrade's in-flight
+  check sees them; receipts / payment history show kind proration. Frontend: Settings › Billing `PlanChangePanel` (plan
+  cards with Monthly / Yearly toggle, Upgrade / Switch at renewal / Cancel dialogs with the server's exact charge,
+  credit and date, scheduled-change and cancel banners with Undo).
+- **Edge case (accepted):** an upgrade charge in flight at the 10:00 renewal holds the renewal (IN_FLIGHT); it is tried
+  the next day, so the subscription stays active slightly past its period end.
+- **Tests:** PlanChangeRulesTest 7 (the four approved worked examples: 135 / 693 / 1,095 / 9,313 EGP, under-5 free,
+  day counting), BillingPlanChangeHttpAppUserTest 17 (whole app as app_user: u1–u8 upgrade / declined / ambiguous +
+  reconciler / never twice incl. concurrent / quote changed / monthly → yearly / free switch / renewal held / webhook
+  settle; s1–s3 scheduled downgrade, frozen version, year → month anchor; c1–c3 cancel, undo, upgrade clears cancel;
+  l1–l2 uninstall OAuth only, close billing; i1 isolation + owner only), PlanChangeGuardTest 3 (no refund caller, plan
+  package never writes subscriptions directly, pays only through the seam), DeactivateRevokesSessionsHttpAppUserTest 1
+  (asserts the revoked rows — the 401 alone stays green on revert, AuthService already refuses inactive users);
+  frontend billingS7a 8. Registry / count edits (pre-approved): PortalOrderLeakTest, ShadowOrderLeakTest (7 endpoints),
+  MigrationSmokeTest 264 → 265, NotTracedBackfillTest 209 → 210.
+- **Revert checks (each red on an assertion, restored + touched):** M1 the plan switched on a declined upgrade → u2;
+  M2 in-flight count AND the V268 unique index removed → u3 (either layer alone keeps it green — defence in depth); M3
+  renewal not waiting for the period end → s1; M4 the catalog's latest version charged → s2; M5 cancel ended before
+  current_period_end (job + writer) → c1; M6 deactivate without the revoke → DeactivateRevokesSessions; M7 any
+  connection type cancels on uninstall → l1.
+- **Existing test edited (APPROVED by Marawan 2026-12-04):** `BillingRenewalHttpAppUserTest.k1` — the cancel fixture now
+  sets `cancel_requested_at` + `cancel_source = 'owner'` (V268 cancel-shape CHECK); the scheduled fixture names its
+  frozen version + `scheduled_at` and a period that hasn't ended → `renew` answers NOT_DUE with no skip row (the old
+  `plan_change_scheduled` skip is gone). That a scheduled change IS charged once `current_period_end <= now()` is
+  proven by BillingPlanChangeHttpAppUserTest.s1 (and s2 / s3). k1's class 25 / 25 green with the S7a classes.
+- **Committed on the branch + rebased onto origin/main b9f2af68 (2026-12-04, A1b nginx 443 + no-SNAPSHOT pom):**
+  no conflicts; S7a adds no dependency (pom.xml / package.json / lockfile untouched). V268 free on origin/main, every
+  remote and local branch; prod at V267. **Full suite (mvn clean test, 21:50–22:32 Cairo): 5,696 tests, 1 failure
+  (ExchangeBackfillTest, expected red), 0 errors, 4 skipped.** Frontend 2,659 / 2,659, tsc clean. Rebase stash dropped
+  after checking the branch holds all of it. Awaiting Marawan's OK to fast-forward main.
+- **Full suite (mvn clean test, 2026-12-04 15:36–16:09 Cairo, pre-rebase, V266 placeholder):** 5,656 tests, 7 failures
+  + 2 errors. Not S7a: ShadowPickPackTest (q2 q3 q4 q6), ShadowCourierAttachTest.f1, ShadowFulfillmentEvidenceTest.c1
+  — identical on clean origin/main 552c3f0a (another session's run), ExchangeBackfillTest (expected red). S7a:
+  RlsCoverageTest (the two new GETs unregistered → added to COVERED, i1 extended with the quote + manager 403; both
+  classes green after) and BillingRenewalHttpAppUserTest.k1 (above — it also sets `cancel_at_period_end = true` with no
+  `cancel_source` at :573, refused by V268's cancel-shape CHECK; still awaiting approval). Rerun the full suite after the
+  rebase / renumber.
+- **Before merge — migration number + rebase (handoff 2026-12-04, approved by Marawan):** V266 is taken by Shopify
+  2.3.1 (`fix/shopify-reinstall-no-domain`, `V266__store_disconnect_reason.sql`) and V267 by super admin A1b
+  (`feat/admin-a1b-foundation`, `V267__admin_foundation.sql`). **Confirmed by Marawan 2026-12-04: S7a = V268, merge
+  order Shopify 2.3.1 (PR #14) → A1b → S7a** (file already renamed to V268). After both land on main: redo the
+  MigrationSmokeTest + NotTracedBackfillTest counts, rebase over the new `ShopifyWebhookProcessorJob` uninstall code (app/uninstalled writes `disconnect_reason =
+  'app_uninstalled'` + `disconnected_at`; a late uninstall — `LEAST(COALESCE(triggered_at, received_at), received_at) <
+  stores.reconnected_at` — is skipped / superseded; shop/redact skipped for a relinked shop). S7a's
+  `BillingLifecycle.onShopUninstalled` must fire ONLY when that guard actually disconnects the store (the applied /
+  null-return path of `handleAppUninstalled`); rerun l1 + the full suite after the rebase.
+  **DONE 2026-12-04 17:20 Cairo** — brought onto origin/main d5a79222 (#14 ea2acf34 + A1b V267) without a commit:
+  named stash `s7a-wip-before-rebase-onto-d5a79222` → fast-forward → pop (the stash entry is kept). Counts: V1–V268 =
+  267 files (MigrationSmokeTest), 212 after V56 (NotTracedBackfillTest). `handleAppUninstalled` keeps #14's guarded
+  UPDATE; the connection type is read before it (status <> 'disconnected') and the hook runs only when the UPDATE
+  changed a row. New `BillingUninstallHookWiringTest` (u1: a late uninstall → never called, the applied one → once
+  with 'oauth'; u2: custom-app row passes its type, a repeat on a disconnected row passes null) — revert-checked
+  (hook moved before the skip check → u1 fails NeverWantedButInvoked). Targeted classes green (l1, i1, counts,
+  ShopifyReinstallRelinkTest 11/11, RlsCoverageTest); frontend 2,659 / 2,659 + tsc clean.
+  **Full suite after the rebase (mvn clean test, 2026-12-04 17:24–17:59 Cairo, on d5a79222 + S7a): 5,696 tests,
+  1 failure + 1 error, 4 skipped** — ExchangeBackfillTest (expected red) and BillingRenewalHttpAppUserTest.k1 (:573,
+  `billing_subscriptions_cancel_shape` — the test edit still awaits approval). Nothing else; the pre-rebase Shadow*
+  reds are gone (main re-dated those tests). Before merge: k1 approved + fixed, fetch again and re-check V268 is free.
+- **Reinstall undo — DECIDED: NOT BUILT (Marawan 2026-12-04).** A reinstall / relink does NOT undo a
+  `cancel_source = 'shopify_uninstall'` period-end cancel; the owner presses Undo in Settings › Billing
+  (`DELETE /billing/scheduled-change`). Don't add a relink hook for it.
+- **Pending (Kashier):** can a card be SAVED without a payment and still give an agreement id that works for
+  renewals (CONTAUTH)? Needed for "update card while active" (deferred). No 1-EGP verification charge.
 
 **Kashier billing S6b — plan limits (2026-12-03; MIGRATION V265; merged 9f39b8bc; DEPLOYED 2026-12-03 ~16:05 Cairo).**
 - **Prod after deploy:** `billing_limit_states` has RLS forced; job `billing-plan-usage-notices` registered; switches

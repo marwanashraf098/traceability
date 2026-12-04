@@ -324,9 +324,15 @@ public class UserService {
 
         jdbc.update("UPDATE users SET active = false WHERE id = ? AND tenant_id = ?",
             targetId, tenantId);
+        // S7a security fix (approved 2026-12-03): every deactivation ends every live session of the user at once —
+        // a deactivated user's refresh token must never mint another access token. Same transaction.
+        int revoked = jdbc.update(
+            "UPDATE refresh_tokens SET revoked_at = now(), revoked_reason = 'user_deactivated' " +
+            "WHERE user_id = ? AND tenant_id = ? AND revoked_at IS NULL",
+            targetId, tenantId);
 
         audit.record(actorUserId, "user_deactivate", "user", targetId.toString(),
-            Map.of("deactivated_role", currentRole));
+            Map.of("deactivated_role", currentRole, "sessions_revoked", revoked));
     }
 
     // ── Private helpers ───────────────────────────────────────────────────────

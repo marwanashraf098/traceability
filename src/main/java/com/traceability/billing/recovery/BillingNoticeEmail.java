@@ -42,6 +42,8 @@ public final class BillingNoticeEmail {
             case "downgraded" -> downgraded(prefix, payload, test, billingUrl);
             case "card_expiring" -> cardExpiring(prefix, payload, test, billingUrl);
             case "limit_80", "limit_100" -> planLimit(prefix, "limit_100".equals(kind), payload, test, billingUrl);
+            case "downgrade_scheduled" -> downgradeScheduled(prefix, payload, test, billingUrl);
+            case "cancel_scheduled" -> cancelScheduled(prefix, payload, test, billingUrl);
             default -> throw new IllegalArgumentException("unknown notice kind");
         };
     }
@@ -112,6 +114,75 @@ public final class BillingNoticeEmail {
                 "Nothing was deleted — your data and stock are all still there. Subscribe again any time from "
                         + "Settings → Billing.", en,
                 "اشترك مرة أخرى", "Subscribe again", url));
+    }
+
+    // ── S7a: scheduled plan change / cancel ─────────────────────────────────────
+
+    private static Rendered downgradeScheduled(String prefix, JsonNode p, boolean test, String url) {
+        String subject = prefix + "تم جدولة تغيير باقتك في Traced / Your Traced plan change is scheduled";
+        String from = ReceiptFormat.planName(text(p, "from_plan_code"));
+        String to = ReceiptFormat.planName(text(p, "plan_code"));
+        boolean yearly = "year".equals(text(p, "interval"));
+        long amount = p.path("amount_minor").asLong(0);
+        Instant at = instant(p, "effective_at");
+        LocalDate day = at == null ? null : at.atZone(BillingLaunch.CAIRO).toLocalDate();
+        List<String[]> ar = new ArrayList<>();
+        List<String[]> en = new ArrayList<>();
+        if (!from.isEmpty()) {
+            ar.add(row("الباقة الحالية", "Traced " + from));
+            en.add(row("Current plan", "Traced " + from));
+        }
+        ar.add(row("الباقة الجديدة", "Traced " + to + (yearly ? " · سنوي" : " · شهري")));
+        en.add(row("New plan", "Traced " + to + (yearly ? " · yearly" : " · monthly")));
+        if (amount > 0) {
+            ar.add(row("سعر التجديد", ReceiptFormat.amount(amount) + " ج.م"));
+            en.add(row("Renewal price", "EGP " + ReceiptFormat.amount(amount)));
+        }
+        if (day != null) {
+            ar.add(row("يبدأ في", ReceiptFormat.dateAr(day)));
+            en.add(row("Starts on", ReceiptFormat.dateEn(day)));
+        }
+        return new Rendered(subject, page(subject, test,
+                "تم جدولة تغيير الباقة",
+                "ستبقى على باقتك الحالية حتى نهاية الفترة المدفوعة، ثم يتم التجديد على الباقة الجديدة.",
+                "يمكنك التراجع عن التغيير قبل ذلك من الإعدادات ← الفوترة.", ar,
+                "Your plan change is scheduled",
+                "You keep your current plan until the end of the paid period, then you renew on the new plan.",
+                "You can undo this before then from Settings → Billing.", en,
+                "الفوترة", "Billing", url));
+    }
+
+    private static Rendered cancelScheduled(String prefix, JsonNode p, boolean test, String url) {
+        String subject = prefix + "سينتهي اشتراكك في Traced / Your Traced subscription will end";
+        String plan = ReceiptFormat.planName(text(p, "plan_code"));
+        boolean shopify = "shopify_uninstall".equals(text(p, "source"));
+        Instant at = instant(p, "effective_at");
+        LocalDate day = at == null ? null : at.atZone(BillingLaunch.CAIRO).toLocalDate();
+        List<String[]> ar = new ArrayList<>();
+        List<String[]> en = new ArrayList<>();
+        if (!plan.isEmpty()) {
+            ar.add(row("الباقة", "Traced " + plan));
+            en.add(row("Plan", "Traced " + plan));
+        }
+        if (day != null) {
+            ar.add(row("الانتقال إلى المجانية في", ReceiptFormat.dateAr(day)));
+            en.add(row("Moves to Free on", ReceiptFormat.dateEn(day)));
+        }
+        String introAr = shopify
+                ? "تم حذف تطبيق Traced من متجرك على Shopify، لذلك لن يتم تجديد اشتراكك."
+                : "تم إلغاء اشتراكك ولن يتم تجديده.";
+        String introEn = shopify
+                ? "The Traced app was uninstalled from your Shopify store, so your subscription won't renew."
+                : "Your subscription was cancelled and won't renew.";
+        return new Rendered(subject, page(subject, test,
+                "لن يتم تجديد اشتراكك", introAr,
+                "ستحتفظ بباقتك حتى نهاية الفترة المدفوعة، ثم ينتقل حسابك إلى الباقة المجانية. لن يتم خصم أي مبلغ آخر، "
+                        + "ولن يتم حذف أي شيء من بياناتك. يمكنك التراجع قبل ذلك من الإعدادات ← الفوترة.", ar,
+                "Your subscription won't renew", introEn,
+                "You keep your plan until the end of the paid period, then your account moves to the Free plan. "
+                        + "Nothing more is charged and nothing in your account is deleted. You can undo this before "
+                        + "then from Settings → Billing.", en,
+                "الفوترة", "Billing", url));
     }
 
     private static Rendered cardExpiring(String prefix, JsonNode p, boolean test, String url) {

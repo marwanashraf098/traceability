@@ -570,23 +570,28 @@ class BillingRenewalHttpAppUserTest {
     @Test
     void k1_skipRules_noCall_oneLedgerRowPerReason() {
         Fixture cancel = dueSubscription("plus", "month", 1);
-        pg.update("UPDATE billing_subscriptions SET cancel_at_period_end = true WHERE id = ?", cancel.sub());
+        pg.update("UPDATE billing_subscriptions SET cancel_at_period_end = true, cancel_requested_at = now(), "
+            + "cancel_source = 'owner' WHERE id = ?", cancel.sub());
+        // S7a (V268): a scheduled change names its frozen version and is never charged before current_period_end —
+        // a period that hasn't ended yet answers NOT_DUE (no skip row). That the change IS charged once the period
+        // has ended is proven in BillingPlanChangeHttpAppUserTest.
         Fixture scheduled = dueSubscription("plus", "month", 1);
-        pg.update("UPDATE billing_subscriptions SET scheduled_plan_code = 'pro', scheduled_interval = 'month' WHERE id = ?",
-            scheduled.sub());
+        pg.update("UPDATE billing_subscriptions SET scheduled_plan_code = 'pro', scheduled_interval = 'month', "
+            + "scheduled_plan_version = 1, scheduled_at = now(), current_period_end = now() + interval '1 day' "
+            + "WHERE id = ?", scheduled.sub());
         Fixture noCard = dueSubscription("plus", "month", 1);
         pg.update("UPDATE billing_payment_methods SET status = 'deleted', deleted_at = now() WHERE id = ?", noCard.pm());
         Fixture live = subscription("plus", "month", 1, OffsetDateTime.now().minusMonths(1).minusHours(2),
             OffsetDateTime.now().minusHours(2), null, "live");
         for (int i = 0; i < 2; i++) {
             assertThat(service.renew(cancel.tenant(), cancel.sub(), null, "daily", false)).isEqualTo(BillingRenewalService.Outcome.SKIPPED);
-            assertThat(service.renew(scheduled.tenant(), scheduled.sub(), null, "daily", false)).isEqualTo(BillingRenewalService.Outcome.SKIPPED);
+            assertThat(service.renew(scheduled.tenant(), scheduled.sub(), null, "daily", false)).isEqualTo(BillingRenewalService.Outcome.NOT_DUE);
             assertThat(service.renew(noCard.tenant(), noCard.sub(), null, "daily", false)).isEqualTo(BillingRenewalService.Outcome.SKIPPED);
             assertThat(service.renew(live.tenant(), live.sub(), null, "daily", false)).isEqualTo(BillingRenewalService.Outcome.SKIPPED);
         }
         assertThat(calls).isEmpty();
         assertThat(skipReasons(cancel.tenant())).containsExactly("cancel_at_period_end");
-        assertThat(skipReasons(scheduled.tenant())).containsExactly("plan_change_scheduled");
+        assertThat(skipReasons(scheduled.tenant())).isEmpty();
         assertThat(skipReasons(noCard.tenant())).containsExactly("no_payment_method");
         assertThat(skipReasons(live.tenant())).containsExactly("mode_mismatch");
         assertThat(pg.queryForObject("SELECT count(*) FROM billing_charge_attempts WHERE tenant_id IN (?, ?, ?, ?)",

@@ -43,7 +43,7 @@ public class BillingRenewalReconcileJob {
     static final int BATCH = 100;
 
     private static final String OPEN = """
-            kind = 'renewal' AND mode = ? AND (
+            kind IN ('renewal', 'proration') AND mode = ? AND (
                 (status = 'pending' AND send_started_at IS NULL AND created_at < now() - make_interval(secs => ?))
              OR (status = 'pending' AND send_started_at < now() - make_interval(secs => ?))
              OR status = 'failed_ambiguous')
@@ -55,6 +55,14 @@ public class BillingRenewalReconcileJob {
     private final JdbcTemplate ownerJdbc;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
+
+    /** S7a — the proration engine (upgrade charges share this reconciler). Optional: hand-built jobs have none. */
+    private com.traceability.billing.plan.BillingPlanChangeService planChanges;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPlanChanges(com.traceability.billing.plan.BillingPlanChangeService planChanges) {
+        this.planChanges = planChanges;
+    }
 
     public BillingRenewalReconcileJob(KashierProvider kashier, BillingRenewalService service,
                                       BillingRenewalSettings settings, @FlywayDataSource DataSource ownerDs,
@@ -87,12 +95,20 @@ public class BillingRenewalReconcileJob {
             if (left <= 0) break;
             int limit = left;
             List<Map<String, Object>> rows = TenantContext.runAs(tenantId, () -> tx.execute(s -> jdbc.queryForList(
-                    "SELECT id, status, send_started_at FROM billing_charge_attempts WHERE " + OPEN
+                    "SELECT id, kind, status, send_started_at FROM billing_charge_attempts WHERE " + OPEN
                             + " ORDER BY created_at LIMIT ?", mode, unsent, pending, limit)));
             for (Map<String, Object> r : rows) {
                 UUID id = (UUID) r.get("id");
                 try {
-                    if ("pending".equals(r.get("status")) && r.get("send_started_at") == null) {
+                    if ("proration".equals(r.get("kind"))) {
+                        // S7a: an upgrade charge — the same rules, its own engine (the plan switches only on success).
+                        if (planChanges == null) continue;
+                        if ("pending".equals(r.get("status")) && r.get("send_started_at") == null) {
+                            planChanges.failNeverSent(tenantId, id);
+                        } else {
+                            planChanges.settleByLookup(tenantId, id, null, "reconcile");
+                        }
+                    } else if ("pending".equals(r.get("status")) && r.get("send_started_at") == null) {
                         service.failNeverSent(tenantId, id);
                     } else {
                         service.settleByLookup(tenantId, id, null, "reconcile");

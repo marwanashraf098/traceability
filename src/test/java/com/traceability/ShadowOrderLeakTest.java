@@ -178,6 +178,12 @@ class ShadowOrderLeakTest {
         reg("GET /api/v1/billing/payments",             skip("Kashier S5b — the owner's payment history (charge attempts + receipts); owner-only billing, reads no order"));
         reg("POST /api/v1/billing/pay-now",             skip("Kashier S6a — past_due Pay now with the saved card; owner-only billing, reads no order"));
         reg("POST /api/v1/billing/pay-now/session",     skip("Kashier S6a — past_due \"Use another card\" hosted session; owner-only billing, reads no order"));
+        reg("GET /api/v1/billing/plan-change",          skip("Kashier S7a — scheduled change / cancel / last upgrade status; owner-only billing, reads no order"));
+        reg("GET /api/v1/billing/plan-change/quote",    skip("Kashier S7a — plan-change quote; owner-only billing, reads no order"));
+        reg("POST /api/v1/billing/upgrade",             skip("Kashier S7a — prorated upgrade on the saved card; owner-only billing, reads no order"));
+        reg("POST /api/v1/billing/scheduled-change",    skip("Kashier S7a — schedule a downgrade at period end; owner-only billing, reads no order"));
+        reg("DELETE /api/v1/billing/scheduled-change",  skip("Kashier S7a — undo a scheduled change / cancel; owner-only billing, reads no order"));
+        reg("POST /api/v1/billing/cancel",              skip("Kashier S7a — cancel at period end; owner-only billing, reads no order"));
         reg("POST /api/v1/locations/{id}/archive",       skip("Kashier S6b — archive a location (owner / manager); reads locations / pieces, no order"));
 
         // ── Overview ───────────────────────────────────────────────────────
@@ -604,6 +610,7 @@ class ShadowOrderLeakTest {
         reg("POST /api/v1/ops/billing/attempts/{attemptId}/resolve", skip(R_OPS));
         reg("POST /api/v1/ops/billing/attempts/{id}/chargeback", skip(R_OPS));
         reg("POST /api/v1/ops/billing/attempts/{id}/chargeback/resolve", skip(R_OPS));
+        reg("POST /api/v1/ops/billing/tenants/{tenantId}/close", skip(R_OPS));
         reg("POST /api/v1/ops/shopify-shadows/backfill",  skip(R_OPS));   // S3b one-off, per tenant, under that tenant
         reg("POST /api/v1/admin/incidents/2212102474-pick-error/reverse", skip("one fixed incident order by number — reads merchant_orders"));
         reg("GET /api/v1/test/probe",                    skip("test-only probe controller (src/test/java)"));

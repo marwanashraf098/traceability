@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { BillingOverview, BillingPlan, BillingUsage, ServerMessageError, getBillingOverview, isKashierPaymentUrl, payNowAnotherCard,
-  payNowSavedCard, startCheckout } from '../../api'
+import { BillingOverview, BillingPlan, BillingUsage, PlanChangeStatus, ServerMessageError, getBillingOverview,
+  getPlanChangeStatus, isKashierPaymentUrl, payNowAnotherCard, payNowSavedCard, startCheckout } from '../../api'
 import { downgradeTimeText } from '../../components/BillingPastDueBar'
 import { Button, Skeleton, cn } from '../../components/ui'
 import PaymentHistory from './PaymentHistory'
+import PlanChangePanel from './PlanChangePanel'
 
 // Kashier billing S4 — Settings › Billing (owner only; the tab exists only while billing is on for the store).
 // Current plan + the paid plans + Subscribe. Subscribe asks the server for a Kashier hosted page and leaves for it
-// (full-page redirect); the price is always the server's. Upgrades / plan changes are a later slice.
+// (full-page redirect); the price is always the server's. S7a: an active subscription changes plan in PlanChangePanel
+// (shown only while the server's plan-change endpoints answer).
 
 const PAID: BillingPlan['code'][] = ['plus', 'pro', 'max']
 
@@ -25,14 +27,19 @@ export default function BillingTab() {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  // S7a — null while plan changes are off (404) or not loaded.
+  const [planChange, setPlanChange] = useState<PlanChangeStatus | null>(null)
+
   useEffect(() => {
     getBillingOverview().then(d => setData(d)).catch(() => setLoadError(true))
+    getPlanChangeStatus().then(s => setPlanChange(s)).catch(() => setPlanChange(null))
   }, [])
 
   const [payMsg, setPayMsg] = useState<string | null>(null)
 
   function reload() {
     getBillingOverview().then(d => setData(d)).catch(() => setLoadError(true))
+    getPlanChangeStatus().then(s => setPlanChange(s)).catch(() => setPlanChange(null))
   }
 
   // S6a — "Pay now" on the saved card: one charge of the declined renewal.
@@ -166,6 +173,11 @@ export default function BillingTab() {
 
           {data.checkout && data.checkout.status === 'checking' && (
             <p role="status" className="text-small text-muted">{t('settings.billing.checking')}</p>
+          )}
+
+          {sub.state === 'active' && planChange && sub.interval && (
+            <PlanChangePanel plans={data.plans} status={planChange} currentPlan={sub.planCode}
+              currentInterval={sub.interval} onChanged={reload} />
           )}
 
           {!paid && (
