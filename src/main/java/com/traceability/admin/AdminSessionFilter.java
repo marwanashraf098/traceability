@@ -21,6 +21,8 @@ import java.util.List;
  */
 public class AdminSessionFilter extends OncePerRequestFilter {
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AdminSessionFilter.class);
+
     private final AdminSessions sessions;
 
     public AdminSessionFilter(AdminSessions sessions) {
@@ -37,7 +39,16 @@ public class AdminSessionFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         String token = cookie(req);
         if (token != null) {
-            AdminPrincipal p = sessions.resolve(token);
+            AdminPrincipal p;
+            try {
+                p = sessions.resolve(token);
+            } catch (RuntimeException e) {
+                if (!AdminDb.unreachable(e)) throw e;
+                // Before ops gave traced_admin LOGIN (or the DB is down): a clean 503, never a 500. Never the token.
+                log.warn("admin db unreachable at session lookup: {}", e.getClass().getSimpleName());
+                writeUnavailable(res);
+                return;
+            }
             if (p != null) {
                 var auth = new UsernamePasswordAuthenticationToken(p, null,
                         List.of(new SimpleGrantedAuthority(p.stage().authority())));
@@ -49,6 +60,15 @@ public class AdminSessionFilter extends OncePerRequestFilter {
         } finally {
             SecurityContextHolder.clearContext();
         }
+    }
+
+    /** Same body shape as every AdminException (ApiExceptionHandler): {code, message_en, message_ar}. */
+    static void writeUnavailable(HttpServletResponse res) throws IOException {
+        res.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
+        res.setContentType("application/json");
+        res.setCharacterEncoding("UTF-8");
+        String m = AdminException.UNAVAILABLE;
+        res.getWriter().write("{\"code\":\"ADMIN_UNAVAILABLE\",\"message_en\":\"" + m + "\",\"message_ar\":\"" + m + "\"}");
     }
 
     private static String cookie(HttpServletRequest req) {

@@ -41,7 +41,13 @@ public class AdminDb {
         d.setDriverClassName("org.postgresql.Driver");
         d.setMaximumPoolSize(2);
         d.setMinimumIdle(0);
-        d.setConnectionTimeout(5000);
+        // Startup safety (A1b review): V267 leaves traced_admin NOLOGIN until ops runs the role script AFTER the
+        // deploy. The no-arg HikariDataSource opens nothing until the first getConnection() (never call it here), and
+        // -1 turns off Hikari's fail-fast probe on that first use too — so the app starts, and a request while the
+        // role can't log in gets 503 ADMIN_UNAVAILABLE (AdminUnavailableAdvice, AdminSessionFilter), never a 500.
+        // AdminDbUnavailableTest / AdminDbUnreachableTest.
+        d.setInitializationFailTimeout(-1);
+        d.setConnectionTimeout(3000);
         d.setLeakDetectionThreshold(20000);
         d.setPoolName("admin-pool");
         d.setConnectionInitSql("SET statement_timeout = '10s'");
@@ -53,6 +59,25 @@ public class AdminDb {
 
     public boolean available() {
         return ds != null;
+    }
+
+    /** True once the pool has been created (first use). False after startup — nothing connects before a request. */
+    boolean poolStarted() {
+        return ds != null && ds.isRunning();
+    }
+
+    /** The admin database can't be reached / the role can't log in (anywhere in the cause chain). */
+    static boolean unreachable(Throwable t) {
+        for (Throwable c = t; c != null; c = c.getCause()) {
+            if (c instanceof org.springframework.jdbc.CannotGetJdbcConnectionException
+                    || c instanceof org.springframework.transaction.CannotCreateTransactionException
+                    || c instanceof com.zaxxer.hikari.pool.HikariPool.PoolInitializationException
+                    || c instanceof java.sql.SQLTransientConnectionException) {
+                return true;
+            }
+            if (c.getCause() == c) break;
+        }
+        return false;
     }
 
     public AdminSettings settings() {

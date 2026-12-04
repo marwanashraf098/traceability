@@ -21,6 +21,13 @@ public class AdminException extends ApiException {
                 "Too many attempts. Try again in 15 minutes.");
     }
 
+    public static final String UNAVAILABLE = "The admin panel can't reach its database right now. Try again in a minute.";
+
+    /** 503: the admin pool can't connect (e.g. right after the deploy, before ops gave traced_admin LOGIN). */
+    public static AdminException unavailable() {
+        return new AdminException(HttpStatus.SERVICE_UNAVAILABLE, "ADMIN_UNAVAILABLE", UNAVAILABLE);
+    }
+
     public static AdminException notFound() {
         return new AdminException(HttpStatus.NOT_FOUND, "NOT_FOUND", "Not found.");
     }
