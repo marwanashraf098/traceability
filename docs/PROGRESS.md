@@ -28,7 +28,7 @@ fix 94e0248e (Maven snapshot ranges → pins + enforcer), 443 block 9e72d537. ad
   - b) Test order on testmagiclink to confirm orders/create webhooks resume after a reinstall — not done yet.
   - c) Shopify install screen warns "Traced doesn't support market-driven shipping" — needs its own ticket + investigation.
   - d) Test fixtures pinned to absolute dates near a time window (Shadow-fix sweep, 2026-12-04): ShopifyShadowOrdersTest + ExchangeMultiIngestTest fixed; still pinned (green today): ShopifyNativeReturnsMirrorTest (T0 2026-11-05), DeletedWaybillReopen(AppUser)Test / ExchangeLegAdvanceAppUserTest (raw createdAt 2026-11-12), ShopifyReturnSyncTest / ShopifyExchangeReturnSyncTest / ReturnsExpectedBackTest (30-day return-intake window), the MainReconcile* family + BazarU1aTest + TransferDamaged(OneWay)Test (30-day reconcile lookback), PaidPlansAnnouncementHttpAppUserTest (paid start 2026-12-10, signup + 14 d). PreConnectPickPack* checked: orders placed at now(), not at risk.
-- Merge order still pending: A1b (V267) → S7a (V268).
+- Merge order done: A1b (V267) and S7a (V268) are both merged and deployed (S7a 2026-12-04).
 
 **Open follow-ups (logged in ClickUp, 2026-12-01):**
 - **Bosta state 41 unmapped for EXCHANGE (type 30): DEPLOYED 2026-12-03 ~15:26 Cairo** (main includes 743f98c0 + the raw-order fix 81db4a83).
@@ -109,8 +109,19 @@ fix 94e0248e (Maven snapshot ranges → pins + enforcer), 443 block 9e72d537. ad
   updates are in progress), CONTAUTH for owner retries, chargebacks in webhooks, webhook IPs, live key refund permission
   + IP allowlist.
 
-**Kashier billing S7a — plan changes (2026-12-03; MIGRATION V268; branch `feat/kashier-s7a-plan-changes`; NOT MERGED —
-stopped before merge for review).** Answers to the S7 design questions (Marawan, 2026-12-03): (1) upgrades on yearly are
+**Kashier billing S7a — plan changes (2026-12-03; MIGRATION V268; merged 1cd4f7e6; DEPLOYED 2026-12-04 ~23:55 Cairo).**
+- **Prod after deploy (confirmed by Marawan):** V268 applied; job `billing-scheduled-changes` registered (11 billing
+  jobs), 0 failures; the test subscription still active (Plus). Switches `TRACED_BILLING_PLAN_CHANGES_ENABLED=false`,
+  `TRACED_BILLING_PLAN_CHANGES_DRY_RUN=true`, `TRACED_BILLING_UNINSTALL_CANCEL_ENABLED=false`. The refresh-token revoke
+  on user deactivation is live.
+- **Follow-ups open:**
+  - (a) **S10 switch-on:** `TRACED_BILLING_PLAN_CHANGES_ENABLED=true` + `TRACED_BILLING_PLAN_CHANGES_DRY_RUN=false`,
+    `TRACED_BILLING_UNINSTALL_CANCEL_ENABLED=true`.
+  - (b) Card update while active — deferred; the Kashier tokenization question (save a card without a payment and still
+    get an agreement id for CONTAUTH) is pending.
+  - (c) No reinstall auto-undo of an uninstall cancel (decided — see below).
+  - (d) **S7b next:** keep picker, plan_held, Shopify hold / release.
+ Answers to the S7 design questions (Marawan, 2026-12-03): (1) upgrades on yearly are
 immediate with proration; only downgrades and yearly → monthly wait for the year end; (2) monthly → yearly credits the
 unused monthly days, never cash; (3) card update while active DEFERRED (a declined card is already replaced through Pay
 now → "Use another card"); (4) a proration under 5 EGP switches free with a ledger row; (9) only the OAuth app's
@@ -159,7 +170,7 @@ the partners confirm, 11 undecided) are NOT built.
   no conflicts; S7a adds no dependency (pom.xml / package.json / lockfile untouched). V268 free on origin/main, every
   remote and local branch; prod at V267. **Full suite (mvn clean test, 21:50–22:32 Cairo): 5,696 tests, 1 failure
   (ExchangeBackfillTest, expected red), 0 errors, 4 skipped.** Frontend 2,659 / 2,659, tsc clean. Rebase stash dropped
-  after checking the branch holds all of it. Awaiting Marawan's OK to fast-forward main.
+  after checking the branch holds all of it. Main fast-forwarded to 1cd4f7e6 (approved), branch deleted.
 - **Full suite (mvn clean test, 2026-12-04 15:36–16:09 Cairo, pre-rebase, V266 placeholder):** 5,656 tests, 7 failures
   + 2 errors. Not S7a: ShadowPickPackTest (q2 q3 q4 q6), ShadowCourierAttachTest.f1, ShadowFulfillmentEvidenceTest.c1
   — identical on clean origin/main 552c3f0a (another session's run), ExchangeBackfillTest (expected red). S7a:
