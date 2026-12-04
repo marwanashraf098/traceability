@@ -112,7 +112,7 @@ describe('EmbeddedApp — disconnected (SHOPIFY_STORE_DISCONNECTED)', () => {
     await screen.findByText('This store is disconnected from Traced')
 
     const reconnectLink = screen.getByRole('link', { name: 'Reconnect in Traced →' })
-    expect(reconnectLink).toHaveAttribute('href', 'https://app.tracedtech.com/settings')
+    expect(reconnectLink).toHaveAttribute('href', 'https://app.tracedtech.com/settings?tab=connections')
 
     // There is exactly one link on this screen (the Traced deep link) — no button or
     // control that attempts to reconnect from inside the embedded surface itself.

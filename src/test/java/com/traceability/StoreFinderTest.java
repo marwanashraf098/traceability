@@ -30,13 +30,12 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 /**
- * "Find your store" over HTTP. ShopifyGateway is mocked (the store check's network part is unit-tested in
- * ShopifyStoreExistenceTest); its default null answer is an inconclusive check, which must let the merchant through.
+ * The store check on /oauth/initiate over HTTP. ShopifyGateway is mocked (the store check's network part is unit-tested
+ * in ShopifyStoreExistenceTest); its default null answer is an inconclusive check, which must let the merchant through.
+ * "Find your store" (POST /resolve-store, old s1) and initiate on a typed shop (old s2 / s3) were removed with App Store
+ * requirement 2.3.1 (2026-12-03): initiate only reconnects the tenant's bound shop (ShopifyReinstallRelinkTest r8).
  *
- *   s1 resolve-store: each accepted format → {shopDomain, source}; junk → 400 NOT_SHOPIFY_ADDRESS; owner only.
- *   s2 initiate lowercases / normalises (fixes the capitals bug) and stores the normalised shop in the state row.
- *   s3 initiate rejects junk with NOT_SHOPIFY_ADDRESS — no state row.
- *   s4 store check: NOT_FOUND → 422 STORE_NOT_FOUND (no state row); EXISTS / INCONCLUSIVE / null → through.
+ *   s4 store check on the bound shop: NOT_FOUND → 422 STORE_NOT_FOUND (no state row); EXISTS / INCONCLUSIVE / null → through.
  *   s5 same-shop rule still enforced, before any store check.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -68,13 +67,10 @@ class StoreFinderTest {
     @Autowired ObjectMapper mapper;
     @MockBean ShopifyGateway shopify;
 
-    String freshOwner, boundOwner, manager;
+    String boundOwner;
 
     @BeforeAll
     void setup() {
-        UUID fresh = tenant("Finder Fresh");
-        freshOwner = login(user(fresh, "owner"));
-        manager = login(user(fresh, "manager"));
         UUID bound = tenant("Finder Bound");
         jdbc.update("INSERT INTO stores (tenant_id, platform, shop_domain, status) VALUES (?, 'shopify', 'bound-shop.myshopify.com', 'disconnected')", bound);
         boundOwner = login(user(bound, "owner"));
@@ -86,57 +82,13 @@ class StoreFinderTest {
         jdbc.update("DELETE FROM shopify_oauth_state");
     }
 
-    // ── s1 ────────────────────────────────────────────────────────────────────
-
-    @Test
-    void s1_resolveStore_formats_junk_ownerOnly() throws Exception {
-        assertThat(resolve(freshOwner, "https://ABC123.myshopify.com/").getBody())
-            .contains("\"shopDomain\":\"abc123.myshopify.com\"").contains("\"source\":\"myshopify\"");
-        assertThat(resolve(freshOwner, "admin.shopify.com/store/abc123/orders?x=1").getBody())
-            .contains("\"shopDomain\":\"abc123.myshopify.com\"").contains("\"source\":\"admin_link\"");
-        assertThat(resolve(freshOwner, "​abc123.myshopify.com/admin").getBody())
-            .contains("\"shopDomain\":\"abc123.myshopify.com\"").contains("\"source\":\"admin_link\"");
-
-        ResponseEntity<String> junk = resolve(freshOwner, "thesnouts.com");
-        assertThat(junk.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(junk.getBody()).contains("NOT_SHOPIFY_ADDRESS").contains("That's not a Shopify address.");
-
-        assertThat(resolve(manager, "abc123.myshopify.com").getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
-        verifyNoInteractions(shopify);   // resolve never touches the network
-    }
-
-    // ── s2 / s3 ───────────────────────────────────────────────────────────────
-
-    @Test
-    void s2_initiate_normalisesCapitalsAndAdminLinks() throws Exception {
-        ResponseEntity<String> r = initiate(freshOwner, "  HTTPS://ABC123.MyShopify.com/  ");
-        assertThat(r.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(consentUrl(r)).startsWith("https://abc123.myshopify.com/admin/oauth/authorize");
-        assertThat(jdbc.queryForObject("SELECT shop_domain FROM shopify_oauth_state", String.class))
-            .isEqualTo("abc123.myshopify.com");
-
-        jdbc.update("DELETE FROM shopify_oauth_state");
-        assertThat(consentUrl(initiate(freshOwner, "admin.shopify.com/store/abc123/products")))
-            .startsWith("https://abc123.myshopify.com/admin/oauth/authorize");
-    }
-
-    @Test
-    void s3_initiate_rejectsJunk_noState() {
-        for (String junk : new String[]{"my store abc", "thesnouts.com", "abc123.myshopify.com.evil.com", ""}) {
-            ResponseEntity<String> r = initiate(freshOwner, junk);
-            assertThat(r.getStatusCode()).as(junk).isEqualTo(HttpStatus.BAD_REQUEST);
-            assertThat(r.getBody()).as(junk).contains("NOT_SHOPIFY_ADDRESS");
-        }
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM shopify_oauth_state", Integer.class)).isZero();
-        verify(shopify, never()).checkStoreExists(anyString());
-    }
-
     // ── s4 ────────────────────────────────────────────────────────────────────
 
     @Test
     void s4_storeCheck_onlyAClearNotFoundBlocks() throws Exception {
+        // The reconnect goes to the tenant's own bound shop (no typed shop since 2.3.1) — the store check still runs on it.
         when(shopify.checkStoreExists("abc132.myshopify.com")).thenReturn(ShopifyStoreExistence.Result.NOT_FOUND);
-        ResponseEntity<String> missing = initiate(freshOwner, "abc132.myshopify.com");
+        ResponseEntity<String> missing = initiate(boundOwnerOf("abc132.myshopify.com"), null);
         assertThat(missing.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
         assertThat(missing.getBody()).contains("STORE_NOT_FOUND")
             .contains("We couldn't find a store called abc132.myshopify.com. Check the spelling.");
@@ -145,9 +97,18 @@ class StoreFinderTest {
         when(shopify.checkStoreExists("exists.myshopify.com")).thenReturn(ShopifyStoreExistence.Result.EXISTS);
         when(shopify.checkStoreExists("slow.myshopify.com")).thenReturn(ShopifyStoreExistence.Result.INCONCLUSIVE);
         for (String shop : new String[]{"exists.myshopify.com", "slow.myshopify.com", "unmocked.myshopify.com"}) {
-            assertThat(initiate(freshOwner, shop).getStatusCode()).as(shop).isEqualTo(HttpStatus.OK);
+            ResponseEntity<String> r = initiate(boundOwnerOf(shop), null);
+            assertThat(r.getStatusCode()).as(shop).isEqualTo(HttpStatus.OK);
+            assertThat(consentUrl(r)).as(shop).startsWith("https://" + shop + "/admin/oauth/authorize");
         }
         verify(shopify).checkStoreExists("unmocked.myshopify.com");   // null answer = inconclusive = through
+    }
+
+    /** An owner whose tenant is bound to {@code shop} (a disconnected store row — Reconnect). */
+    private String boundOwnerOf(String shop) {
+        UUID t = tenant("Finder " + shop);
+        jdbc.update("INSERT INTO stores (tenant_id, platform, shop_domain, status) VALUES (?, 'shopify', ?, 'disconnected')", t, shop);
+        return login(user(t, "owner"));
     }
 
     // ── s5 ────────────────────────────────────────────────────────────────────
@@ -186,12 +147,8 @@ class StoreFinderTest {
             TokenResponse.class).getBody().accessToken();
     }
 
-    private ResponseEntity<String> resolve(String token, String input) {
-        return post("/api/v1/shopify/resolve-store", token, Map.of("input", input));
-    }
-
     private ResponseEntity<String> initiate(String token, String shop) {
-        return post("/api/v1/shopify/oauth/initiate", token, Map.of("shop", shop));
+        return post("/api/v1/shopify/oauth/initiate", token, shop == null ? Map.of() : Map.of("shop", shop));
     }
 
     private ResponseEntity<String> post(String path, String token, Map<String, String> body) {

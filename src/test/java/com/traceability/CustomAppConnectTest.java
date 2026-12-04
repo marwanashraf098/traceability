@@ -37,14 +37,11 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 /**
- * Integration tests for the custom-app client-credentials (CC) Shopify connection path.
+ * Integration tests for the custom-app client-credentials (CC) Shopify connection — the RUNTIME support the 5
+ * connected custom_app_cc stores still use. Connecting a NEW CC store (POST /shopify/custom-connect, CC1–CC6, CC14 and
+ * the custom-connect same-shop tests) was removed with App Store requirement 2.3.1 (2026-12-03); the CC rows here are
+ * inserted directly, as that endpoint left them.
  *
- * CC1:  valid CC connect → 202, connection_type='custom_app_cc', tokens encrypted, no refresh token
- * CC2:  shop_not_permitted → 400 with org message
- * CC3:  application_cannot_be_found → 400 with credentials message
- * CC4:  feature flag off → 403
- * CC5:  non-owner → 403
- * CC6:  5xx from exchange → 502
  * CC7:  token re-exchange on expiry → access token updated, refresh token stays null
  * CC8:  fresh CC token (hot path) → gateway NOT called
  * CC9:  4xx on re-exchange → store marked needs_reauth
@@ -52,7 +49,6 @@ import static org.mockito.Mockito.*;
  * CC11: Phase B HMAC for CC store → 200
  * CC12: Phase B runs in tenant context (RLS aware)
  * CC13: upgrade_custom_app_to_oauth handles 'custom_app_cc'
- * CC14: OAuth path unaffected
  * CC15: RLS tenant isolation for CC store
  * CC16: CC connect persists REAL granted scopes read via fetchGrantedScopes (not null,
  *        not a static assumption) — the fix for the production bug where custom_app_cc
@@ -67,8 +63,7 @@ import static org.mockito.Mockito.*;
  * Plus preserved tests from original custom_app path (webhook Phase A/B, connections status, etc.)
  */
 @SpringBootTest(
-    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = {"app.custom-app-connect-enabled=true"}
+    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT
 )
 @Testcontainers
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -173,130 +168,6 @@ class CustomAppConnectTest {
         when(shopifyGateway.validateShop(anyString(), anyString())).thenReturn("CC Store");
         when(shopifyGateway.fetchGrantedScopes(anyString(), anyString()))
             .thenReturn(DEFAULT_GRANTED_SCOPES);
-    }
-
-    // -----------------------------------------------------------------------
-    // CC1 — valid CC connect → 202, connection_type='custom_app_cc',
-    //        access/clientId/clientSecret encrypted, refresh_token null.
-    // -----------------------------------------------------------------------
-    @Test @Order(1)
-    void cc1_validConnect_returns202AndStoresEncryptedCC() {
-        var resp = doCustomConnect(SHOP_DOMAIN, CLIENT_ID, CLIENT_SECRET);
-
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
-        assertThat(resp.getBody()).containsKey("importStatus");
-        assertThat(resp.getBody().get("importStatus")).isEqualTo("pending");
-
-        Map<String, Object> row = jdbc.queryForMap(
-            "SELECT connection_type, access_token_encrypted, api_secret_encrypted, " +
-            "client_id_encrypted, refresh_token_encrypted, access_token_expires_at, " +
-            "access_token_scopes " +
-            "FROM stores WHERE tenant_id = ? AND shop_domain = ?",
-            ownerTenantId, SHOP_DOMAIN);
-
-        assertThat(row.get("connection_type")).isEqualTo("custom_app_cc");
-
-        // Real granted scopes read via fetchGrantedScopes at connect time — not null,
-        // not a static assumption. This is the fix: previously this column was never
-        // populated at all for custom_app_cc stores.
-        assertThat(row.get("access_token_scopes")).isEqualTo(DEFAULT_GRANTED_SCOPES);
-
-        String encToken    = (String) row.get("access_token_encrypted");
-        String encSecret   = (String) row.get("api_secret_encrypted");
-        String encClientId = (String) row.get("client_id_encrypted");
-
-        assertThat(encToken).isNotEqualTo(ACCESS_TOKEN);
-        assertThat(encryptionService.decrypt(encToken)).isEqualTo(ACCESS_TOKEN);
-        assertThat(encryptionService.decrypt(encSecret)).isEqualTo(CLIENT_SECRET);
-        assertThat(encryptionService.decrypt(encClientId)).isEqualTo(CLIENT_ID);
-
-        // No refresh token stored for CC stores
-        assertThat(row.get("refresh_token_encrypted")).isNull();
-
-        // Expiry is ~24h from now, not 100 years
-        Timestamp expiresAt = (Timestamp) row.get("access_token_expires_at");
-        Instant now = Instant.now();
-        assertThat(expiresAt.toInstant()).isAfter(now.plusSeconds(EXPIRES_IN - 60));
-        assertThat(expiresAt.toInstant()).isBefore(now.plusSeconds(EXPIRES_IN + 60));
-
-        // 2 jobs enqueued: import + webhooks
-        verify(jobScheduler, times(2)).enqueue(any(org.jobrunr.jobs.lambdas.JobLambda.class));
-    }
-
-    // -----------------------------------------------------------------------
-    // CC2 — shop_not_permitted → 400
-    // (ApiExceptionHandler returns no body; status alone is the assertion)
-    // -----------------------------------------------------------------------
-    @Test @Order(2)
-    void cc2_shopNotPermitted_returns400() {
-        when(shopifyGateway.exchangeClientCredentials(anyString(), anyString(), anyString()))
-            .thenThrow(new ShopifyStoreNeedsReauthException(SHOP_DOMAIN,
-                "shop_not_permitted: the app is not authorized for this shop"));
-
-        var resp = doCustomConnect(SHOP_DOMAIN, CLIENT_ID, CLIENT_SECRET);
-
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-    }
-
-    // -----------------------------------------------------------------------
-    // CC3 — application_cannot_be_found → 400
-    // (Different branch in the controller but same HTTP status; distinction is
-    // in the message passed to ResponseStatusException which we confirm in unit tests)
-    // -----------------------------------------------------------------------
-    @Test @Order(3)
-    void cc3_applicationCannotBeFound_returns400() {
-        when(shopifyGateway.exchangeClientCredentials(anyString(), anyString(), anyString()))
-            .thenThrow(new ShopifyStoreNeedsReauthException(SHOP_DOMAIN,
-                "400: application_cannot_be_found"));
-
-        var resp = doCustomConnect(SHOP_DOMAIN, CLIENT_ID, CLIENT_SECRET);
-
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-    }
-
-    // -----------------------------------------------------------------------
-    // CC4 — feature flag off → 403 (tested via inner class below this one)
-    //        This test verifies the flag=ON case succeeds.
-    // -----------------------------------------------------------------------
-    @Test @Order(4)
-    void cc4_featureFlagOn_succeeds() {
-        var resp = doCustomConnect(SHOP_DOMAIN, CLIENT_ID, CLIENT_SECRET);
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
-    }
-
-    // -----------------------------------------------------------------------
-    // CC5 — non-owner → 403
-    // -----------------------------------------------------------------------
-    @Test @Order(5)
-    void cc5_nonOwner_returns403() {
-        UUID managerId = UUID.randomUUID();
-        jdbc.update("INSERT INTO users (id, tenant_id, name, role, active) VALUES (?, ?, 'mgr', 'manager', true)",
-            managerId, ownerTenantId);
-        String managerToken = jwtService.issueAccessToken(managerId, ownerTenantId, "manager");
-
-        HttpHeaders headers = new HttpHeaders();
-        headers.setBearerAuth(managerToken);
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        Map<String, String> body = Map.of("shopDomain", SHOP_DOMAIN, "clientId", CLIENT_ID, "clientSecret", CLIENT_SECRET);
-
-        ResponseEntity<Map> resp = rest.exchange(
-            base() + "/api/v1/shopify/custom-connect",
-            HttpMethod.POST, new HttpEntity<>(body, headers), Map.class);
-
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
-    }
-
-    // -----------------------------------------------------------------------
-    // CC6 — 5xx from exchange → 502
-    // -----------------------------------------------------------------------
-    @Test @Order(6)
-    void cc6_transientError_returns502() {
-        when(shopifyGateway.exchangeClientCredentials(anyString(), anyString(), anyString()))
-            .thenThrow(new ShopifyTransientException("Shopify 503", null));
-
-        var resp = doCustomConnect(SHOP_DOMAIN, CLIENT_ID, CLIENT_SECRET);
-
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
     }
 
     // -----------------------------------------------------------------------
@@ -599,9 +470,8 @@ class CustomAppConnectTest {
     // -----------------------------------------------------------------------
     @Test @Order(16)
     void cc13_upgradeFunction_handlesCustomAppCCType() {
-        // Connect a CC-type store
-        var connectResp = doCustomConnect(SHOP_DOMAIN, CLIENT_ID, CLIENT_SECRET);
-        UUID storeId = UUID.fromString((String) connectResp.getBody().get("storeId"));
+        // A CC-type store (inserted directly — POST /custom-connect was removed, 2.3.1)
+        UUID storeId = insertCcStore();
 
         // Verify it is 'custom_app_cc'
         String connType = jdbc.queryForObject(
@@ -658,52 +528,11 @@ class CustomAppConnectTest {
     }
 
     // -----------------------------------------------------------------------
-    // CC14 — OAuth path unaffected: GET /connections, webhook Phase A still work
-    // -----------------------------------------------------------------------
-    @Test @Order(17)
-    void cc14_oauthPathUnaffected() {
-        // Verify GET /connections still returns expected keys
-        HttpHeaders headers = new HttpHeaders();
-        headers.setBearerAuth(ownerToken);
-        ResponseEntity<Map> resp = rest.exchange(
-            base() + "/api/v1/connections",
-            HttpMethod.GET, new HttpEntity<>(headers), Map.class);
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(resp.getBody()).containsKey("shopify");
-        assertThat(resp.getBody()).containsKey("customAppAvailable");
-        assertThat(resp.getBody().get("customAppAvailable")).isEqualTo(true);
-
-        // Verify webhook Phase A (OAuth global secret) still passes
-        UUID oauthTenantId = UUID.randomUUID();
-        String oauthDomain = "oauth-cc14-test.myshopify.com";
-        jdbc.update("INSERT INTO tenants (id, name) VALUES (?, ?)", oauthTenantId, "OAuth14 Co");
-        jdbc.update("INSERT INTO users (id, tenant_id, name, email, password_hash, role) " +
-            "VALUES (?, ?, 'o14_user', 'o14@test.com', 'x', 'owner')",
-            UUID.randomUUID(), oauthTenantId);
-        jdbc.update("INSERT INTO stores (id, tenant_id, shop_domain, platform, access_token_encrypted, " +
-            "access_token_expires_at, status, import_status, connection_type) " +
-            "VALUES (?, ?, ?, 'shopify', ?, now() + interval '876000 hours', 'connected', 'pending', 'oauth')",
-            UUID.randomUUID(), oauthTenantId, oauthDomain,
-            encryptionService.encrypt("shpat_oauth14_tok"));
-
-        byte[] body = "{\"oauth14\":true}".getBytes(StandardCharsets.UTF_8);
-        ResponseEntity<Void> wh = postWebhook("orders/create", oauthDomain,
-            UUID.randomUUID().toString(), computeHmac(body, globalClientSecret), body);
-        assertThat(wh.getStatusCode()).isNotEqualTo(HttpStatus.UNAUTHORIZED);
-
-        // Cleanup
-        jdbc.update("DELETE FROM shopify_webhook_events WHERE tenant_id = ?", oauthTenantId);
-        jdbc.update("DELETE FROM stores WHERE tenant_id = ?", oauthTenantId);
-        jdbc.update("DELETE FROM users WHERE tenant_id = ?", oauthTenantId);
-        jdbc.update("DELETE FROM tenants WHERE id = ?", oauthTenantId);
-    }
-
-    // -----------------------------------------------------------------------
     // CC15 — RLS tenant isolation: CC store for tenant A not visible to tenant B
     // -----------------------------------------------------------------------
     @Test @Order(18)
     void cc15_rlsIsolation_ccStore_scopedToTenant() {
-        doCustomConnect(SHOP_DOMAIN, CLIENT_ID, CLIENT_SECRET);
+        insertCcStore();
 
         UUID tenantBId = UUID.randomUUID();
         jdbc.update("INSERT INTO tenants (id, name) VALUES (?, ?)", tenantBId, "Tenant B CC");
@@ -734,40 +563,13 @@ class CustomAppConnectTest {
     }
 
     // -----------------------------------------------------------------------
-    // Preserved: invalid domain → 400
-    // -----------------------------------------------------------------------
-    @Test @Order(20)
-    void customConnect_invalidDomain_returns400() {
-        var resp = doCustomConnect("not-a-shopify.com", CLIENT_ID, CLIENT_SECRET);
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-    }
-
-    // -----------------------------------------------------------------------
-    // Preserved: blank clientId → 400
-    // -----------------------------------------------------------------------
-    @Test @Order(21)
-    void customConnect_blankClientId_returns400() {
-        var resp = doCustomConnect(SHOP_DOMAIN, "", CLIENT_SECRET);
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-    }
-
-    // -----------------------------------------------------------------------
-    // Preserved: blank clientSecret → 400
-    // -----------------------------------------------------------------------
-    @Test @Order(22)
-    void customConnect_blankClientSecret_returns400() {
-        var resp = doCustomConnect(SHOP_DOMAIN, CLIENT_ID, "");
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-    }
-
-    // -----------------------------------------------------------------------
     // Preserved (FR-3.1 unify): GET /connections "shopify" (now unified, no more
     // separate "shopifyCustomApp" key) reports a connected CC store with
     // connectionType='custom_app_cc'.
     // -----------------------------------------------------------------------
     @Test @Order(23)
     void connections_status_includesCC() {
-        doCustomConnect(SHOP_DOMAIN, CLIENT_ID, CLIENT_SECRET);
+        insertCcStore();
 
         HttpHeaders headers = new HttpHeaders();
         headers.setBearerAuth(ownerToken);
@@ -785,155 +587,24 @@ class CustomAppConnectTest {
     }
 
     // -----------------------------------------------------------------------
-    // FR-3.1 — same-shop-only guard now also enforced on the /custom-connect path
-    // (previously OAuth-only). Mirrors ShopifySameShopGuardTest's OAuth coverage.
-    // -----------------------------------------------------------------------
-    @Test @Order(24)
-    void sameShopGuard_existingStoreSameShop_allowed_updatesInPlace_noSecondRow() {
-        doCustomConnect(SHOP_DOMAIN, CLIENT_ID, CLIENT_SECRET);
-        UUID firstStoreId = jdbc.queryForObject(
-            "SELECT id FROM stores WHERE tenant_id = ? AND shop_domain = ?",
-            UUID.class, ownerTenantId, SHOP_DOMAIN);
-
-        // Re-submit the SAME shop_domain — the legitimate custom_app_cc reconnect /
-        // re-exchange case (wizard step 10 resubmitted after needs_reauth, say).
-        var resp = doCustomConnect(SHOP_DOMAIN, CLIENT_ID, CLIENT_SECRET);
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
-
-        Integer totalRows = jdbc.queryForObject(
-            "SELECT COUNT(*) FROM stores WHERE tenant_id = ?", Integer.class, ownerTenantId);
-        assertThat(totalRows).as("same-shop resubmit updates in place, no second row").isEqualTo(1);
-
-        UUID secondStoreId = jdbc.queryForObject(
-            "SELECT id FROM stores WHERE tenant_id = ? AND shop_domain = ?",
-            UUID.class, ownerTenantId, SHOP_DOMAIN);
-        assertThat(secondStoreId).isEqualTo(firstStoreId);
-    }
-
-    @Test @Order(25)
-    void sameShopGuard_existingStoreDifferentShop_rejected409_noSecondRow() {
-        doCustomConnect(SHOP_DOMAIN, CLIENT_ID, CLIENT_SECRET);
-
-        String differentShop = "custom-app-cc-different.myshopify.com";
-        var resp = doCustomConnect(differentShop, CLIENT_ID, CLIENT_SECRET);
-
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(resp.getBody()).containsEntry("code", "SHOPIFY_SHOP_MISMATCH");
-
-        Integer totalRows = jdbc.queryForObject(
-            "SELECT COUNT(*) FROM stores WHERE tenant_id = ?", Integer.class, ownerTenantId);
-        assertThat(totalRows).as("mismatched shop must not create a second row").isEqualTo(1);
-
-        Integer differentShopRows = jdbc.queryForObject(
-            "SELECT COUNT(*) FROM stores WHERE shop_domain = ?", Integer.class, differentShop);
-        assertThat(differentShopRows).isEqualTo(0);
-    }
-
-    @Test @Order(26)
-    void sameShopGuard_noExistingStore_allowsAnyShop() {
-        // No prior doCustomConnect() call in this test — fresh tenant-equivalent state
-        // (AfterEach cleans owner stores after every test).
-        var resp = doCustomConnect(SHOP_DOMAIN, CLIENT_ID, CLIENT_SECRET);
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
-    }
-
-    // -----------------------------------------------------------------------
-    // FR-3.1 follow-up (b variant) — needs_reauth is an ACTIVE status (not disconnected):
-    // a different shop must still be rejected, same as 'connected'.
-    // -----------------------------------------------------------------------
-    @Test @Order(27)
-    void sameShopGuard_existingNeedsReauthRow_differentShop_rejected409() {
-        doCustomConnect(SHOP_DOMAIN, CLIENT_ID, CLIENT_SECRET);
-        jdbc.update("UPDATE stores SET status = 'needs_reauth' WHERE tenant_id = ? AND shop_domain = ?",
-            ownerTenantId, SHOP_DOMAIN);
-
-        String differentShop = "custom-app-cc-needsreauth-different.myshopify.com";
-        var resp = doCustomConnect(differentShop, CLIENT_ID, CLIENT_SECRET);
-
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(resp.getBody()).containsEntry("code", "SHOPIFY_SHOP_MISMATCH");
-
-        Integer differentShopRows = jdbc.queryForObject(
-            "SELECT COUNT(*) FROM stores WHERE shop_domain = ?", Integer.class, differentShop);
-        assertThat(differentShopRows).isEqualTo(0);
-    }
-
-    // -----------------------------------------------------------------------
-    // Shop binding rule on the custom-app path (review mode S1, 2026-10-03 — reverses the
-    // FR-3.1 follow-up's disconnect-then-switch): a real tenant whose only row is
-    // status='disconnected' may NOT connect a different shop — 409 naming the linked shop,
-    // no second row. A store switch for a real merchant is a manual ops script, on request.
-    // -----------------------------------------------------------------------
-    @Test @Order(28)
-    void sameShopGuard_onlyDisconnectedRow_differentShop_rejected409() {
-        doCustomConnect(SHOP_DOMAIN, CLIENT_ID, CLIENT_SECRET);
-        jdbc.update("UPDATE stores SET status = 'disconnected' WHERE tenant_id = ? AND shop_domain = ?",
-            ownerTenantId, SHOP_DOMAIN);
-
-        String newShop = "custom-app-cc-switched.myshopify.com";
-        var resp = doCustomConnect(newShop, CLIENT_ID, CLIENT_SECRET);
-
-        assertThat(resp.getStatusCode())
-            .as("a disconnected row still binds a real tenant to its shop")
-            .isEqualTo(HttpStatus.CONFLICT);
-        assertThat(resp.getBody()).containsEntry("code", "SHOPIFY_SHOP_MISMATCH");
-        assertThat((String) resp.getBody().get("message_en")).contains(SHOP_DOMAIN);
-
-        Integer totalRows = jdbc.queryForObject(
-            "SELECT COUNT(*) FROM stores WHERE tenant_id = ?", Integer.class, ownerTenantId);
-        assertThat(totalRows).as("no second row for the other shop").isEqualTo(1);
-
-        Integer newShopRows = jdbc.queryForObject(
-            "SELECT COUNT(*) FROM stores WHERE shop_domain = ?", Integer.class, newShop);
-        assertThat(newShopRows).isEqualTo(0);
-    }
-
-    // -----------------------------------------------------------------------
-    // FR-3.1 follow-up (d variant) — same shop_domain re-submit is allowed regardless of
-    // the existing row's status, including disconnected and needs_reauth (not just
-    // 'connected', already covered by sameShopGuard_existingStoreSameShop_allowed...).
-    // -----------------------------------------------------------------------
-    @Test @Order(29)
-    void sameShopGuard_sameShopResubmit_allowedAtDisconnectedOrNeedsReauthStatus() {
-        doCustomConnect(SHOP_DOMAIN, CLIENT_ID, CLIENT_SECRET);
-
-        jdbc.update("UPDATE stores SET status = 'disconnected' WHERE tenant_id = ? AND shop_domain = ?",
-            ownerTenantId, SHOP_DOMAIN);
-        var respDisconnected = doCustomConnect(SHOP_DOMAIN, CLIENT_ID, CLIENT_SECRET);
-        assertThat(respDisconnected.getStatusCode())
-            .as("same-shop resubmit allowed while the row is disconnected").isEqualTo(HttpStatus.ACCEPTED);
-
-        jdbc.update("UPDATE stores SET status = 'needs_reauth' WHERE tenant_id = ? AND shop_domain = ?",
-            ownerTenantId, SHOP_DOMAIN);
-        var respNeedsReauth = doCustomConnect(SHOP_DOMAIN, CLIENT_ID, CLIENT_SECRET);
-        assertThat(respNeedsReauth.getStatusCode())
-            .as("same-shop resubmit allowed while the row is needs_reauth").isEqualTo(HttpStatus.ACCEPTED);
-
-        Integer totalRows = jdbc.queryForObject(
-            "SELECT COUNT(*) FROM stores WHERE tenant_id = ?", Integer.class, ownerTenantId);
-        assertThat(totalRows).as("same-shop resubmits never create a second row").isEqualTo(1);
-    }
-
-    // -----------------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------------
 
     private String base() { return "http://localhost:" + port; }
 
-    @SuppressWarnings("unchecked")
-    private ResponseEntity<Map> doCustomConnect(String shopDomain, String clientId, String clientSecret) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setBearerAuth(ownerToken);
-        headers.setContentType(MediaType.APPLICATION_JSON);
-
-        Map<String, String> body = new LinkedHashMap<>();
-        body.put("shopDomain",   shopDomain);
-        body.put("clientId",     clientId);
-        body.put("clientSecret", clientSecret);
-
-        return rest.exchange(
-            base() + "/api/v1/shopify/custom-connect",
-            HttpMethod.POST, new HttpEntity<>(body, headers), Map.class);
+    /**
+     * One connected custom_app_cc store for the owner's tenant, as the (removed, 2.3.1) /custom-connect left it:
+     * encrypted token + client id + secret, no refresh token. The 5 prod CC stores keep running on these rows.
+     */
+    private UUID insertCcStore() {
+        UUID storeId = UUID.randomUUID();
+        jdbc.update("INSERT INTO stores (id, tenant_id, shop_domain, platform, access_token_encrypted, " +
+            "access_token_expires_at, status, import_status, connection_type, client_id_encrypted, " +
+            "api_secret_encrypted, access_token_scopes) " +
+            "VALUES (?, ?, ?, 'shopify', ?, now() + interval '1 day', 'connected', 'pending', 'custom_app_cc', ?, ?, ?)",
+            storeId, ownerTenantId, SHOP_DOMAIN, encryptionService.encrypt(ACCESS_TOKEN),
+            encryptionService.encrypt(CLIENT_ID), encryptionService.encrypt(CLIENT_SECRET), DEFAULT_GRANTED_SCOPES);
+        return storeId;
     }
 
     private ResponseEntity<Void> postWebhook(String topic, String shop,

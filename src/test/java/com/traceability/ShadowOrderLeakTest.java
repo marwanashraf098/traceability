@@ -552,10 +552,8 @@ class ShadowOrderLeakTest {
                 "POST /api/v1/shopify/backfill-product-images", "POST /api/v1/shopify/webhooks/reprocess")) {
             reg(k, skip(R_OPS));
         }
-        reg("POST /api/v1/shopify/custom-connect",       skip(R_IDENTITY));
         reg("POST /api/v1/shopify/oauth/initiate",       skip(R_IDENTITY));
         reg("POST /api/v1/shopify/custom-app-deletion/confirm", skip(R_CONFIG));
-        reg("POST /api/v1/shopify/resolve-store",        skip(R_IDENTITY));
         reg("POST /api/v1/shopify/pending-link/preview", skip(R_IDENTITY));
         reg("POST /api/v1/shopify/pending-link/confirm", skip(R_IDENTITY));
 

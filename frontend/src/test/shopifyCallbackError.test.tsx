@@ -116,8 +116,8 @@ describe('ShopifyConnectionCard — shopify_error from the OAuth redirect', () =
   test('no param → no message', async () => {
     renderAt('?tab=connections')
 
-    // Card rendered (connect form visible) with no callback alert.
-    await screen.findByPlaceholderText('yourstore.myshopify.com or your Shopify admin link')
+    // Card rendered (Install from the Shopify App Store — no shop input since 2.3.1) with no callback alert.
+    await screen.findByTestId('shopify-install')
     expect(screen.queryByText(GENERIC)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull()
   })

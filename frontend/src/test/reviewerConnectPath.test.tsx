@@ -5,18 +5,16 @@ import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
 import i18next from 'i18next'
 import en from '../locales/en.json'
-import { renderWithProviders } from './renderWithProviders'
 import * as api from '../api'
 import { setAccessToken, clearAccessToken } from '../auth'
 import { RequireAuth } from '../App'
 import Login from '../pages/Login'
 import { returnPath } from '../pages/loginReturnPath'
 import { StationProvider } from '../components/StationProvider'
-import ConnectionsTab from '../pages/settings/ConnectionsTab'
 
 /**
- * Review mode S7, fix A — signing in comes back to the page RequireAuth sent us from, and the
- * Shopify card prefills the connect form from ?shop= (a *.myshopify.com domain only). (The embedded
+ * Review mode S7, fix A — signing in comes back to the page RequireAuth sent us from. (The ?shop= prefill of the
+ * Shopify connect form was removed with App Store requirement 2.3.1 — no typed shop anywhere. The embedded
  * "not connected" card's deep link here was replaced by Build D's pending link —
  * embeddedOnboarding.test.tsx / connectShopify.test.tsx.)
  */
@@ -92,39 +90,5 @@ describe('login returns to where RequireAuth sent it from', () => {
     await user.type(container.querySelector('input[type="password"]')!, 'pw-test-123456')
     await user.click(screen.getByRole('button', { name: 'Sign in' }))
     await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(target))
-  })
-})
-
-// ── the Shopify card prefill ──────────────────────────────────────────────────
-
-function disconnected(): api.ConnectionsStatus {
-  return {
-    shopify: { connected: false, storeId: null, shopDomain: null, connectionType: null, status: 'disconnected',
-      importStatus: null, lastSyncAt: null },
-    bosta: { connected: false, businessName: null, pickupMode: null, awbFormat: null, awbLang: null },
-    customAppAvailable: false, oauthAvailable: false,
-    shopifySetup: { appUrl: 'http://localhost:5173', redirectUrl: 'http://localhost:8080/auth/shopify/callback',
-      webhookApiVersion: '2026-04', scopes: ['read_products', 'read_orders'] },
-  } as api.ConnectionsStatus
-}
-
-describe('Shopify card prefill from ?shop=', () => {
-  beforeEach(() => {
-    setAccessToken('h.' + btoa(JSON.stringify({ role: 'owner', tenant: 't' })) + '.s')
-    vi.mocked(api.getConnections).mockResolvedValue(disconnected())
-    vi.mocked(api.listLocations).mockResolvedValue([])
-  })
-
-  test('a *.myshopify.com shop is prefilled into the connect form', async () => {
-    renderWithProviders(<ConnectionsTab readOnly={false} />,
-      { initialEntries: ['/settings?tab=connections&shop=Review-Store.myshopify.com'] })
-    expect(await screen.findByDisplayValue('review-store.myshopify.com')).toBeInTheDocument()
-  })
-
-  test('anything else is ignored', async () => {
-    renderWithProviders(<ConnectionsTab readOnly={false} />,
-      { initialEntries: ['/settings?tab=connections&shop=evil.example.com'] })
-    const input = await screen.findByLabelText('Store address or Shopify admin link')
-    expect(input).toHaveValue('')
   })
 })
