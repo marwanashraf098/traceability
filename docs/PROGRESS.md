@@ -4,39 +4,15 @@
 
 ## Current state
 
-**App review 2.3.1 (+2.3.4) — reinstall relinks, no typed shop domain: BUILT on `fix/shopify-reinstall-no-domain` (2026-12-03), NOT MERGED, NOT DEPLOYED.**
-- Cause (Step 0): `app/uninstalled` and the Disconnect button both wrote `status = 'disconnected'`. The token exchange refused every disconnected row with 409, which showed the embedded pause card. A review (simulated) tenant's disconnected row is hidden by /connections, so the card fell back to "Find your store" (the domain input). The onboarding gate's step 1 was the same input.
-- **V266** adds `stores.disconnect_reason` (`user_pause` | `app_uninstalled` | NULL = pause), `disconnected_at` and `reconnected_at`, with two CHECKs (the reason has to be one of the allowed values, and it only sits on a disconnected row) and an INVOKER trigger `stores_disconnect_reason_sync`. For ANY writer, the trigger clears the reason / disconnected_at on a row that isn't disconnected, and stamps reconnected_at when a row leaves 'disconnected'. Why: test fixtures and hatch #13 set only the status, and broke the CHECK.
-  - The backfill marks only rows it can prove were uninstalled: OAuth, the latest app/uninstalled processed (no error, not superseded), and nothing after it (no business webhook, no import, no OAuth upgrade). Expected on prod: j90uuk-yz only.
-  - Run `scripts/ops/2026-12-03-disconnect-reason-backfill-check.sql` before deploying.
-- Writers:
-  - Disconnect button → `user_pause`. app/uninstalled → `app_uninstalled`.
-  - Late-uninstall guard: an app/uninstalled whose event time is before `reconnected_at` is skipped (superseded). Event time = `LEAST(COALESCE(triggered_at, received_at), received_at)`.
-  - X-Shopify-Triggered-At is now stored on every webhook (`shopify_webhook_events.triggered_at`, V266; unreadable → NULL, never refused). A Shopify retry of an old uninstall keeps its old Triggered-At, so it is skipped too (r11). The shop/redact check uses the same event time. Events stored before V266 have no triggered_at and fall back to received_at.
-- Token exchange relinks an `app_uninstalled` OAuth row:
-  - The tenant comes only from the hatch. ShopifySameShopGuard still applies, so a review tenant can never relink a different shop while another is connected.
-  - The relink sets `reconnected_at`, clears the reason, sets import pending, and enqueues import + webhooks.
-  - Pause / NULL / custom_app rows behave as before (409).
-- shop/redact for a shop relinked after the uninstall it answers: skipped, superseded, WARN log, and an email to `TRACED_WATCHDOG_ALERT_EMAILS` (`ShopifyReinstallAlerter`). Nothing is erased. customers/* topics are unchanged.
-- Removed:
-  - StoreFinder (+ guide, storeAddress), `POST /shopify/resolve-store`, `POST /shopify/custom-connect`, SetupWizard
-  - `/connections`' `customAppAvailable` / `shopifySetup`, `CUSTOM_APP_CONNECT_ENABLED`, the `?shop=` prefill
-- Kept (the 5 custom_app_cc stores still use them): CC re-exchange, the per-store HMAC fallback, refresh-cc-scopes, the upgrade banner, Build C upgrade, LegacyWebhookCleanup.
-- `/oauth/initiate` reconnects only the tenant's bound shop, read on the server.
-  - A client `shop` that differs → 409 SHOPIFY_SHOP_MISMATCH.
-  - No bound store (including a review tenant whose rows are all disconnected) → 409 NO_LINKED_STORE.
-- Screens:
-  - Bound tenant → one-click reconnect.
-  - Otherwise "Install from the Shopify App Store" (new env `SHOPIFY_APP_STORE_LISTING_URL`; unset = no button, copy only), in both the card and gate step 1. Gate step 1 adds "you'll come back here after approving in Shopify".
-  - The embedded pause card links to `/settings?tab=connections`.
-  - Help article connect-shopify (EN + AR) is rewritten.
-- Tests:
-  - New: `ShopifyReinstallRelinkTest` r1–r10, `V266DisconnectReasonBackfillTest`, `shopifyInstallNoDomain.test.tsx` n1–n8. All revert-checked.
-  - Existing tests that need approval to change or delete are listed in the session report.
-- Deploy:
-  - Set `SHOPIFY_APP_STORE_LISTING_URL` (the App Store listing URL).
-  - Remove `CUSTOM_APP_CONNECT_ENABLED`.
-  - Run the backfill check script first.
+**Shopify 2.3.1 — no typed shop domain + reinstall relink: MERGED + DEPLOYED (2026-12-04).** PR #14 (ea2acf34, V266 `store_disconnect_reason`) + PR #15 (c5113c65, embedded: token exchange first). Rules: CLAUDE.md "No typed shop domain anywhere" + "Stores disconnect model".
+- Prod: V266 applied 16:34; env `SHOPIFY_APP_STORE_LISTING_URL=https://apps.shopify.com/trace-1` set, `CUSTOM_APP_CONNECT_ENABLED` removed. Backfill marked only j90uuk-yz `app_uninstalled`; connected stores untouched (51 oauth + 5 custom_app_cc). X-Shopify-Triggered-At captured on every webhook since the deploy.
+- Live test (testmagiclink.myshopify.com, two cycles): uninstall 17:08:21 → auto-relink 17:08:38 → import done 17:08:44; uninstall 17:10:31 → reinstall from the listing → relink 17:10:53 → import done 17:10:58. Embedded opened straight on Connected (no "not linked" banner, no Traced visit); while uninstalled, Traced Connections showed a one-click Reconnect with no text input. Proof video recorded; Marawan submits it in Partners.
+- Follow-ups open:
+  - a) Billing: undo an uninstall-scheduled cancel on reinstall (`cancel_source = shopify_uninstall`) — built in S7a (V268), pending Marawan's OK.
+  - b) Test order on testmagiclink to confirm orders/create webhooks resume after a reinstall — not done yet.
+  - c) Shopify install screen warns "Traced doesn't support market-driven shipping" — needs its own ticket + investigation.
+  - d) Test fixtures pinned to absolute dates near a time window (Shadow-fix sweep, 2026-12-04): ShopifyShadowOrdersTest + ExchangeMultiIngestTest fixed; still pinned (green today): ShopifyNativeReturnsMirrorTest (T0 2026-11-05), DeletedWaybillReopen(AppUser)Test / ExchangeLegAdvanceAppUserTest (raw createdAt 2026-11-12), ShopifyReturnSyncTest / ShopifyExchangeReturnSyncTest / ReturnsExpectedBackTest (30-day return-intake window), the MainReconcile* family + BazarU1aTest + TransferDamaged(OneWay)Test (30-day reconcile lookback), PaidPlansAnnouncementHttpAppUserTest (paid start 2026-12-10, signup + 14 d). PreConnectPickPack* checked: orders placed at now(), not at risk.
+- Merge order still pending: A1b (V267) → S7a (V268).
 
 **Open follow-ups (logged in ClickUp, 2026-12-01):**
 - **Bosta state 41 unmapped for EXCHANGE (type 30): DEPLOYED 2026-12-03 ~15:26 Cairo** (main includes 743f98c0 + the raw-order fix 81db4a83).
