@@ -58,6 +58,11 @@ import static org.mockito.Mockito.*;
  *   l6   pin: a piece that left and is still away is drift-skipped (unchanged behaviour)
  *   l8   the stock take's own Apply damaged never makes a piece "changed since open"
  *   c1   control: an untouched unscanned piece is written off and pushed exactly once
+ *   r4   (123ru7v3w65) a bring-back (relocate_return) piece scanned mid-count → out_of_scope ON_TRANSFER_INBOUND naming the
+ *        transfer; the transfer is received (mark sent → begin reconcile → scan back) → the re-scan is a match
+ *   r5   (123ru7v3w65) a piece on a PREPARING send-out → ON_TRANSFER_OUTBOUND; the open response warns about it
+ *   x1   (123ru7v3w65, app_user) the reason lookup and openTransfers (preview + session detail) never show another
+ *        tenant's transfer; positive control: the tenant's own is shown
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Testcontainers
@@ -412,6 +417,160 @@ class StockTakeMovedDuringCountTest {
         TenantContext.runAs(t.id(), () -> new TransactionTemplate(txm).executeWithoutResult(st ->
             ledger.transition(piece, from, to, eventType, t.owner(),
                 new TransitionContext(null, null, "MAIN".equals(location) ? t.location() : null, null, null))));
+    }
+
+    // ── r4 / r5 / x1 (123ru7v3w65: out-of-scope reasons, open transfers) ─────
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void r4_bringBackReceivedMidCount_firstScanNamesTheTransfer_reScanIsAMatch() {
+        Tenant t = tenant("r4");
+        UUID lokaminia = location(t, "Lokaminia");
+        String code = "P002243";
+        String p = tagged(t, code);
+        String out = createTransfer(t, "relocate_out", lokaminia, null);
+        scanOut(t, out, code, "scan-out");
+        post(t, "/api/v1/transfers/" + out + "/close-one-way", Map.of());
+        String ret = createTransfer(t, "relocate_return", t.location(), lokaminia);
+        scanOut(t, ret, code, "return-scan-out");
+        assertThat(status(p)).isEqualTo("out_on_transfer");
+
+        UUID session = open(t, true);
+        Map<String, Object> first = scanCode(t, session, code, "good");
+        assertThat(first).containsEntry("classification", "out_of_scope")
+            .containsEntry("reason", "ON_TRANSFER_INBOUND");
+        Map<String, Object> transfer = (Map<String, Object>) first.get("transfer");
+        assertThat(transfer).containsEntry("id", ret).containsEntry("mode", "relocate_return")
+            .containsEntry("status", "preparing").containsEntry("from", "Lokaminia")
+            .containsEntry("to", "Main Warehouse").containsEntry("canReceivePiece", false);
+        List<Map<String, Object>> warn = (List<Map<String, Object>>) call(t, HttpMethod.GET,
+            "/api/v1/stock-takes/sessions/" + session, null).get("openTransfers");
+        assertThat(warn).singleElement().satisfies(w -> assertThat(w).containsEntry("id", ret)
+            .containsEntry("direction", "inbound").containsEntry("pieceCount", 1));
+
+        post(t, "/api/v1/transfers/" + ret + "/mark-sent", Map.of());
+        post(t, "/api/v1/transfers/" + ret + "/begin-reconcile", Map.of());
+        Map<String, Object> reconciling = scanCode(t, session, code, "good");
+        assertThat(reconciling).containsEntry("reason", "ON_TRANSFER_INBOUND");
+        assertThat((Map<String, Object>) reconciling.get("transfer")).containsEntry("canReceivePiece", true);
+        Map<String, Object> back = call(t, HttpMethod.POST, "/api/v1/transfers/" + ret + "/scan-back",
+            Map.of("barcode", code, "condition", "good"));
+        assertThat(back).containsEntry("success", true);
+
+        Map<String, Object> again = scanCode(t, session, code, "good");
+        assertThat(again).as("r4: received during the count → counted on re-scan")
+            .containsEntry("classification", "match").containsEntry("alreadyScanned", true)
+            .doesNotContainKeys("reason", "transfer");
+        assertThat(call(t, HttpMethod.GET, "/api/v1/stock-takes/sessions/" + session, null))
+            .as("r4: nothing left on the way in").doesNotContainKey("openTransfers");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void r5_preparingSendOut_onTransferOutbound_andTheOpenResponseWarns() {
+        Tenant t = tenant("r5");
+        UUID showroom = location(t, "Showroom");
+        String code = "P002238";
+        tagged(t, code);
+        String rt = createTransfer(t, "round_trip", showroom, null);
+        scanOut(t, rt, code, "scan-out");
+
+        Map<String, Object> body = new HashMap<>();
+        body.put("locationId", t.location().toString());
+        body.put("scopeType", "variant_subset");
+        body.put("variantIds", List.of(t.variant().toString()));
+        Map<String, Object> opened = call(t, HttpMethod.POST, "/api/v1/stock-takes/sessions", body);
+        assertThat(opened).as("r5: opening is never blocked").containsKey("sessionId");
+        assertThat((List<Map<String, Object>>) opened.get("openTransfers")).singleElement()
+            .satisfies(w -> assertThat(w).containsEntry("id", rt).containsEntry("direction", "outbound")
+                .containsEntry("status", "preparing").containsEntry("from", "Main Warehouse")
+                .containsEntry("to", "Showroom").containsEntry("pieceCount", 1));
+
+        UUID session = UUID.fromString((String) opened.get("sessionId"));
+        Map<String, Object> s = scanCode(t, session, code, "good");
+        assertThat(s).containsEntry("classification", "out_of_scope").containsEntry("reason", "ON_TRANSFER_OUTBOUND");
+        assertThat((Map<String, Object>) s.get("transfer")).containsEntry("id", rt).containsEntry("mode", "round_trip")
+            .containsEntry("from", "Main Warehouse").containsEntry("to", "Showroom");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void x1_appUser_reasonAndOpenTransfers_neverShowAnotherTenantsTransfer() {
+        Tenant a = tenant("x1a");
+        Tenant b = tenant("x1b");
+        String aTransfer = inboundTransfer(a, "P003101");
+        String bTransfer = inboundTransfer(b, "P003101");   // the same printed code in another tenant
+
+        current = a;
+        List<Map<String, Object>> preview = (List<Map<String, Object>>) call(a, HttpMethod.GET,
+            "/api/v1/stock-takes/open-transfers", null).get("openTransfers");
+        assertThat(preview).extracting(w -> w.get("id")).as("x1: own transfer shown, never B's")
+            .containsExactly(aTransfer);
+        List<Map<String, Object>> scoped = (List<Map<String, Object>>) call(a, HttpMethod.GET,
+            "/api/v1/stock-takes/open-transfers?variantIds=" + a.variant(), null).get("openTransfers");
+        assertThat(scoped).extracting(w -> w.get("id")).containsExactly(aTransfer);
+        List<Map<String, Object>> otherScope = (List<Map<String, Object>>) call(a, HttpMethod.GET,
+            "/api/v1/stock-takes/open-transfers?variantIds=" + a.otherVariant(), null).get("openTransfers");
+        assertThat(otherScope).as("x1: a variant with nothing on the way → nothing").isEmpty();
+
+        UUID session = open(a, true);
+        assertThat((List<Map<String, Object>>) call(a, HttpMethod.GET, "/api/v1/stock-takes/sessions/" + session, null)
+            .get("openTransfers")).extracting(w -> w.get("id")).containsExactly(aTransfer);
+        Map<String, Object> s = scanCode(a, session, "P003101", "good");
+        assertThat(s).containsEntry("reason", "ON_TRANSFER_INBOUND");
+        assertThat((Map<String, Object>) s.get("transfer")).containsEntry("id", aTransfer).containsEntry("from", "Lokaminia");
+
+        current = b;
+        List<Map<String, Object>> previewB = (List<Map<String, Object>>) call(b, HttpMethod.GET,
+            "/api/v1/stock-takes/open-transfers", null).get("openTransfers");
+        assertThat(previewB).extracting(w -> w.get("id")).containsExactly(bTransfer);
+    }
+
+    /** A tagged piece of the tenant's variant at the main warehouse, available, with a printed code like P002243. */
+    private String tagged(Tenant t, String code) {
+        String id = UlidGenerator.generate();
+        owner.update("INSERT INTO pieces (id, tenant_id, variant_id, barcode, short_code, status, current_location_id) " +
+                     "VALUES (?, ?, ?, ?, ?, 'available', ?)", id, t.id(), t.variant(), "PC-" + id, code, t.location());
+        return id;
+    }
+
+    private UUID location(Tenant t, String name) {
+        UUID id = UUID.randomUUID();
+        owner.update("INSERT INTO locations (id, tenant_id, name, type, is_default, is_fulfillment) " +
+                     "VALUES (?, ?, ?, 'showroom', false, false)", id, t.id(), name);
+        return id;
+    }
+
+    private String createTransfer(Tenant t, String mode, UUID destination, UUID source) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("transferType", "other");
+        body.put("destinationLocationId", destination.toString());
+        body.put("transferMode", mode);
+        if (source != null) body.put("sourceLocationId", source.toString());
+        return (String) call(t, HttpMethod.POST, "/api/v1/transfers", body).get("id");
+    }
+
+    private void scanOut(Tenant t, String transfer, String code, String path) {
+        Map<String, Object> r = call(t, HttpMethod.POST, "/api/v1/transfers/" + transfer + "/" + path, Map.of("barcode", code));
+        assertThat(r).as(path + " " + code + " → " + r).containsEntry("success", true);
+    }
+
+    /** Moved one-way to Lokaminia, then put on a bring-back to the main warehouse (still preparing). */
+    private String inboundTransfer(Tenant t, String code) {
+        current = t;
+        UUID lokaminia = location(t, "Lokaminia");
+        tagged(t, code);
+        String out = createTransfer(t, "relocate_out", lokaminia, null);
+        scanOut(t, out, code, "scan-out");
+        post(t, "/api/v1/transfers/" + out + "/close-one-way", Map.of());
+        String ret = createTransfer(t, "relocate_return", t.location(), lokaminia);
+        scanOut(t, ret, code, "return-scan-out");
+        return ret;
+    }
+
+    private Map<String, Object> scanCode(Tenant t, UUID session, String code, String condition) {
+        return call(t, HttpMethod.POST, "/api/v1/stock-takes/sessions/" + session + "/scan",
+            Map.of("barcode", code, "condition", condition));
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────

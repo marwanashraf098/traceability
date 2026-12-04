@@ -205,6 +205,15 @@ public class StockTakeReconciliationService {
                 continue;
             }
             summary.put("reason", "lost".equals(liveStatus) ? "resurfaced_from_lost" : "out_of_scope");
+            // 123ru7v3w65: the same reason helper the scan uses ("reason" keeps its old values; this is a new key).
+            if (!"lost".equals(liveStatus)) {
+                Map<String, Object> why = StockTakeOutOfScope.reasonFor(jdbc, tenantId, sessionId, (String) row.get("piece_id"));
+                Object code = why.remove("reason");
+                if (code != null) {
+                    summary.put("outOfScopeReason", code);
+                    summary.putAll(why);
+                }
+            }
             buckets.get("unexpected_finds").add(summary);
         }
         for (Map<String, Object> row : jdbc.queryForList(RECEIVED_UNSCANNED_QUERY, sessionId, tenantId)) {

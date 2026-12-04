@@ -162,6 +162,9 @@ class RlsCoverageTest {
             "/api/v1/stock-takes/sessions",
             "/api/v1/stock-takes/sessions/{sessionId}",
             "/api/v1/stock-takes/summary",
+            // ClickUp 123ru7v3w65 — stockTakeOpenTransfers_crossTenantIsolated_withSameTenantPositiveControl below
+            // (HTTP + app_user); also StockTakeMovedDuringCountTest.x1.
+            "/api/v1/stock-takes/open-transfers",
             "/api/v1/transfers",
             "/api/v1/transfers/{transferId}",
             "/api/v1/transfers/returnable-pieces",
@@ -1166,6 +1169,110 @@ class RlsCoverageTest {
             jdbc.update("DELETE FROM users WHERE id = ?", otherUser);
             jdbc.update("DELETE FROM tenants WHERE id = ?", otherTenant);
         }
+    }
+
+    /** A send-out-and-back transfer from {@code from} that is SENT (on its way back), one piece of {@code variant} on it. */
+    private void sentRoundTrip(UUID tenant, UUID user, UUID from, UUID destination, UUID variant, UUID transfer, String pieceId, String code) {
+        jdbc.update("INSERT INTO transfers (id, tenant_id, transfer_type, destination_location_id, status, created_by) " +
+                    "VALUES (?, ?, 'other', ?, 'sent', ?)", transfer, tenant, destination, user);
+        jdbc.update("INSERT INTO pieces (id, tenant_id, variant_id, barcode, short_code, status, current_location_id) " +
+                    "VALUES (?, ?, ?, ?, ?, 'out_on_transfer', ?)", pieceId, tenant, variant, "PC-" + pieceId, code, destination);
+        UUID line = UUID.randomUUID();
+        jdbc.update("INSERT INTO transfer_lines (id, tenant_id, transfer_id, variant_id, qty_out) VALUES (?, ?, ?, ?, 1)",
+                    line, tenant, transfer, variant);
+        jdbc.update("INSERT INTO transfer_pieces (id, tenant_id, transfer_id, line_id, piece_id, from_location_id) " +
+                    "VALUES (?, ?, ?, ?, ?, ?)", UUID.randomUUID(), tenant, transfer, line, pieceId, from);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> openTransfersQuery(JdbcTemplate j, UUID tenant, UUID location) throws Exception {
+        var m = Class.forName("com.traceability.inventory.StockTakeOutOfScope").getDeclaredMethod("openTransfers",
+            JdbcTemplate.class, UUID.class, UUID.class, List.class);
+        m.setAccessible(true);
+        return (List<Map<String, Object>>) m.invoke(null, j, tenant, location, null);
+    }
+
+    @Test
+    void stockTakeOpenTransfers_crossTenantIsolated_withSameTenantPositiveControl() throws Exception {
+        // 123ru7v3w65: the open-time warning lists only the caller's own open transfers. Over HTTP (tenant A), then the
+        // query itself as app_user under RLS (A sees A's, B sees B's, A can never see B's), and on the BYPASSRLS pool
+        // the query's own tenant filter still refuses B's location for tenant A.
+        UUID otherTenant = UUID.randomUUID(), otherUser = UUID.randomUUID(), otherLoc = UUID.randomUUID(), otherAway = UUID.randomUUID();
+        UUID otherStore = UUID.randomUUID(), otherProduct = UUID.randomUUID(), otherVariant = UUID.randomUUID();
+        UUID myAway = UUID.randomUUID(), myTransfer = UUID.randomUUID(), otherTransfer = UUID.randomUUID();
+        String myPiece = "01CVGOTMINEPIECE0000000001", otherPiece = "01CVGOTOTHERPIECE000000001";
+        jdbc.update("INSERT INTO tenants (id, name) VALUES (?, 'Cov OT Other')", otherTenant);
+        jdbc.update("INSERT INTO users (id, tenant_id, name, email, password_hash, role) " +
+                    "VALUES (?, ?, 'Cov OT', 'cov-ot-other@test.com', 'hash', 'owner')", otherUser, otherTenant);
+        jdbc.update("INSERT INTO locations (id, tenant_id, name, type, is_default, is_fulfillment) " +
+                    "VALUES (?, ?, 'Cov OT Main', 'warehouse', true, true)", otherLoc, otherTenant);
+        jdbc.update("INSERT INTO locations (id, tenant_id, name, type, is_default, is_fulfillment) " +
+                    "VALUES (?, ?, 'Cov OT Other Showroom', 'showroom', false, false)", otherAway, otherTenant);
+        jdbc.update("INSERT INTO locations (id, tenant_id, name, type, is_default, is_fulfillment) " +
+                    "VALUES (?, ?, 'Cov OT Lokaminia', 'showroom', false, false)", myAway, tenantId);
+        jdbc.update("INSERT INTO stores (id, tenant_id, platform, shop_domain, status) " +
+                    "VALUES (?, ?, 'shopify', 'cov-ot-other.myshopify.com', 'disconnected')", otherStore, otherTenant);
+        jdbc.update("INSERT INTO products (id, tenant_id, store_id, external_id, title, status) " +
+                    "VALUES (?, ?, ?, 'P-CVG-OT-B', 'Other Tenant Jacket', 'active')", otherProduct, otherTenant, otherStore);
+        jdbc.update("INSERT INTO variants (id, tenant_id, product_id, external_id, title, sku) " +
+                    "VALUES (?, ?, ?, 'V-CVG-OT-B', 'M', 'CVG-OT-OTHER')", otherVariant, otherTenant, otherProduct);
+        sentRoundTrip(tenantId, ownerUserId, locationId, myAway, variantId, myTransfer, myPiece, "P932001");
+        sentRoundTrip(otherTenant, otherUser, otherLoc, otherAway, otherVariant, otherTransfer, otherPiece, "P932001");
+        try {
+            ResponseEntity<Map> resp = get("/api/v1/stock-takes/open-transfers", Map.class);
+            assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> rows = (List<Map<String, Object>>) resp.getBody().get("openTransfers");
+            assertThat(rows).extracting(r -> r.get("id")).as("same-tenant positive control; never B's transfer")
+                .containsExactly(myTransfer.toString());
+            assertThat(rows.get(0)).containsEntry("direction", "inbound").containsEntry("pieceCount", 1)
+                .containsEntry("from", "Cov OT Lokaminia");
+            assertThat(get("/api/v1/stock-takes/open-transfers?locationId=" + otherLoc, Map.class).getStatusCode())
+                .as("another tenant's location is refused").isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+
+            assertThat(openTransfersQuery(jdbc, tenantId, otherLoc))
+                .as("BYPASSRLS pool: the query's tenant filter refuses B's location for tenant A").isEmpty();
+
+            var appDs = new com.traceability.tenancy.TenantAwareDataSource(
+                new org.springframework.jdbc.datasource.DriverManagerDataSource(POSTGRES.getJdbcUrl(), "app_user", "testpw"));
+            var appJdbc = new JdbcTemplate(appDs);
+            var tx = new org.springframework.transaction.support.TransactionTemplate(
+                new org.springframework.jdbc.datasource.DataSourceTransactionManager(appDs));
+            com.traceability.tenancy.TenantContext.set(tenantId);
+            try {
+                assertThat((List<Map<String, Object>>) tx.execute(st -> uncheckedOpenTransfers(appJdbc, tenantId, locationId))).extracting(r -> r.get("id"))
+                    .as("same-tenant positive control (app_user)").containsExactly(myTransfer);
+                assertThat((List<Map<String, Object>>) tx.execute(st -> uncheckedOpenTransfers(appJdbc, otherTenant, otherLoc)))
+                    .as("another tenant's transfer is invisible to app_user").isEmpty();
+            } finally {
+                com.traceability.tenancy.TenantContext.clear();
+            }
+            com.traceability.tenancy.TenantContext.set(otherTenant);
+            try {
+                assertThat((List<Map<String, Object>>) tx.execute(st -> uncheckedOpenTransfers(appJdbc, otherTenant, otherLoc))).extracting(r -> r.get("id"))
+                    .as("tenant B sees only B's (app_user)").containsExactly(otherTransfer);
+                assertThat((List<Map<String, Object>>) tx.execute(st -> uncheckedOpenTransfers(appJdbc, tenantId, locationId)))
+                    .as("tenant B never sees A's (app_user)").isEmpty();
+            } finally {
+                com.traceability.tenancy.TenantContext.clear();
+            }
+        } finally {
+            jdbc.update("DELETE FROM transfer_pieces WHERE transfer_id IN (?, ?)", myTransfer, otherTransfer);
+            jdbc.update("DELETE FROM transfer_lines WHERE transfer_id IN (?, ?)", myTransfer, otherTransfer);
+            jdbc.update("DELETE FROM transfers WHERE id IN (?, ?)", myTransfer, otherTransfer);
+            jdbc.update("DELETE FROM pieces WHERE id IN (?, ?)", myPiece, otherPiece);
+            jdbc.update("DELETE FROM variants WHERE id = ?", otherVariant);
+            jdbc.update("DELETE FROM products WHERE id = ?", otherProduct);
+            jdbc.update("DELETE FROM stores WHERE id = ?", otherStore);
+            jdbc.update("DELETE FROM locations WHERE id IN (?, ?, ?)", otherLoc, otherAway, myAway);
+            jdbc.update("DELETE FROM users WHERE id = ?", otherUser);
+            jdbc.update("DELETE FROM tenants WHERE id = ?", otherTenant);
+        }
+    }
+
+    private static List<Map<String, Object>> uncheckedOpenTransfers(JdbcTemplate j, UUID tenant, UUID location) {
+        try { return openTransfersQuery(j, tenant, location); }
+        catch (Exception e) { throw new IllegalStateException(e); }
     }
 
     @Test

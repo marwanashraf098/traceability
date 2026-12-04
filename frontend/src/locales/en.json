@@ -4181,6 +4181,23 @@
       "saveError": "Couldn't save the count. Try again.",
       "countLabel": "Untagged count",
       "looksLikeScan": "Looks like a scan — tap the scan bar first"
+    },
+    "outOfScope": {
+      "ON_TRANSFER_INBOUND": "On a transfer from {{from}} that hasn't been received yet. Receive the transfer, then scan again.",
+      "ON_TRANSFER_OUTBOUND": "On a transfer to {{to}} that hasn't been sent yet — not counted here.",
+      "LEFT_CUSTODY": "Recorded as {{status}} — not expected on the shelf.",
+      "WRITTEN_OFF": "Recorded as {{status}}.",
+      "MOVED_AWAY": "Moved to {{location}}.",
+      "OTHER_LOCATION": "Recorded at {{location}}, not here.",
+      "OTHER_VARIANT": "Not one of the products in this count.",
+      "openTransfer": "Open transfer"
+    },
+    "openTransfers": {
+      "title": "Some pieces in this count are on open transfers",
+      "body": "Pieces on a transfer aren't part of the count. Receive incoming transfers before you count those pieces. You can still start the count.",
+      "inbound": "Coming from {{from}} — not received yet · Pieces: {{count}}",
+      "outbound": "Going to {{to}} — not sent yet · Pieces: {{count}}",
+      "open": "Open transfer"
     }
   },
   "transfers": {

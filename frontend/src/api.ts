@@ -2204,7 +2204,32 @@ export interface StockTakeSessionDetail {
   untagged?: StockTakeUntaggedCount[]
   /** Warehouse places S5: the place being counted (present once a place sticker was scanned). */
   countingPlace?: PlaceRef
+  /** 123ru7v3w65: open transfers into / out of the location with in-scope pieces (open sessions, non-empty only). */
+  openTransfers?: StockTakeOpenTransfer[]
 }
+
+/** 123ru7v3w65 — a transfer with in-scope pieces coming INTO the count's location (not received yet) or going OUT of
+ *  it (scanned out, not sent yet). Information only: it never blocks opening a count. */
+export interface StockTakeOpenTransfer {
+  id: string
+  mode: 'round_trip' | 'relocate_out' | 'relocate_return'
+  status: 'preparing' | 'sent' | 'reconciling'
+  direction: 'inbound' | 'outbound'
+  from: string | null
+  to: string | null
+  pieceCount: number
+}
+
+/** 123ru7v3w65 — before opening: the same warning for a chosen scope (no variantIds = every variant). */
+export function previewStockTakeOpenTransfers(variantIds?: string[]) {
+  const q = variantIds && variantIds.length > 0 ? `?variantIds=${variantIds.map(encodeURIComponent).join(',')}` : ''
+  return request<{ locationId: string; openTransfers: StockTakeOpenTransfer[] }>(`/stock-takes/open-transfers${q}`)
+}
+
+/** 123ru7v3w65 — why an out_of_scope piece isn't in this count (absent when nothing fits). */
+export type StockTakeOutOfScopeReason =
+  | 'ON_TRANSFER_INBOUND' | 'ON_TRANSFER_OUTBOUND' | 'LEFT_CUSTODY' | 'WRITTEN_OFF'
+  | 'MOVED_AWAY' | 'OTHER_LOCATION' | 'OTHER_VARIANT'
 
 /** Flexible labeling slice 7 — the counting screen's row: which product to count and what was typed. Blind. */
 export interface StockTakeUntaggedCount {
@@ -2247,6 +2272,8 @@ export interface OpenStockTakeSessionResult {
   locationId: string
   scopeType: StockTakeScopeType
   piecesSnapshotted: number
+  /** 123ru7v3w65: present only when non-empty. */
+  openTransfers?: StockTakeOpenTransfer[]
 }
 
 export function openStockTakeSession(params: {
@@ -2274,6 +2301,19 @@ export interface StockTakeScanResult {
   placeRefusal?: 'UNKNOWN_STICKER' | 'PLACE_OTHER_LOCATION' | 'PLACE_ARCHIVED' | 'SCAN_SHELF_OR_BOX'
   /** S5 — a piece scanned while a place is counted: where it went (NOT_PLACED: the ledger's refusal). */
   placed?: { place: PlaceRef; outcome: 'PLACED' | 'MOVED' | 'ALREADY_HERE' | 'NOT_PLACED'; reason?: string }
+  /** 123ru7v3w65 — out_of_scope only: why, plus its context (raw status / names — the screen labels them). */
+  reason?: StockTakeOutOfScopeReason
+  pieceStatus?: string
+  locationName?: string
+  transfer?: {
+    id: string
+    mode: StockTakeOpenTransfer['mode']
+    status: StockTakeOpenTransfer['status']
+    from: string | null
+    to: string | null
+    /** S2 will offer "receive this piece" while true (the transfer is being received). Not used in S1. */
+    canReceivePiece: boolean
+  }
 }
 
 /** Q1b: which device a scan came from — decided server-side, never by the client. */

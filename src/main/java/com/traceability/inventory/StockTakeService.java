@@ -91,6 +91,25 @@ public class StockTakeService {
         out.put("locationId", locationId);
         out.put("scopeType", scopeType);
         out.put("piecesSnapshotted", snapshotted);
+        // 123ru7v3w65: open transfers into / out of the location with in-scope pieces — information only.
+        List<Map<String, Object>> openTransfers =
+            StockTakeOutOfScope.openTransfers(jdbc, tenantId, locationId, variantSubset ? variantIds : null);
+        if (!openTransfers.isEmpty()) out.put("openTransfers", openTransfers);
+        return out;
+    }
+
+    /**
+     * 123ru7v3w65: the open-time warning BEFORE a stock take is opened — open transfers into / out of the (fulfillment)
+     * location with pieces in the chosen scope (variantIds null / empty = every variant). Read-only, never refuses.
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Object> previewOpenTransfers(List<UUID> variantIds, UUID requestedLocationId) {
+        UUID tenantId = TenantContext.require();
+        UUID locationId = resolveFulfillmentLocation(tenantId, requestedLocationId);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("locationId", locationId);
+        out.put("openTransfers", StockTakeOutOfScope.openTransfers(jdbc, tenantId, locationId,
+            variantIds == null || variantIds.isEmpty() ? null : variantIds));
         return out;
     }
 
@@ -289,7 +308,13 @@ public class StockTakeService {
 
         out.put("pieceId", piece.id());
         out.put("alreadyScanned", inserted == 0);
-        out.put("classification", classify(sessionId, piece.id(), condition, piece.status()));
+        String classification = classify(sessionId, piece.id(), condition, piece.status());
+        out.put("classification", classification);
+        // 123ru7v3w65: why an out_of_scope piece isn't in this count (reason + context, absent when nothing fits).
+        // Read-only; classification values are unchanged.
+        if ("out_of_scope".equals(classification)) {
+            out.putAll(StockTakeOutOfScope.reasonFor(jdbc, tenantId, sessionId, piece.id()));
+        }
         // S5: after a place sticker, the piece is put on that place (the count above is unaffected).
         if (places) {
             Map<String, Object> placed = com.traceability.places.StockTakePlaces.placeScanned(
@@ -493,6 +518,16 @@ public class StockTakeService {
         }
         Map<String, Object> sync = loadShopifySync(sessionId, tenantId);
         row.put("shopifySync", sync);
+        // 123ru7v3w65: open transfers into / out of the location with in-scope pieces (open sessions, non-empty only).
+        if ("open".equals(row.get("status"))) {
+            List<UUID> scope = "variant_subset".equals(row.get("scopeType"))
+                ? jdbc.queryForList("SELECT variant_id FROM stock_take_scope_variants WHERE session_id = ? AND tenant_id = ?",
+                    UUID.class, sessionId, tenantId)
+                : null;
+            List<Map<String, Object>> openTransfers =
+                StockTakeOutOfScope.openTransfers(jdbc, tenantId, (UUID) row.get("locationId"), scope);
+            if (!openTransfers.isEmpty()) row.put("openTransfers", openTransfers);
+        }
         // S5: the place being counted (present only once a place sticker was scanned).
         if (com.traceability.places.Places.enabled(jdbc, tenantId)) {
             var counting = com.traceability.places.StockTakePlaces.countingPlace(jdbc, tenantId, sessionId);

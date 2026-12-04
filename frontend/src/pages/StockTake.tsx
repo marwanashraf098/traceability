@@ -6,9 +6,10 @@ import { Badge, Button, EmptyState, Input, TableSkeleton, Alert, StatCard } from
 import { useCapabilities } from '../capabilities'
 import CountOnePlaceDialog from './placecount/CountOnePlaceDialog'
 import {
-  listStockTakeSessions, openStockTakeSession, searchVariants, getStockTakeSummary,
-  StockTakeSessionSummary, StockTakeScopeType, StockTakeSummaryCounts, VariantMatch,
+  listStockTakeSessions, openStockTakeSession, searchVariants, getStockTakeSummary, previewStockTakeOpenTransfers,
+  StockTakeSessionSummary, StockTakeScopeType, StockTakeSummaryCounts, VariantMatch, StockTakeOpenTransfer,
 } from '../api'
+import { OpenTransfersNotice } from './stocktake/OpenTransfersNotice'
 import { PageTour, TourHelpButton } from '../tours/TourCard'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -248,6 +249,19 @@ function CreateSessionForm({ onCreated, onCancel }: {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // 123ru7v3w65: open transfers with pieces in the chosen scope — information only, never blocks opening.
+  const [openTransfers, setOpenTransfers] = useState<StockTakeOpenTransfer[]>([])
+  const scopeKey = scopeType === 'all' ? 'all' : selected.map(v => v.id).join(',')
+
+  useEffect(() => {
+    if (scopeType === 'variant_subset' && selected.length === 0) { setOpenTransfers([]); return }
+    let live = true
+    previewStockTakeOpenTransfers(scopeType === 'variant_subset' ? selected.map(v => v.id) : undefined)
+      .then(r => { if (live) setOpenTransfers(r.openTransfers ?? []) })
+      .catch(() => { if (live) setOpenTransfers([]) })   // a warning that can't load is simply not shown
+    return () => { live = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeKey])
 
   function doSearch(q: string) {
     setQuery(q)
@@ -360,6 +374,8 @@ function CreateSessionForm({ onCreated, onCancel }: {
             )}
           </div>
         )}
+
+        <OpenTransfersNotice transfers={openTransfers} />
 
         <div className="space-y-1.5">
           <label className="text-small text-muted">{t('stocktake.create.note')}</label>
