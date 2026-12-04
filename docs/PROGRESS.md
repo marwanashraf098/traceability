@@ -375,7 +375,7 @@ main, NOT deployed).** Step 0 (2026-12-02) found Part 1 LIVE in every write stor
 
 **Super admin A1b — admin foundation (2026-12-03; branch `feat/admin-a1b-foundation`, REBASED 2026-12-04 onto origin/main
 ea2acf34 (#14, Shopify 2.3.1 with V266__store_disconnect_reason); worktree `../traceability-admin-a1b`; MIGRATION V267 —
-V266 is on main, so no gap; V260 skipped by instruction; recheck at merge time). PUSHED, NOT MERGED, NOT DEPLOYED.** Design = Step 0 decisions 2–6, 8, 9 (approved 2026-12-03). Rollout: `docs/runbooks/admin-panel-rollout.md`.
+V266 is on main, so no gap; V260 skipped by instruction; recheck at merge time). MERGED to main (--no-ff, 2026-12-04), NOT DEPLOYED.** Design = Step 0 decisions 2–6, 8, 9 (approved 2026-12-03). Rollout: `docs/runbooks/admin-panel-rollout.md`.
 - **V267:** role `traced_admin` (NOLOGIN, NOBYPASSRLS; ops sets LOGIN + password via `scripts/ops/2026-12-03-admin-a1b-role.sql`
   with `\password` — never in SQL); tables admin_users, admin_webauthn_credentials, admin_sessions, admin_login_attempts,
   admin_enrollment_tokens, admin_audit_log — RLS + FORCE, policies TO traced_admin only, REVOKE ALL from PUBLIC / app_user /
@@ -406,6 +406,9 @@ V266 is on main, so no gap; V260 skipped by instruction; recheck at merge time).
 - **Gotcha (full suite caught it):** webauthn-server-core pulls `httpclient5` (runtime, only for its unused FIDO metadata
   downloader). On the classpath it makes Spring Boot's RestTemplateBuilder switch EVERY RestTemplate to HttpComponents
   and drop the configured read timeouts (JobServerResilienceConfigTest.r4 red). pom excludes it — never let it back in.
+- **Full suite after the rebase (4513c520, 2026-12-04):** 5,666 tests, reds = ExchangeBackfillTest (known) and
+  PortalOnDemandLookupTest.e1 (the documented P4c race; the class 3/3 green alone) — accepted by Marawan. The 6 Shadow*
+  tests were green on this run.
 - **Full suite (2026-12-04, before the rebase):** reds = MigrationVersionGuardTest (the V266 gap — green after the rebase),
   ExchangeBackfillTest (known), and ShadowPickPackTest q2/q3/q4/q6, ShadowCourierAttachTest f1,
   ShadowFulfillmentEvidenceTest c1 — the same 6 fail on clean origin/main 552c3f0a (pre-existing, not this branch; to
@@ -422,8 +425,8 @@ V266 is on main, so no gap; V260 skipped by instruction; recheck at merge time).
   deploy command; psql through a one-off postgres:16-alpine container.
 - **MERGE GATE — met 2026-12-04:** V266 (`fix/shopify-reinstall-no-domain`, #14) is on main; A1b rebased onto ea2acf34,
   MigrationVersionGuardTest green. Re-fetch right before merging (the number must still be free on main and prod).
-  **Kashier S7a must NOT take V266 or V267** — the S7a handoff said V267, which A1b holds; S7a needs V268 (or whichever
-  merges second renumbers — Marawan decides).
+  **S7a takes V268** (decided by Marawan 2026-12-04): V266 = Shopify 2.3.1, V267 = A1b; Kashier S7a's
+  V266__billing_plan_changes renumbers to V268 (and redoes its MigrationSmokeTest / NotTracedBackfillTest bumps).
 - **Next:** merge A1b (gate above) → env vars → deploy → role login → DNS → nginx 80 (already in nginx.conf) → certbot →
   merge `feat/admin-nginx-443` → git pull → one-off nginx -t → restart nginx → first founder via the CLI.
   A2: search-term hashing (decision 8) and the first read screens.
