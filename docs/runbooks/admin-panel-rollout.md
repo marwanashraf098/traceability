@@ -1,5 +1,24 @@
 # Super admin A1b — admin panel rollout (admin.tracedtech.com)
 
+**Status: DONE — deployed 2026-12-04.** Every step below was run on prod (merges d5a79222, 94e0248e, 9e72d537; V267
+applied 18:36 Cairo; first founder enrolled with 2 passkeys). Keep this as the reference for a re-run or a new
+environment.
+
+| Step | Status (2026-12-04) |
+|---|---|
+| 1. Env vars | done |
+| 2. Deploy | done — V267 18:36 Cairo (first build failed on a Maven SNAPSHOT range; fixed in 94e0248e) |
+| 3. Role login | done — can log in, no BYPASSRLS, not superuser, no tenant table, admin tables RLS forced. **`pg_read_all_stats` NOT granted** (postgres can't on Supabase) — deferred: needed only for A3 Health |
+| 4. DNS | done — `admin` → 167.233.46.223 |
+| 5. Certificate | done — expires 2027-03-04, certbot auto-renew |
+| 6. 443 block | done — merged 9e72d537, nginx -t passed, nginx restarted |
+| 7. Smoke checks | done — all as expected (below), plus `/admin.html` direct → 404 by design |
+| 8. First founder | done — enrolled with 2 passkeys, sign-in works, audit log shows the sequence |
+
+**Follow-ups (A2):**
+- HSTS is sent twice on admin.tracedtech.com (nginx and the app). Keep one.
+- `HEAD /sign-in` answers 401 while `GET /sign-in` answers 200. Allow HEAD on the panel's pages or document it.
+
 Order matters:
 1. **Env vars first** — production refuses to start without them.
 2. App deploy — V267 creates the `traced_admin` role, NOLOGIN. The same pull brings the admin port-80 nginx block.
@@ -101,9 +120,10 @@ sudo ls /etc/letsencrypt/live/admin.tracedtech.com/     # fullchain.pem privkey.
 
 Renewal uses the existing certbot.timer and its nginx-reload deploy hook. Nothing new is needed.
 
-## 6. nginx — the 443 block (branch `feat/admin-nginx-443`)
+## 6. nginx — the 443 block (merged as 9e72d537)
 
-The 443 server block is a ready commit to `deploy/nginx.conf` on branch `feat/admin-nginx-443`. Merge it **only now**:
+The 443 server block was a ready commit on branch `feat/admin-nginx-443` (merged as 9e72d537 after the certificate
+existed; the branch is deleted). In a new environment, add it **only now**:
 a 443 block whose certificate doesn't exist fails `nginx -t` for every host.
 
 ```bash

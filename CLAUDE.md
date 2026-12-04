@@ -801,6 +801,11 @@ action=… dimension=… counted=… adding=… limit=…`, refuses nothing), `T
 
 ## Pre-merge checklist
 
+- **New dependencies (or a version bump) must pass a no-cache Docker build with an empty Maven cache before merge**
+  (`docker build --no-cache` of the real Dockerfile — its jar-build stage has no `~/.m2`); the Mac's warm cache hides
+  range / repository resolution (2026-12-04: Yubico's BOM ranges resolved a Jackson SNAPSHOT on the prod build only).
+  The enforcer (`maven-enforcer-plugin`, validate phase) bans SNAPSHOT and dynamic versions: pin a range in
+  `<dependencyManagement>`, never exclude it from the rule.
 - **Any change to a shared component in `frontend/src/components/ui.tsx`:** run `npm run test:browser` (from
   `frontend/`; Vitest browser mode, Chromium + WebKit) as well as `npm test`. jsdom has no layout, so a CSS / positioning
   change there can pass every jsdom test and still break real pages — 2026-11-06: an unpositioned label around an

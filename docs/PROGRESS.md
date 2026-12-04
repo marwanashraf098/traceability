@@ -4,6 +4,22 @@
 
 ## Current state
 
+**Super admin A1b — admin panel foundation: MERGED + DEPLOYED (2026-12-04).** Merges: A1b d5a79222 (V267), prod build
+fix 94e0248e (Maven snapshot ranges → pins + enforcer), 443 block 9e72d537. admin.tracedtech.com is live with one founder.
+- Prod: V267 applied 18:36 Cairo. Role script run: traced_admin can log in, no BYPASSRLS, not superuser, no tenant table
+  readable, app_user sees no admin table, admin tables RLS forced. **`pg_read_all_stats` NOT granted** (postgres can't on
+  Supabase) — needed only for A3 Health; revisit then.
+- DNS `admin` → 167.233.46.223; Let's Encrypt cert for admin.tracedtech.com (expires 2027-03-04, certbot auto-renew);
+  nginx -t passed, nginx restarted.
+- Smoke: /sign-in GET 200 with CSP / HSTS / noindex / no-referrer; /admin-api/auth/session 401; /api/v1/me on the admin
+  host 404; /admin-api on app and returns 404; app health 200; /admin.html direct 404 (by design).
+- First founder created via the CLI; enrollment completed with 2 passkeys; sign-in works; the audit log shows the full
+  sequence.
+- Follow-ups for A2 (not now): (a) HSTS header sent twice (nginx + app) — keep one; (b) HEAD /sign-in → 401 while GET →
+  200 — allow HEAD or document it.
+- Lesson (applied): prove new dependencies with a clean no-cache Docker build (empty Maven cache); the enforcer bans
+  SNAPSHOT and dynamic versions (CLAUDE.md Pre-merge checklist).
+
 **Shopify 2.3.1 — no typed shop domain + reinstall relink: MERGED + DEPLOYED (2026-12-04).** PR #14 (ea2acf34, V266 `store_disconnect_reason`) + PR #15 (c5113c65, embedded: token exchange first). Rules: CLAUDE.md "No typed shop domain anywhere" + "Stores disconnect model".
 - Prod: V266 applied 16:34; env `SHOPIFY_APP_STORE_LISTING_URL=https://apps.shopify.com/trace-1` set, `CUSTOM_APP_CONNECT_ENABLED` removed. Backfill marked only j90uuk-yz `app_uninstalled`; connected stores untouched (51 oauth + 5 custom_app_cc). X-Shopify-Triggered-At captured on every webhook since the deploy.
 - Live test (testmagiclink.myshopify.com, two cycles): uninstall 17:08:21 → auto-relink 17:08:38 → import done 17:08:44; uninstall 17:10:31 → reinstall from the listing → relink 17:10:53 → import done 17:10:58. Embedded opened straight on Connected (no "not linked" banner, no Traced visit); while uninstalled, Traced Connections showed a one-click Reconnect with no text input. Proof video recorded; Marawan submits it in Partners.
@@ -351,7 +367,7 @@ main, NOT deployed).** Step 0 (2026-12-02) found Part 1 LIVE in every write stor
 
 **Super admin A1b — admin foundation (2026-12-03; branch `feat/admin-a1b-foundation`, REBASED 2026-12-04 onto origin/main
 ea2acf34 (#14, Shopify 2.3.1 with V266__store_disconnect_reason); worktree `../traceability-admin-a1b`; MIGRATION V267 —
-V266 is on main, so no gap; V260 skipped by instruction; recheck at merge time). MERGED to main (--no-ff, 2026-12-04), NOT DEPLOYED.** Design = Step 0 decisions 2–6, 8, 9 (approved 2026-12-03). Rollout: `docs/runbooks/admin-panel-rollout.md`.
+V266 is on main, so no gap; V260 skipped by instruction; recheck at merge time). MERGED to main as d5a79222 (--no-ff, 2026-12-04); DEPLOYED 2026-12-04 (V267 18:36 Cairo) — see Current state.** Design = Step 0 decisions 2–6, 8, 9 (approved 2026-12-03). Rollout: `docs/runbooks/admin-panel-rollout.md`.
 - **V267:** role `traced_admin` (NOLOGIN, NOBYPASSRLS; ops sets LOGIN + password via `scripts/ops/2026-12-03-admin-a1b-role.sql`
   with `\password` — never in SQL); tables admin_users, admin_webauthn_credentials, admin_sessions, admin_login_attempts,
   admin_enrollment_tokens, admin_audit_log — RLS + FORCE, policies TO traced_admin only, REVOKE ALL from PUBLIC / app_user /
@@ -403,9 +419,16 @@ V266 is on main, so no gap; V260 skipped by instruction; recheck at merge time).
   MigrationVersionGuardTest green. Re-fetch right before merging (the number must still be free on main and prod).
   **S7a takes V268** (decided by Marawan 2026-12-04): V266 = Shopify 2.3.1, V267 = A1b; Kashier S7a's
   V266__billing_plan_changes renumbers to V268 (and redoes its MigrationSmokeTest / NotTracedBackfillTest bumps).
-- **Next:** merge A1b (gate above) → env vars → deploy → role login → DNS → nginx 80 (already in nginx.conf) → certbot →
-  merge `feat/admin-nginx-443` → git pull → one-off nginx -t → restart nginx → first founder via the CLI.
-  A2: search-term hashing (decision 8) and the first read screens.
+- **Prod build fix (94e0248e):** the first prod build of d5a79222 failed in `dependency:go-offline` (empty Maven cache):
+  Yubico's webauthn-server-parent BOM manages Jackson / Guava / cbor / slf4j with version RANGES and Jackson's parent POMs
+  declare snapshot repos → jackson-databind 2.18.11-SNAPSHOT. Fix: both snapshot repo ids redeclared disabled, every
+  range pinned (Jackson / slf4j = Boot's, guava 33.8.0-jre, cbor 4.5.6 — had floated to 5.0.0-alpha2), maven-enforcer
+  requireReleaseDeps + banDynamicVersions at validate. Proven by `docker build --no-cache --platform linux/amd64`.
+- **Done 2026-12-04:** env vars → deploy → role login → DNS → certbot → 443 block (9e72d537) → nginx -t / restart →
+  smoke → first founder (2 passkeys). Branches feat/admin-a1b-foundation, feat/admin-nginx-443 and
+  fix/maven-no-snapshots deleted after merge.
+- **Next (A2):** search-term hashing (decision 8) and the first read screens; the two follow-ups in Current state
+  (double HSTS, HEAD /sign-in 401); `pg_read_all_stats` at A3 Health.
 
 **Super admin A1a — RLS + grant hardening (2026-12-02; branch `feat/admin-a1a-rls-hardening` from origin/main
 bcd1ec56, worktree `../traceability-admin-a1a`; MIGRATION V259 (V258 is the latest on origin/main; no V259 on any
