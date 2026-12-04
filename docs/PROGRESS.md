@@ -404,6 +404,13 @@ NOT DEPLOYED.** Design = Step 0 decisions 2–6, 8, 9 (approved 2026-12-03). Rol
   admin chain → h3; anyRequest permitAll → coverage a1 + a3; audit TRUNCATE trigger dropped → schema s6; GRANT DELETE
   on admin_sessions → s4; REVOKE from app_user removed → s3; FORCE dropped on admin_sessions → s2; an admin import in
   src/App.tsx → vitest isolation m1.
+- **Gotcha (full suite caught it):** webauthn-server-core pulls `httpclient5` (runtime, only for its unused FIDO metadata
+  downloader). On the classpath it makes Spring Boot's RestTemplateBuilder switch EVERY RestTemplate to HttpComponents
+  and drop the configured read timeouts (JobServerResilienceConfigTest.r4 red). pom excludes it — never let it back in.
+- **Full suite (2026-12-04):** reds = MigrationVersionGuardTest (V266 gap until V266 lands on main — clears then),
+  ExchangeBackfillTest (known), and ShadowPickPackTest q2/q3/q4/q6, ShadowCourierAttachTest f1,
+  ShadowFulfillmentEvidenceTest c1 — the same 6 fail on clean origin/main 552c3f0a (pre-existing, not this branch; to
+  investigate separately).
 - **Next:** merge (recheck the migration number), env vars → deploy → role login → DNS → nginx 80 → certbot → nginx 443 →
   first founder via the CLI. A2: search-term hashing (decision 8) and the first read screens.
 
