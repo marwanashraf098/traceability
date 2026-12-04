@@ -349,6 +349,64 @@ main, NOT deployed).** Step 0 (2026-12-02) found Part 1 LIVE in every write stor
   (read-only): expected ≈ −64 at Main for Allshades (72 E units / 32 variants on 2 Dec afternoon; brake limit ~229).
 - Out of scope: the stuck failed Part 1 claim / alert, the Allura Part 1 report-only fix, a piece_events order_id index.
 
+**Super admin A1b — admin foundation (2026-12-03; branch `feat/admin-a1b-foundation`, REBASED 2026-12-04 onto origin/main
+ea2acf34 (#14, Shopify 2.3.1 with V266__store_disconnect_reason); worktree `../traceability-admin-a1b`; MIGRATION V267 —
+V266 is on main, so no gap; V260 skipped by instruction; recheck at merge time). MERGED to main (--no-ff, 2026-12-04), NOT DEPLOYED.** Design = Step 0 decisions 2–6, 8, 9 (approved 2026-12-03). Rollout: `docs/runbooks/admin-panel-rollout.md`.
+- **V267:** role `traced_admin` (NOLOGIN, NOBYPASSRLS; ops sets LOGIN + password via `scripts/ops/2026-12-03-admin-a1b-role.sql`
+  with `\password` — never in SQL); tables admin_users, admin_webauthn_credentials, admin_sessions, admin_login_attempts,
+  admin_enrollment_tokens, admin_audit_log — RLS + FORCE, policies TO traced_admin only, REVOKE ALL from PUBLIC / app_user /
+  anon / authenticated, traced_admin SELECT + INSERT + column-level UPDATE only (no DELETE anywhere); audit log append-only
+  (trigger refuses UPDATE / DELETE / TRUNCATE even for the owner). `pg_read_all_stats` granted only when the migrating role
+  can (superuser or ADMIN OPTION) — otherwise a NOTICE and the ops script grants it (checked: V267 runs clean as a
+  non-superuser CREATEROLE role on postgres:16).
+- **Backend (`com.traceability.admin`):** AdminSettings (5 required env vars, production guard), AdminDb (lazy 2-conn pool),
+  AdminSecurityConfig (@Order(1) chain), AdminHostFilter (Host / Origin / X-Admin-CSRF), AdminSessionFilter, AdminSessions,
+  AdminLoginService (password → passkey, lockout, new-browser / new-credential email), AdminAccountService (enrollment,
+  passkeys, step-up), AdminWebAuthn (Yubico 2.10.1), AdminAudit (one writer), AdminMailer, AdminCli (create-user /
+  reset-passkeys / disable-user / list-users; `TraceabilityApplication` dispatches `admin` before Spring starts).
+  Merchant SecurityConfig: only `denyAll` for the admin paths + SPA fallback exclusion; SpaController regex excludes them.
+- **Frontend:** `frontend/src/admin/**` (sign-in, enrollment, second passkey, shell with the 10 sections — 8 "Soon", Audit log
+  = own events, Security = passkeys + sessions with revoke / log out all / step-up), `vite.admin.config.ts` →
+  `src/main/resources/admin-static/` (gitignored), `npm run build:admin`; Dockerfile + pom build it. No new npm dependency.
+- **nginx:** port-80 admin block + 404 for /admin-api, /admin-assets, /admin.html on app and returns (in nginx.conf);
+  the 443 block is a ready commit on branch `feat/admin-nginx-443` (off this branch; merged only after certbot). Both shapes `nginx -t` clean in nginx:1.27-alpine
+  (dummy certs) and routing checked against an echo upstream.
+- **Tests:** AdminSchemaTest 7, AdminFlowHttpTest 24 (software ES256 authenticator through the real relying party),
+  AdminEndpointCoverageTest 4 (found and fixed: the bare `/admin-api` path skipped the session filter), TracedEnvironmentGuardTest
+  +3 (a1–a3), vitest `src/test/admin` 12. MigrationSmokeTest → 266, NotTracedBackfillTest → 211 (approved; redone on V266 after the rebase).
+  Revert checks (each red, then restored): Host check removed → h1; Origin check removed → h2; enrollment token not
+  consumed → e2; admin lock ignored at the password step → l4; step-up window 60 min → s1; merchant JWT filter in the
+  admin chain → h3; anyRequest permitAll → coverage a1 + a3; audit TRUNCATE trigger dropped → schema s6; GRANT DELETE
+  on admin_sessions → s4; REVOKE from app_user removed → s3; FORCE dropped on admin_sessions → s2; an admin import in
+  src/App.tsx → vitest isolation m1.
+- **Gotcha (full suite caught it):** webauthn-server-core pulls `httpclient5` (runtime, only for its unused FIDO metadata
+  downloader). On the classpath it makes Spring Boot's RestTemplateBuilder switch EVERY RestTemplate to HttpComponents
+  and drop the configured read timeouts (JobServerResilienceConfigTest.r4 red). pom excludes it — never let it back in.
+- **Full suite after the rebase (4513c520, 2026-12-04):** 5,666 tests, reds = ExchangeBackfillTest (known) and
+  PortalOnDemandLookupTest.e1 (the documented P4c race; the class 3/3 green alone) — accepted by Marawan. The 6 Shadow*
+  tests were green on this run.
+- **Full suite (2026-12-04, before the rebase):** reds = MigrationVersionGuardTest (the V266 gap — green after the rebase),
+  ExchangeBackfillTest (known), and ShadowPickPackTest q2/q3/q4/q6, ShadowCourierAttachTest f1,
+  ShadowFulfillmentEvidenceTest c1 — the same 6 fail on clean origin/main 552c3f0a (pre-existing, not this branch; to
+  investigate separately).
+- **Review fixes (2026-12-04, approved review):** (1) startup safety — the admin pool opens nothing at startup
+  (`AdminDb`, no-arg HikariDataSource + initializationFailTimeout -1, 3 s connection timeout); while the role is
+  NOLOGIN or the DB is down /admin-api answers 503 ADMIN_UNAVAILABLE (`AdminSessionFilter` cookie lookup +
+  `AdminUnavailableAdvice`, admin controllers only), never 500. AdminDbUnavailableTest u0–u4 (NOLOGIN; u4 = ops runs
+  ALTER ROLE … LOGIN → answered normally without a restart), AdminDbUnreachableTest n1 (closed port),
+  NoHttpClient5GuardTest g1. Revert checks: eager getConnection in AdminDb → u0 red; advice deleted → u1 red (500);
+  filter catch removed → u2 red; pom exclusion removed → g1 red. (initializationFailTimeout -1 alone isn't load-bearing:
+  the advice also maps PoolInitializationException.) (3) the 443 block is a ready commit on `feat/admin-nginx-443`
+  (off this branch), merged only after certbot — `deploy/nginx-admin-443.conf` removed. (4) runbook uses the standard
+  deploy command; psql through a one-off postgres:16-alpine container.
+- **MERGE GATE — met 2026-12-04:** V266 (`fix/shopify-reinstall-no-domain`, #14) is on main; A1b rebased onto ea2acf34,
+  MigrationVersionGuardTest green. Re-fetch right before merging (the number must still be free on main and prod).
+  **S7a takes V268** (decided by Marawan 2026-12-04): V266 = Shopify 2.3.1, V267 = A1b; Kashier S7a's
+  V266__billing_plan_changes renumbers to V268 (and redoes its MigrationSmokeTest / NotTracedBackfillTest bumps).
+- **Next:** merge A1b (gate above) → env vars → deploy → role login → DNS → nginx 80 (already in nginx.conf) → certbot →
+  merge `feat/admin-nginx-443` → git pull → one-off nginx -t → restart nginx → first founder via the CLI.
+  A2: search-term hashing (decision 8) and the first read screens.
+
 **Super admin A1a — RLS + grant hardening (2026-12-02; branch `feat/admin-a1a-rls-hardening` from origin/main
 bcd1ec56, worktree `../traceability-admin-a1a`; MIGRATION V259 (V258 is the latest on origin/main; no V259 on any
 branch); MERGED to main as 2b093f19 (branch head 504a625e); **DEPLOYED 2026-12-02** — Flyway applied V259 at

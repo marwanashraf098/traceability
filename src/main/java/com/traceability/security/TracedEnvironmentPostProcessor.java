@@ -27,6 +27,8 @@ import java.util.regex.Pattern;
  *       {@code APP_DB_PASSWORD} / {@code FLYWAY_DB_PASSWORD} (dev default {@code postgres}; a non-default
  *       {@code password=} in the JDBC URL also counts). The message names the variable and the reason, never
  *       the value.</li>
+ *   <li>refuses to start without the admin panel's five settings ({@code ADMIN_*}, Super admin A1b —
+ *       {@code AdminSettings.problems}).</li>
  *   <li>{@code com.traceability} logs at INFO (application.yml says DEBUG, which stays for local). Added after
  *       the OS environment, so an explicit {@code LOGGING_LEVEL_COM_TRACEABILITY} still wins.</li>
  * </ul>
@@ -91,6 +93,9 @@ public class TracedEnvironmentPostProcessor implements EnvironmentPostProcessor,
                 env.getProperty("spring.datasource.password"), env.getProperty("spring.datasource.url"));
         dbPassword(problems, "FLYWAY_DB_PASSWORD",
                 env.getProperty("spring.flyway.password"), env.getProperty("spring.flyway.url"));
+        // Super admin A1b: ADMIN_DB_PASSWORD, ADMIN_SESSION_PEPPER, ADMIN_WEBAUTHN_RP_ID, ADMIN_WEBAUTHN_ORIGIN and
+        // ADMIN_HOST have no default and are required in production (locally, unset = the admin panel is off).
+        problems.addAll(com.traceability.admin.AdminSettings.from(env).problems());
         return problems;
     }
 

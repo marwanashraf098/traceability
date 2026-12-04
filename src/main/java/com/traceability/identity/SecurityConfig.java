@@ -93,6 +93,10 @@ public class SecurityConfig {
                 //             request that was already authorized on its REQUEST dispatch; the
                 //             JWT filter doesn't re-run there, so re-checking would deny it.
                 .dispatcherTypeMatchers(DispatcherType.FORWARD, DispatcherType.ERROR, DispatcherType.ASYNC).permitAll()
+                // Super admin A1b — the admin surface belongs to AdminSecurityConfig's chain (@Order(1), matched first).
+                // Belt and braces: should a request for it ever reach this chain, it is refused, never the SPA.
+                .requestMatchers("/admin-api", "/admin-api/**", "/admin-assets", "/admin-assets/**", "/admin.html")
+                    .denyAll()
                 // Static assets + SPA entry points — always public, no auth.
                 // /assets/** covers all Vite-hashed bundles (.js, .css).
                 // These have dots in their names so the SPA fallback matcher below
@@ -159,6 +163,8 @@ public class SecurityConfig {
                     String ctx = req.getContextPath();
                     if (!ctx.isEmpty()) p = p.substring(ctx.length());
                     return !p.startsWith("/api/")
+                        && !p.startsWith("/admin-api")
+                        && !p.startsWith("/admin-assets")
                         && !p.startsWith("/auth/")
                         && !p.startsWith("/webhooks/")
                         && !p.startsWith("/actuator/")

@@ -24,6 +24,9 @@ ARG VITE_CALENDLY_SETUP_URL
 ENV VITE_CALENDLY_SETUP_URL=$VITE_CALENDLY_SETUP_URL
 RUN npm run build --prefix frontend
 # Output now at /app/src/main/resources/static/
+# Super admin A1b: the admin panel's own bundle (frontend/vite.admin.config.ts, root src/admin/) →
+# /app/src/main/resources/admin-static/ — served only on ADMIN_HOST by AdminAssetController, never by the static handler.
+RUN npm run build:admin --prefix frontend
 
 
 # ── Stage 2: Build the Spring Boot fat JAR ───────────────────────────────────
@@ -40,6 +43,7 @@ RUN mvn -q dependency:go-offline -Dskip.frontend=true
 COPY src/ ./src/
 # Overwrite the (empty) static dir with the Vite build output from stage 1
 COPY --from=frontend-build /app/src/main/resources/static ./src/main/resources/static
+COPY --from=frontend-build /app/src/main/resources/admin-static ./src/main/resources/admin-static
 
 RUN mvn -q package -DskipTests -Dskip.frontend=true
 
