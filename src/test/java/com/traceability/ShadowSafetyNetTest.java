@@ -116,7 +116,13 @@ class ShadowSafetyNetTest {
     ShopifyShadowOrders shadows;
 
     static final AtomicLong IDS = new AtomicLong(86_000_000_000_000L);
-    static final Instant APPROVED = Instant.parse("2026-11-04T09:30:00Z");
+    /**
+     * The returns' approval time = the shadow orders' placed_at. RELATIVE to now (3 days ago, the age these tests were
+     * written at): the Pick &amp; Pack queue only lists orders placed within shopify.import.lookback-days (30,
+     * FulfillService.PICKABLE_LOOKBACK_CLAUSE — compared with the database's now()), so a pinned date aged every shadow
+     * out of the queue on 2026-12-04.
+     */
+    static final Instant APPROVED = Instant.now().minus(java.time.Duration.ofDays(3)).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
     static final String WAITING = "shopify_exchange_still_waiting";
 
     @BeforeAll
@@ -394,8 +400,8 @@ class ShadowSafetyNetTest {
         Shop s = new Shop("W1");
         s.unexplained1009();
         assertThat(s.shadow()).containsEntry("state", "live");
-        // Pinned to the detector's clock (the database's now()), not the fixture's fixed APPROVED date —
-        // otherwise this check fails on every run more than 7 days after 2026-11-04.
+        // Pinned to the detector's clock (the database's now()), set explicitly here rather than relying on the
+        // fixture's APPROVED age (3 days) — the 7-day boundary is what this test is about.
         s.approvedDaysAgo(6);
         assertThat(s.alerts()).as("not before 7 days").isEmpty();
         s.approvedDaysAgo(8);

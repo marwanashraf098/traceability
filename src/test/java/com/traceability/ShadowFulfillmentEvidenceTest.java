@@ -99,7 +99,13 @@ class ShadowFulfillmentEvidenceTest {
     ShopifyShadowOrders shadows;
 
     static final AtomicLong IDS = new AtomicLong(83_000_000_000_000L);
-    static final Instant APPROVED = Instant.parse("2026-11-04T09:30:00Z");
+    /**
+     * The returns' approval time = the shadow orders' placed_at. RELATIVE to now (3 days ago, the age these tests were
+     * written at): the Pick &amp; Pack queue only lists orders placed within shopify.import.lookback-days (30,
+     * FulfillService.PICKABLE_LOOKBACK_CLAUSE — compared with the database's now()), so a pinned date aged every shadow
+     * out of the queue on 2026-12-04.
+     */
+    static final Instant APPROVED = Instant.now().minus(java.time.Duration.ofDays(3)).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
     static final String ALERT = "shopify_exchange_shipped_in_shopify";
 
     @BeforeAll
