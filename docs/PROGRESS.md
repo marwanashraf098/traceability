@@ -394,7 +394,7 @@ NOT DEPLOYED.** Design = Step 0 decisions 2–6, 8, 9 (approved 2026-12-03). Rol
   = own events, Security = passkeys + sessions with revoke / log out all / step-up), `vite.admin.config.ts` →
   `src/main/resources/admin-static/` (gitignored), `npm run build:admin`; Dockerfile + pom build it. No new npm dependency.
 - **nginx:** port-80 admin block + 404 for /admin-api, /admin-assets, /admin.html on app and returns (in nginx.conf);
-  the 443 block is `deploy/nginx-admin-443.conf` (paste after certbot). Both shapes `nginx -t` clean in nginx:1.27-alpine
+  the 443 block is a ready commit on branch `feat/admin-nginx-443` (off this branch; merged only after certbot). Both shapes `nginx -t` clean in nginx:1.27-alpine
   (dummy certs) and routing checked against an echo upstream.
 - **Tests:** AdminSchemaTest 7, AdminFlowHttpTest 24 (software ES256 authenticator through the real relying party),
   AdminEndpointCoverageTest 4 (found and fixed: the bare `/admin-api` path skipped the session filter), TracedEnvironmentGuardTest
@@ -411,8 +411,22 @@ NOT DEPLOYED.** Design = Step 0 decisions 2–6, 8, 9 (approved 2026-12-03). Rol
   ExchangeBackfillTest (known), and ShadowPickPackTest q2/q3/q4/q6, ShadowCourierAttachTest f1,
   ShadowFulfillmentEvidenceTest c1 — the same 6 fail on clean origin/main 552c3f0a (pre-existing, not this branch; to
   investigate separately).
-- **Next:** merge (recheck the migration number), env vars → deploy → role login → DNS → nginx 80 → certbot → nginx 443 →
-  first founder via the CLI. A2: search-term hashing (decision 8) and the first read screens.
+- **Review fixes (2026-12-04, approved review):** (1) startup safety — the admin pool opens nothing at startup
+  (`AdminDb`, no-arg HikariDataSource + initializationFailTimeout -1, 3 s connection timeout); while the role is
+  NOLOGIN or the DB is down /admin-api answers 503 ADMIN_UNAVAILABLE (`AdminSessionFilter` cookie lookup +
+  `AdminUnavailableAdvice`, admin controllers only), never 500. AdminDbUnavailableTest u0–u4 (NOLOGIN; u4 = ops runs
+  ALTER ROLE … LOGIN → answered normally without a restart), AdminDbUnreachableTest n1 (closed port),
+  NoHttpClient5GuardTest g1. Revert checks: eager getConnection in AdminDb → u0 red; advice deleted → u1 red (500);
+  filter catch removed → u2 red; pom exclusion removed → g1 red. (initializationFailTimeout -1 alone isn't load-bearing:
+  the advice also maps PoolInitializationException.) (3) the 443 block is a ready commit on `feat/admin-nginx-443`
+  (off this branch), merged only after certbot — `deploy/nginx-admin-443.conf` removed. (4) runbook uses the standard
+  deploy command; psql through a one-off postgres:16-alpine container.
+- **MERGE GATE:** do NOT merge until a V266 is on origin/main (MigrationVersionGuardTest green on the merge); if the
+  number below V267 is still a gap at merge time, renumber instead. V266 belongs to `fix/shopify-reinstall-no-domain`
+  (V266__store_disconnect_reason) — Kashier S7a must NOT keep V266 (its V266__billing_plan_changes must renumber).
+- **Next:** merge A1b (gate above) → env vars → deploy → role login → DNS → nginx 80 (already in nginx.conf) → certbot →
+  merge `feat/admin-nginx-443` → git pull → one-off nginx -t → restart nginx → first founder via the CLI.
+  A2: search-term hashing (decision 8) and the first read screens.
 
 **Super admin A1a — RLS + grant hardening (2026-12-02; branch `feat/admin-a1a-rls-hardening` from origin/main
 bcd1ec56, worktree `../traceability-admin-a1a`; MIGRATION V259 (V258 is the latest on origin/main; no V259 on any
