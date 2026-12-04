@@ -3,7 +3,7 @@ import { useState } from 'react'
 // ── Copy-to-clipboard button ──────────────────────────────────────────────────
 //
 // Shared by BostaCard's webhook-secret reveal panel (ConnectionsTab.tsx) and the
-// Shopify setup wizard's copyable config values (SetupWizard.tsx) — extracted from
+// Copyable config values (first written for the removed Shopify custom-app wizard) — extracted from
 // its original ConnectionsTab.tsx-local definition so both have one source.
 
 export async function writeToClipboard(text: string): Promise<void> {

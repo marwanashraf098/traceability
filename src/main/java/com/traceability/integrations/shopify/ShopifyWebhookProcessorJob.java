@@ -80,8 +80,58 @@ public class ShopifyWebhookProcessorJob {
     static final java.util.Set<String> ORDER_UPSERT_TOPICS = java.util.Set.of("orders/create", "orders/updated");
     static final java.util.Set<String> PRODUCT_UPSERT_TOPICS = java.util.Set.of("products/create", "products/update");
 
-    private static final String DISCONNECT_STORE =
-        "UPDATE stores SET status = 'disconnected' WHERE shop_domain = ? AND tenant_id = ?";
+    /**
+     * app/uninstalled (V266). Not the owner's pause (ShopifyDisconnectService writes 'user_pause'): an uninstall is undone
+     * by the merchant reinstalling from the App Store — the embedded app's token exchange relinks an 'app_uninstalled'
+     * OAuth row (App Store requirements 2.3.1 / 2.3.4). It overrides an earlier pause (the uninstall is the newer fact),
+     * but never an uninstall event that HAPPENED before the row's last relink: that is a late delivery of the uninstall the
+     * reinstall already answered (Shopify retries a failed delivery for up to 48 h), so it changes nothing.
+     * "Happened" = the event time (V266): Shopify's X-Shopify-Triggered-At when captured, else when it arrived — never
+     * later than its arrival: LEAST(COALESCE(triggered_at, received_at), received_at). A Shopify retry of an old uninstall
+     * keeps its old Triggered-At but gets a new received_at. Same expression in SHOP_REINSTALLED_SINCE_UNINSTALL.
+     */
+    private static final String DISCONNECT_STORE_UNINSTALLED = """
+            UPDATE stores
+               SET status = 'disconnected', disconnect_reason = 'app_uninstalled', disconnected_at = now()
+             WHERE shop_domain = ? AND tenant_id = ?
+               AND (reconnected_at IS NULL
+                    OR reconnected_at < (SELECT LEAST(COALESCE(triggered_at, received_at), received_at)
+                                          FROM shopify_webhook_events WHERE id = ?))
+            """;
+
+    /** A late app/uninstalled (it happened — Triggered-At, else received_at — before the store's last relink): marked superseded, never applied. */
+    static final String UNINSTALL_BEFORE_RELINK_REASON =
+        "stale app/uninstalled: happened before the store was relinked (reinstall) — store left connected";
+
+    /**
+     * shop/redact for a shop that reinstalled: the store row is live again and was relinked after the uninstall this
+     * redact answers (the latest app/uninstalled received before it), or no such uninstall is stored at all. Shopify's
+     * docs don't say whether a reinstall within 48 h cancels the shop/redact, so it is checked here.
+     */
+    private static final String SHOP_REINSTALLED_SINCE_UNINSTALL = """
+            SELECT EXISTS (
+              SELECT 1 FROM stores s
+              WHERE s.tenant_id = ? AND s.shop_domain = ?
+                AND s.status <> 'disconnected'
+                AND s.reconnected_at IS NOT NULL
+                AND s.reconnected_at > COALESCE(
+                      (SELECT max(LEAST(COALESCE(u.triggered_at, u.received_at), u.received_at))
+                         FROM shopify_webhook_events u
+                        WHERE u.tenant_id = s.tenant_id AND u.shop_domain = s.shop_domain
+                          AND u.topic = 'app/uninstalled'
+                          AND LEAST(COALESCE(u.triggered_at, u.received_at), u.received_at)
+                              <= (SELECT LEAST(COALESCE(triggered_at, received_at), received_at)
+                                    FROM shopify_webhook_events WHERE id = ?)),
+                      '-infinity'::timestamptz))
+            """;
+
+    static final String SHOP_REDACT_AFTER_REINSTALL_REASON =
+        "shop/redact skipped: the shop reinstalled Traced after the uninstall this redact answers — no data erased";
+
+    private ShopifyReinstallAlerter reinstallAlerter;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setReinstallAlerter(ShopifyReinstallAlerter alerter) { this.reinstallAlerter = alerter; }
 
     // GDPR (customers/redact, shop/redact, customers/data_request): the SQL lives in the privacy package —
     // CustomerRedaction (every store of customer PII, V143) and CustomerDataRequestService.
@@ -318,10 +368,10 @@ public class ShopifyWebhookProcessorJob {
             case "orders/updated" -> ingest = handleOrderUpdated(tenantId, shopDomain, payload);
             case "orders/cancelled"                 -> handleOrderCancelled(tenantId, shopDomain, payload);
             case "products/create", "products/update" -> handleProductUpsert(tenantId, shopDomain, payload);
-            case "app/uninstalled"                  -> handleAppUninstalled(tenantId, shopDomain);
+            case "app/uninstalled"                  -> { return handleAppUninstalled(tenantId, eventId, shopDomain); }
             case "customers/data_request"           -> handleDataRequest(tenantId, eventId, shopDomain, payload);
             case "customers/redact"                 -> handleCustomersRedact(tenantId, shopDomain, payload);
-            case "shop/redact"                      -> handleShopRedact(tenantId, shopDomain);
+            case "shop/redact"                      -> { return handleShopRedact(tenantId, eventId, shopDomain); }
             case "inventory_levels/update"          -> inventoryReads.onInventoryLevelUpdate(payload);
             case "inventory_items/update"           -> inventoryReads.onInventoryItemUpdate(payload);
             case "app/scopes_update"                -> scopesUpdate.handle(tenantId, shopDomain, payload);
@@ -611,12 +661,21 @@ public class ShopifyWebhookProcessorJob {
         }
     }
 
-    private void handleAppUninstalled(UUID tenantId, String shopDomain) {
-        tx.execute(s -> {
-            jdbc.update(DISCONNECT_STORE, shopDomain, tenantId);
-            return null;
+    /** @return null when applied; {@link #UNINSTALL_BEFORE_RELINK_REASON} when the store was relinked after it arrived. */
+    private String handleAppUninstalled(UUID tenantId, UUID eventId, String shopDomain) {
+        Integer[] outcome = tx.execute(s -> {
+            int n = jdbc.update(DISCONNECT_STORE_UNINSTALLED, shopDomain, tenantId, eventId);
+            Integer rows = n > 0 ? 1 : jdbc.queryForObject(
+                "SELECT count(*)::int FROM stores WHERE shop_domain = ? AND tenant_id = ?", Integer.class, shopDomain, tenantId);
+            return new Integer[]{n, rows};
         });
-        log.info("app/uninstalled: store disconnected shop={} tenant={}", shopDomain, tenantId);
+        if (outcome[0] == 0 && outcome[1] > 0) {
+            log.info("app/uninstalled: skipped shop={} tenant={} event={} — {}", shopDomain, tenantId, eventId,
+                UNINSTALL_BEFORE_RELINK_REASON);
+            return UNINSTALL_BEFORE_RELINK_REASON;
+        }
+        log.info("app/uninstalled: store disconnected (app_uninstalled) shop={} tenant={}", shopDomain, tenantId);
+        return null;
     }
 
     /**
@@ -648,12 +707,30 @@ public class ShopifyWebhookProcessorJob {
             r.returnRequests(), r.shipments(), r.exchanges(), r.unlinked(), r.webhookEvents(), r.dataRequests(), r.blocklist());
     }
 
-    private void handleShopRedact(UUID tenantId, String shopDomain) {
-        // Sent ~48h after app/uninstalled: erase ALL customer PII for this tenant.
+    /** @return null when the erasure ran; {@link #SHOP_REDACT_AFTER_REINSTALL_REASON} when skipped for a reinstalled shop. */
+    private String handleShopRedact(UUID tenantId, UUID eventId, String shopDomain) {
+        // Sent ~48h after app/uninstalled: erase ALL customer PII for this tenant — unless the shop came back (V266):
+        // a merchant who reinstalled is a live customer again, and the erasure would wipe the PII of their open orders.
+        // Skipped, logged and sent to the operators (they decide; the event stays on record as superseded).
+        Boolean reinstalled = tx.execute(s -> jdbc.queryForObject(SHOP_REINSTALLED_SINCE_UNINSTALL, Boolean.class,
+            tenantId, shopDomain, eventId));
+        if (Boolean.TRUE.equals(reinstalled)) {
+            log.warn("shop/redact: SKIPPED shop={} tenant={} event={} — {}", shopDomain, tenantId, eventId,
+                SHOP_REDACT_AFTER_REINSTALL_REASON);
+            if (reinstallAlerter != null) {
+                reinstallAlerter.alert("Traced: shop/redact skipped for a reinstalled shop (" + shopDomain + ")",
+                    "<p>Shopify sent <b>shop/redact</b> for <b>" + shopDomain + "</b> (tenant " + tenantId + ", webhook event "
+                    + eventId + "), but the shop reinstalled Traced after the uninstall this redact answers, and the "
+                    + "store is connected again. No data was erased.</p><p>If the merchant has really left, erase it by "
+                    + "hand (the event is marked superseded in shopify_webhook_events).</p>");
+            }
+            return SHOP_REDACT_AFTER_REINSTALL_REASON;
+        }
         // piece_events is INSERT-only and holds NO customer PII — must not be touched.
         CustomerRedaction.Result r = tx.execute(s -> new CustomerRedaction(jdbc).redactShop(tenantId));
         log.info("shop/redact: erased all customer PII for tenant={} shop={} — orders={} requests={} shipments={} " +
                  "exchanges={} unlinked={} webhookEvents={} dataRequests={}", tenantId, shopDomain, r.orders(),
             r.returnRequests(), r.shipments(), r.exchanges(), r.unlinked(), r.webhookEvents(), r.dataRequests());
+        return null;
     }
 }

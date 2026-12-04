@@ -381,17 +381,17 @@
       "viewAllItems": "View all items",
       "removedInShopify": "Removed in Shopify",
       "undoArrival": {
-          "arrivedSellable": "Unit {{unit}} came back · sellable",
-          "arrivedDamaged": "Unit {{unit}} came back · damaged",
-          "action": "Undo arrival",
-          "blockedReceived": "Already received into stock",
-          "blockedSessionOpen": "Undo it in Scan returns (session still open)",
-          "title": "Undo this arrival?",
-          "body": "Use this when the item didn't actually come back in parcel {{awb}}. Stock and Shopify don't change.",
-          "confirm": "Undo arrival",
-          "conflict": "This arrival can't be undone any more — reload the order."
-        },
-        "addedAfterShipping": "Added after shipping — not in this parcel",
+        "arrivedSellable": "Unit {{unit}} came back · sellable",
+        "arrivedDamaged": "Unit {{unit}} came back · damaged",
+        "action": "Undo arrival",
+        "blockedReceived": "Already received into stock",
+        "blockedSessionOpen": "Undo it in Scan returns (session still open)",
+        "title": "Undo this arrival?",
+        "body": "Use this when the item didn't actually come back in parcel {{awb}}. Stock and Shopify don't change.",
+        "confirm": "Undo arrival",
+        "conflict": "This arrival can't be undone any more — reload the order."
+      },
+      "addedAfterShipping": "Added after shipping — not in this parcel",
       "traceTimeline": "Trace timeline",
       "timelineEmpty": "No activity recorded yet",
       "timelineError": "Couldn't load activity",
@@ -2763,12 +2763,7 @@
       "shopDomain": "Store",
       "importStatus": "Import",
       "lastSync": "Last sync",
-      "connectTitle": "Connect your Shopify store",
-      "shopLabel": "Shop domain",
-      "shopPlaceholder": "your-store.myshopify.com",
-      "connectBtn": "Connect Shopify",
       "connecting": "Redirecting to Shopify…",
-      "domainInvalid": "Enter a valid *.myshopify.com domain.",
       "error": "Could not initiate Shopify connection. Try again.",
       "disconnectBtn": "Disconnect",
       "disconnecting": "Disconnecting…",
@@ -2790,94 +2785,11 @@
         "ownerOnly": "Ask the store owner to turn it back on from this page."
       },
       "actionNeeded": "Action needed",
-      "merchant": {
-        "badge": "For merchants",
-        "title": "Connect your store now",
-        "body": "Our Shopify App Store listing is under review. Until it goes live, connect with a private app — it works on every Shopify plan, including Basic.",
-        "cta": "Connect my store"
-      },
       "reviewer": {
         "badge": "Official app",
         "title": "Connect with Shopify",
         "body": "Reconnect this store through the official Traced app.",
         "cta": "Connect with Shopify"
-      },
-      "choose": {
-        "title": "How would you like to set things up?",
-        "subtitle": "Either way takes about 10–15 minutes.",
-        "call": {
-          "title": "Book a setup call",
-          "recommend": "Easiest",
-          "body": "We connect your store together on a quick call. Best if you'd rather not touch settings yourself."
-        },
-        "self": {
-          "title": "Set it up myself",
-          "body": "Follow a short guide. You'll create a private app in Shopify and paste two keys here."
-        }
-      },
-      "wizard": {
-        "title": "Connect with a private app",
-        "stepLabel": "Step {{current}} of {{total}}",
-        "back": "Back",
-        "next": "Next",
-        "copy": "Copy",
-        "copied": "Copied",
-        "toggleOn": "Set to On",
-        "toggleOff": "Leave off (false)",
-        "step1": {
-          "title": "Open Develop apps in Shopify",
-          "body": "In your Shopify admin, go to Settings → Apps and sales channels → Develop apps."
-        },
-        "step2": {
-          "title": "Create an app called Traced",
-          "body": "Click Create an app, name it Traced, then confirm."
-        },
-        "step3": {
-          "title": "Add the app URL",
-          "body": "In the app's configuration, set the App URL to:"
-        },
-        "step4": {
-          "title": "Embed the app in Shopify admin",
-          "body": "Turn on \"Embed app in Shopify admin\"."
-        },
-        "step5": {
-          "title": "Set the webhook API version",
-          "body": "Under Webhooks, set the API version to:"
-        },
-        "step6": {
-          "title": "Add the API access scopes",
-          "body": "Under API access scopes, add all of these:"
-        },
-        "step7": {
-          "title": "Leave legacy install flow off",
-          "body": "Keep \"Use legacy install flow\" set to false — leave it as it is."
-        },
-        "step8": {
-          "title": "Add the redirect URL",
-          "body": "Under Allowed redirection URL(s), add:"
-        },
-        "step9": {
-          "title": "Release and install",
-          "body": "Click Release, then install the app on your store."
-        },
-        "step10": {
-          "title": "Connect your store",
-          "body": "Get your store domain from Settings → Domains (your primary .myshopify.com domain). Copy the Client ID and Client Secret from the app's settings. Paste all three below.",
-          "domain": "Store domain",
-          "clientId": "Client ID",
-          "clientIdPlaceholder": "Paste your Client ID",
-          "secret": "Client Secret",
-          "secretPlaceholder": "Paste your Client Secret",
-          "secure": "Your keys are encrypted and used only to sync your store.",
-          "cta": "Connect",
-          "domainInvalid": "Enter a valid *.myshopify.com domain.",
-          "clientIdRequired": "Client ID is required.",
-          "secretRequired": "Client Secret is required."
-        }
-      },
-      "connectingPanel": {
-        "title": "Connecting your store…",
-        "subtitle": "Checking your keys and starting the first sync."
       },
       "connectedPanel": {
         "title": "Store connected",
@@ -2928,50 +2840,15 @@
       },
       "linkedShop": "This account is linked to {{shop}}. Only that store can be reconnected.",
       "finder": {
-        "title": "Connect your Shopify store",
-        "body": "Paste your store's address. We'll find it, then Shopify asks you to approve Traced.",
-        "label": "Store address or Shopify admin link",
-        "placeholder": "yourstore.myshopify.com or your Shopify admin link",
-        "find": "Find my store",
-        "where": "Where do I find this?",
-        "recognisedAddress": "Store address",
-        "recognisedAdmin": "Shopify admin link",
-        "foundTitle": "We found your store",
-        "fromAddress": "From your store address",
-        "fromAdmin": "From your Shopify admin link",
-        "notMine": "That's not my store",
-        "connect": "Connect this store",
-        "connecting": "Opening Shopify…",
-        "next": "Next, Shopify asks you to approve Traced. You'll come straight back here when it's done.",
-        "errNotAddressTitle": "That doesn't look like a store address.",
-        "errNotAddressBody": "Try your .myshopify.com address or the link from your Shopify admin.",
-        "errNotShopifyTitle": "That's not a Shopify address.",
-        "errNotShopifyBody": "Paste the link from your Shopify admin.",
         "errNotFoundTitle": "We couldn't find a store called",
-        "errNotFoundBody": "Check the spelling.",
-        "changeAddress": "Change the address"
+        "errNotFoundBody": "Check the spelling."
       },
-      "guide": {
-        "title": "Find your store address",
-        "s1Title": "Open your Shopify admin",
-        "s1Body": "On a computer, sign in to Shopify and open your store: the page where you see orders and products.",
-        "openAdmin": "Open admin.shopify.com",
-        "phoneLink": "On your phone?",
-        "s2Title": "Copy the address bar",
-        "s2Body": "Click the address bar at the top of the browser and copy everything in it.",
-        "s2Tip": "Copy with Ctrl + C on Windows or ⌘ + C on a Mac. The part after /store/ is your store's name.",
-        "s3Title": "Paste it here",
-        "s3Body": "Paste the address you copied. We'll find your store from it.",
-        "phoneDivider": "On your phone",
-        "phoneTitle": "Open Settings › Domains in Shopify",
-        "phoneBody": "In the Shopify app, go to Settings › Domains. Your store address ends in .myshopify.com. Copy it and paste it here.",
-        "phoneTip": "Use the one ending in .myshopify.com, not your own website address.",
-        "phoneScreen": "Domains",
-        "phoneShopifyDomain": "Shopify-managed domain",
-        "phoneOtherDomains": "Third-party domains",
-        "haveIt": "I have it",
-        "back": "Back",
-        "next": "Next"
+      "install": {
+        "title": "Connect your Shopify store",
+        "body": "Install Traced from the Shopify App Store. Shopify opens Traced inside your admin and connects your store to this account. You never type your store address.",
+        "noListing": "Install Traced from the Shopify App Store. Shopify opens Traced inside your admin and connects your store to this account.",
+        "cta": "Install from the Shopify App Store",
+        "comeBack": "After you approve Traced in Shopify, you'll come back here to finish setup."
       }
     },
     "bosta": {
@@ -3778,8 +3655,6 @@
     "oauth": {
       "connectTitle": "Connect Shopify",
       "connectSubtitle": "Link your Shopify store to start syncing orders and inventory.",
-      "shopLabel": "Shop domain",
-      "shopPlaceholder": "your-store.myshopify.com",
       "connectButton": "Connect",
       "connecting": "Connecting…",
       "success": "Shopify connected successfully. Importing orders…",
@@ -3790,8 +3665,7 @@
         "SHOPIFY_PATH2_NOT_YET": "New-merchant registration is coming soon.",
         "SHOPIFY_REQUEST_EXPIRED": "This link has expired. Please start the connection process again.",
         "SHOPIFY_STORE_ALREADY_CONNECTED": "This store is already connected to another account. Contact support if you believe this is an error.",
-        "MAGIC_LINK_INVALID": "This sign-in link is invalid, has expired, or has already been used. Please request a new one.",
-        "invalidDomain": "Please enter a valid *.myshopify.com domain."
+        "MAGIC_LINK_INVALID": "This sign-in link is invalid, has expired, or has already been used. Please request a new one."
       }
     }
   },

@@ -183,7 +183,7 @@ public class ShopifyTokenProvider {
      * custom app's Admin API scopes on the Dev Dashboard. Shopify's client-credentials
      * grant always reflects the app's CURRENTLY configured scopes on each fresh exchange,
      * so this is sufficient to pick up a newly granted scope without the merchant
-     * re-entering Client ID/Secret through /custom-connect and without waiting up to
+     * re-entering Client ID/Secret (no in-app form since 2026-12-03) and without waiting up to
      * ~24h for the natural near-expiry refresh cycle.
      *
      * @throws IllegalArgumentException if the store is not connection_type=custom_app_cc

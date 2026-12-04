@@ -44,6 +44,9 @@ public class ShopifyOAuthService {
     /** Re-exchange loop guard: after this long a store still waiting for scope approval may re-exchange once more. */
     static final java.time.Duration SCOPE_WAIT_RETRY = java.time.Duration.ofHours(24);
 
+    /** V266 stores.disconnect_reason written by app/uninstalled (ShopifyWebhookProcessorJob). */
+    static final String UNINSTALLED = "app_uninstalled";
+
     private static final String INSERT_STORE = """
             INSERT INTO stores (tenant_id, shop_domain, platform,
                                 access_token_encrypted, access_token_expires_at,
@@ -62,6 +65,11 @@ public class ShopifyOAuthService {
                    refresh_token_expires_at = ?,
                    access_token_scopes      = ?,
                    connection_type          = 'oauth',
+                   -- V266: a relink of a disconnected row (pause or uninstall) is stamped; the reason goes with the status
+                   -- (evaluated against the OLD row, so status here is the status before this UPDATE).
+                   reconnected_at           = CASE WHEN status = 'disconnected' THEN now() ELSE reconnected_at END,
+                   disconnect_reason        = NULL,
+                   disconnected_at          = NULL,
                    status                   = 'connected',
                    import_status            = 'pending',
                    -- Build C: an OAuth store keeps no custom-app secret — webhook phase-B HMAC is then
@@ -94,9 +102,14 @@ public class ShopifyOAuthService {
                    refresh_token_expires_at = ?,
                    access_token_scopes      = ?,
                    connection_type          = 'oauth',
+                   -- V266: the only disconnected row this statement ever writes is an app/uninstalled OAuth row being
+                   -- relinked by a reinstall (acquireOrRefreshViaSessionToken refuses every other disconnected row).
+                   reconnected_at           = CASE WHEN status = 'disconnected' THEN now() ELSE reconnected_at END,
+                   disconnect_reason        = NULL,
+                   disconnected_at          = NULL,
                    status                   = 'connected',
                    import_status            = CASE
-                       WHEN status = 'needs_reauth' OR import_status IN ('idle','failed')
+                       WHEN status IN ('needs_reauth', 'disconnected') OR import_status IN ('idle','failed')
                            THEN 'pending'::store_import_status
                        ELSE import_status
                    END,
@@ -193,10 +206,9 @@ public class ShopifyOAuthService {
      *                   normal for a fresh/cold install; see buildAdminAppUrl()'s fallback)
      */
     /**
-     * "Find your store" — the HTTP initiate path: same-shop rule (pre-consent, as before), then the store
-     * typo check, then {@link #initiateOAuth}. {@code shopDomain} is already normalised
-     * (ShopDomainNormalizer). Only Shopify's clear not-found blocks (STORE_NOT_FOUND); an inconclusive check
-     * (timeout, any other answer, or a mocked gateway's null) lets the merchant through.
+     * The HTTP initiate path (now only through {@link #initiateForBoundShop}): same-shop rule (pre-consent), then the
+     * store check, then {@link #initiateOAuth}. Only Shopify's clear not-found blocks (STORE_NOT_FOUND — the bound
+     * store was deleted); an inconclusive check (timeout, any other answer, or a mocked gateway's null) lets it through.
      */
     public String initiateChecked(UUID tenantId, String shopDomain, String host) {
         if (tenantId != null) assertBoundShop(tenantId, shopDomain);
@@ -211,6 +223,43 @@ public class ShopifyOAuthService {
         }
         return initiateOAuth(tenantId, shopDomain, host);
     }
+
+    /**
+     * Reconnect (App Store 2.3.1, 2026-12-03): the shop is ALWAYS the one this tenant is bound to, read on the server
+     * ({@link ShopifySameShopGuard#boundShopDomains} — a review tenant's disconnected rows don't count, so it is never
+     * offered an old reviewer's shop). The client may echo it ({@code clientShop}, normalised); any other value is
+     * refused with SHOPIFY_SHOP_MISMATCH, and a tenant bound to no shop gets NO_LINKED_STORE (install from the App
+     * Store instead) — so no screen can bring back typing a domain.
+     *
+     * @return the shop domain the consent URL is for, and its state nonce
+     */
+    public InitiatedConsent initiateForBoundShop(UUID tenantId, String clientShop) {
+        java.util.List<String> bound = TenantContext.runAs(tenantId, () -> sameShopGuard.boundShopDomains(tenantId));
+        if (bound == null || bound.isEmpty()) {
+            throw new ShopifyOAuthException(ShopifyOAuthException.Code.NO_LINKED_STORE,
+                "Install Traced from the Shopify App Store to connect your store.",
+                "ثبّت Traced من متجر تطبيقات Shopify لربط متجرك.",
+                HttpStatus.CONFLICT);
+        }
+        String shop = bound.get(0);
+        if (clientShop != null && !clientShop.isBlank()) {
+            String normalised;
+            try {
+                normalised = ShopDomainNormalizer.normalize(clientShop).shopDomain();
+            } catch (ShopDomainNormalizer.NotShopifyAddress e) {
+                normalised = null;
+            }
+            if (!shop.equals(normalised)) {
+                throw new ShopifyOAuthException(ShopifyOAuthException.Code.SHOPIFY_SHOP_MISMATCH,
+                    "This account is linked to " + shop + ". It can only reconnect that store.",
+                    "هذا الحساب مرتبط بالمتجر " + shop + ". لا يمكن إلا إعادة ربط هذا المتجر.",
+                    HttpStatus.CONFLICT);
+            }
+        }
+        return new InitiatedConsent(shop, initiateChecked(tenantId, shop, null));
+    }
+
+    public record InitiatedConsent(String shopDomain, String nonce) {}
 
     public String initiateOAuth(UUID tenantId, String shopDomain, String host) {
         // Hard rule: a tenant is permanently bound to its original shop_domain. Path-1 only
@@ -624,11 +673,18 @@ public class ShopifyOAuthService {
      *
      * <pre>
      * 1. SELECT store snap (id, expires_at, status, import_status) — RLS-guarded.
-     * 1b. If status=disconnected → throw ShopifyStoreDisconnectedException, no exchange,
-     *     no write. Disconnect is a deliberate user pause (button, or app/uninstalled);
-     *     an incidental embedded-app open merely proves the token still works — it carries
-     *     no reconnect intent and must never clear the flag. Only a deliberate OAuth-consent
-     *     reconnect (path1()'s LINKED_EXISTING branch) may.
+     * 1b. If status=disconnected:
+     *     - disconnect_reason='app_uninstalled' on an OAuth row (V266) → this open IS the reinstall
+     *       (App Store requirements 2.3.1 / 2.3.4: authenticate immediately, never ask the merchant
+     *       to reconnect elsewhere): exchange, relink (status connected, reconnected_at), enqueue
+     *       import + webhook re-registration (Shopify deleted the subscriptions on uninstall). Only the
+     *       row of the shop the session token proves, under the tenant the DEFINER lookup resolved —
+     *       and not when the same-shop rule binds the tenant to another shop (a review tenant that
+     *       has moved on to the next reviewer's store keeps the old one disconnected).
+     *     - anything else (the owner's pause 'user_pause', NULL = pause, a custom-app row) → throw
+     *       ShopifyStoreDisconnectedException, no exchange, no write. An incidental embedded-app open
+     *       carries no reconnect intent for a pause; only an OAuth-consent reconnect from Traced
+     *       (path1()'s LINKED_EXISTING branch) clears it.
      * 2. If access_token_expires_at > now+10min AND status=connected → return (skip).
      * 3. Call gateway.exchangeSessionToken(shopDomain, rawSessionToken).
      *    - ShopifySessionTokenExchangeException (4xx) → propagate; caller returns 502.
@@ -657,14 +713,14 @@ public class ShopifyOAuthService {
         // Step 1: freshness check — needs TenantContext for RLS
         record StoreSnap(UUID id, Instant expiresAt, String status, String importStatus,
                          String accessTokenScopes, String connectionType, boolean hasRefreshToken,
-                         String scopesAwaitingApproval, Instant scopesAwaitingSince) {}
+                         String scopesAwaitingApproval, Instant scopesAwaitingSince, String disconnectReason) {}
         StoreSnap snap;
         snap = TenantContext.runAs(tenantId, () -> tx.execute(s ->
                 jdbc.query(
                     "SELECT id, access_token_expires_at, status::text, import_status::text, " +
                     "       access_token_scopes, connection_type, " +
                     "       (refresh_token_encrypted IS NOT NULL) AS has_refresh, " +
-                    "       scopes_awaiting_approval, scopes_awaiting_since " +
+                    "       scopes_awaiting_approval, scopes_awaiting_since, disconnect_reason " +
                     "FROM stores WHERE tenant_id = ? AND shop_domain = ?",
                     rs -> rs.next() ? new StoreSnap(
                         rs.getObject("id", UUID.class),
@@ -677,7 +733,8 @@ public class ShopifyOAuthService {
                         rs.getBoolean("has_refresh"),
                         rs.getString("scopes_awaiting_approval"),
                         rs.getTimestamp("scopes_awaiting_since") != null
-                            ? rs.getTimestamp("scopes_awaiting_since").toInstant() : null) : null,
+                            ? rs.getTimestamp("scopes_awaiting_since").toInstant() : null,
+                        rs.getString("disconnect_reason")) : null,
                     tenantId, shopDomain)));
 
         if (snap == null) {
@@ -693,11 +750,22 @@ public class ShopifyOAuthService {
         // disconnected store's token is touched here. Only a deliberate OAuth-consent
         // reconnect (ShopifyOAuthController.callback() → path1()'s LINKED_EXISTING branch)
         // may clear this flag.
+        //
+        // V266: except an app/uninstalled OAuth row — this open is the merchant reinstalling from the App Store, and the
+        // reinstall is the reconnect intent (App Store requirements 2.3.1 / 2.3.4). Relinked below like a needs_reauth
+        // store: forced exchange, then import + webhook re-registration.
+        boolean relinkAfterUninstall = false;
         if ("disconnected".equals(snap.status())) {
-            log.info("Token exchange skipped: shop={} tenant={} is disconnected — no re-link, no refresh",
-                shopDomain, tenantId);
-            throw new ShopifyStoreDisconnectedException(shopDomain,
-                "Store is disconnected — reconnect via Traced settings to resume sync");
+            boolean uninstalledOauth = UNINSTALLED.equals(snap.disconnectReason())
+                && "oauth".equals(snap.connectionType() != null ? snap.connectionType() : "oauth");
+            if (!uninstalledOauth || TenantContext.runAs(tenantId, () -> sameShopGuard.isDifferentShop(tenantId, shopDomain))) {
+                log.info("Token exchange skipped: shop={} tenant={} is disconnected (reason={}) — no re-link, no refresh",
+                    shopDomain, tenantId, snap.disconnectReason() == null ? "pause" : snap.disconnectReason());
+                throw new ShopifyStoreDisconnectedException(shopDomain,
+                    "Store is disconnected — reconnect via Traced settings to resume sync");
+            }
+            relinkAfterUninstall = true;
+            log.info("Token exchange: shop={} tenant={} was uninstalled — relinking on reinstall", shopDomain, tenantId);
         }
 
         // Guard: session-token exchange is only valid for OAuth stores. custom_app and
@@ -729,7 +797,7 @@ public class ShopifyOAuthService {
             log.warn("Token exchange forced: shop={} tenant={} has no refresh token (non-expiring) — repairing",
                      shopDomain, tenantId);
         }
-        if (timeFresh && scopesFresh && !repairing && "connected".equals(snap.status())) {
+        if (timeFresh && scopesFresh && !repairing && !relinkAfterUninstall && "connected".equals(snap.status())) {
             log.debug("Token exchange skipped: token fresh and scopes match for shop={}", shopDomain);
             return true;
         }
@@ -768,6 +836,7 @@ public class ShopifyOAuthService {
         // Both jobs are idempotent (webhooks: Shopify rejects duplicate topics silently;
         // import: ON CONFLICT DO UPDATE throughout), so duplicate enqueues are safe.
         boolean shouldEnqueue = repairing   // the import failed / will fail on the old token — run it again
+                || relinkAfterUninstall   // Shopify deleted the webhook subscriptions on uninstall; orders since need importing
                 || "needs_reauth".equals(snap.status())
                 || ("connected".equals(snap.status())
                     && ("idle".equals(snap.importStatus())

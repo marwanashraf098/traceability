@@ -22,9 +22,10 @@ import type { Me } from '../api'
 
 /**
  * Onboarding gate (V186) — frontend.
- *   og1  owner, setupStep 'shopify' → the full-screen gate (step 1, the store finder, its own Log out), never the screen
+ *   og1  owner, setupStep 'shopify' → the full-screen gate (step 1: Install from the Shopify App Store + "come back
+ *        here", no shop input (2.3.1), its own Log out), never the screen
  *   og2  a failed connect lands on /settings?tab=connections&shopify_error=… (behind the gate) → the gate shows it
- *   og3  a previously connected tenant → the linked shop is named and prefilled
+ *   og3  a previously connected tenant → the linked shop is named, one-click Reconnect (no install, no input)
  *   og4  owner, setupStep 'address' → step 2; client checks; the save sends the address and opens the screen
  *   og5  a server refusal is shown in the page's language
  *   og6  manager → "waiting for the owner" (no finder, no form); StrictOwnerRoute too
@@ -64,8 +65,8 @@ const PROVINCES = [
 const DISCONNECTED_CONNECTIONS = {
   shopify: { connected: false, storeId: null, shopDomain: null, connectionType: null, status: 'disconnected', importStatus: null, lastSyncAt: null },
   bosta: { connected: false, businessName: null, pickupMode: null, awbFormat: null, awbLang: null },
-  customAppAvailable: false, oauthAvailable: true,
-  shopifySetup: { appUrl: '', redirectUrl: '', webhookApiVersion: '', scopes: [] },
+  oauthAvailable: true,
+  appStoreListingUrl: 'https://apps.shopify.com/traced-test',
 }
 
 type Calls = { url: string; init?: RequestInit }[]
@@ -139,13 +140,15 @@ afterEach(() => {
 })
 
 describe('owner gate', () => {
-  test('og1 setupStep shopify → step 1 with the store finder and Log out, not the screen', async () => {
+  test('og1 setupStep shopify → step 1 with Install from Shopify and Log out, not the screen', async () => {
     setAccessToken(token('owner'))
     stubApi({ me: { role: 'owner', setupStep: 'shopify' } })
     renderAt('/overview')
     expect(await screen.findByTestId('onboarding-step-shopify')).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent("Welcome. Let's connect your store.")
-    expect(screen.getByTestId('store-finder')).toBeInTheDocument()
+    expect(await screen.findByTestId('onboarding-install-button')).toHaveAttribute('href', 'https://apps.shopify.com/traced-test')
+    expect(screen.getByTestId('onboarding-install-come-back')).toBeInTheDocument()
+    expect(screen.queryByRole('textbox')).toBeNull()
     expect(screen.getByTestId('onboarding-logout')).toBeInTheDocument()
     expect(screen.getByText('Warehouse address')).toBeInTheDocument()
     expect(screen.queryByTestId('screen')).toBeNull()
@@ -168,7 +171,7 @@ describe('owner gate', () => {
     expect(screen.getByRole('alert')).toHaveTextContent("Couldn't connect your Shopify store. Please try again.")
   })
 
-  test('og3 a previously connected tenant sees its linked shop, prefilled', async () => {
+  test('og3 a previously connected tenant sees its linked shop and one-click Reconnect', async () => {
     setAccessToken(token('owner'))
     stubApi({
       me: { role: 'owner', setupStep: 'shopify' },
@@ -176,7 +179,9 @@ describe('owner gate', () => {
     })
     renderAt('/overview')
     expect(await screen.findByTestId('onboarding-linked-shop')).toHaveTextContent('old-shop.myshopify.com')
-    await waitFor(() => expect((screen.getByLabelText(/store address/i) as HTMLInputElement).value).toBe('old-shop.myshopify.com'))
+    expect(screen.getByTestId('onboarding-reconnect')).toBeInTheDocument()
+    expect(screen.queryByTestId('onboarding-install')).toBeNull()
+    expect(screen.queryByRole('textbox')).toBeNull()
   })
 
   test('og4 setupStep address → step 2; client checks, then the save opens the screen', async () => {

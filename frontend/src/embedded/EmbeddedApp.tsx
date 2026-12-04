@@ -525,8 +525,10 @@ function OrdersTable({ state }: { state: AsyncState<EmbeddedOrderRow[]> }) {
 
 /**
  * Renders in place of the dashboard whenever the embedded token-exchange call reports
- * SHOPIFY_STORE_DISCONNECTED (409) — the merchant clicked Disconnect in Traced settings,
- * or Shopify sent app/uninstalled. Disconnect is a deliberate pause: opening/refreshing
+ * SHOPIFY_STORE_DISCONNECTED (409) — the merchant clicked Disconnect in Traced settings (a pause: reason
+ * user_pause, or NULL for a pre-V266 row). An app/uninstalled store is NOT shown this card any more (V266, App Store
+ * 2.3.1 / 2.3.4): reinstalling from the App Store relinks it through the token exchange; only a custom-app store
+ * uninstalled the same way still lands here. Disconnect is a deliberate pause: opening/refreshing
  * this embedded app must NOT silently re-link the store or show a live-looking dashboard
  * (see ShopifyOAuthService.acquireOrRefreshViaSessionToken()'s disconnected guard) — this
  * component is that guard's visible half. No reconnect action lives here: reconnecting
@@ -554,7 +556,7 @@ export function Disconnected({ lang = 'en' }: { lang?: 'en' | 'ar' }) {
           <Text as="p">{copy.body}</Text>
           <Text as="p">
             {copy.reconnectPrompt}{' '}
-            <Link url={`${SaaS}/settings`} external>{copy.openTraced}</Link>
+            <Link url={`${SaaS}/settings?tab=connections`} external>{copy.openTraced}</Link>
           </Text>
         </BlockStack>
       </Card>

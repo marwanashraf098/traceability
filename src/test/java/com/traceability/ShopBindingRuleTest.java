@@ -45,12 +45,12 @@ import static org.mockito.Mockito.*;
  *   b1 real tenant, disconnected A, connect B          → rejected at initiate AND callback
  *   b2 real tenant, disconnected A, reconnect A        → allowed at both, same row re-linked
  *   b3 simulated tenant, disconnected placeholder + disconnected old review shop, new shop C
- *                                                       → allowed at both
+ *                                                       → initiate NO_LINKED_STORE (2.3.1: nothing bound, no typed
+ *                                                         shop); callback allowed
  *   b4 simulated tenant, connected A, connect B         → rejected at both
- *   b5 no store rows                                    → allowed at both (first connect)
+ *   b5 no store rows                                    → initiate NO_LINKED_STORE (2.3.1); callback allowed
  *
- * The custom-app CC path is covered by CustomAppConnectTest
- * .sameShopGuard_onlyDisconnectedRow_differentShop_rejected409.
+ * The custom-app connect path (and its same-shop tests) was removed with App Store requirement 2.3.1.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Testcontainers
@@ -157,11 +157,12 @@ class ShopBindingRuleTest {
         insertStore(o.tenantId(), SHOP_OLD_REVIEW, "disconnected");
         simulate(o.tenantId());
 
+        // Initiate (2.3.1): only the bound shop, and a simulated tenant's disconnected rows bind nothing → NO_LINKED_STORE
+        // (the next review shop arrives by installing from the App Store, never a typed shop).
         var init = initiate(o, SHOP_C);
-        assertThat(init.getStatusCode())
-            .as("a simulated tenant's disconnected rows never block the next review shop")
-            .isEqualTo(HttpStatus.OK);
-        assertThat(init.getBody()).containsKey("consentUrl");
+        assertThat(init.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(init.getBody()).containsEntry("code", "NO_LINKED_STORE");
+        assertThat(stateRows(SHOP_C)).isZero();
 
         String location = callback(o.tenantId(), SHOP_C);
         assertThat(location).doesNotContain("shopify_error");
@@ -192,9 +193,11 @@ class ShopBindingRuleTest {
     void b5_noStoreRows_firstConnect_allowedAtBoth() {
         Owner o = signup("b5");
 
+        // Initiate (2.3.1): nothing bound → NO_LINKED_STORE (a first store comes from the App Store install).
         var init = initiate(o, SHOP_A);
-        assertThat(init.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(init.getBody()).containsKey("consentUrl");
+        assertThat(init.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(init.getBody()).containsEntry("code", "NO_LINKED_STORE");
+        assertThat(stateRows(SHOP_A)).isZero();
 
         String location = callback(o.tenantId(), SHOP_A);
         assertThat(location).doesNotContain("shopify_error");

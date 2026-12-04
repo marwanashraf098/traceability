@@ -66,7 +66,7 @@ describe('ConnectionsTab — Shopify disconnect', () => {
     vi.restoreAllMocks()
   })
 
-  test('owner: click Disconnect → confirm → shopifyDisconnect called → card shows connect form', async () => {
+  test('owner: click Disconnect → confirm → shopifyDisconnect called → card shows the install / reconnect state', async () => {
     vi.mocked(api.getConnections)
       .mockResolvedValueOnce(connectedFixture())
       .mockResolvedValueOnce(disconnectedFixture())
@@ -84,8 +84,9 @@ describe('ConnectionsTab — Shopify disconnect', () => {
     expect(window.confirm).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(api.shopifyDisconnect).toHaveBeenCalledWith(STORE_ID))
 
-    // Refetch happened — card flips back to the connect form.
-    await screen.findByPlaceholderText('yourstore.myshopify.com or your Shopify admin link')
+    // Refetch happened — card flips back to the not-connected state (Install from the Shopify App Store; no shop input
+    // since 2.3.1).
+    await screen.findByTestId('shopify-install')
     expect(screen.queryByTestId('shopify-disconnect-btn')).toBeNull()
   })
 

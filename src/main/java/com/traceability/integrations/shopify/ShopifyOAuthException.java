@@ -38,7 +38,10 @@ public class ShopifyOAuthException extends ApiException {
         // (same wording as the callback's SHOP_LINKED_ELSEWHERE redirect), and a pending link that is
         // unknown / expired / used (one code for all three — no oracle).
         SHOP_LINKED_ELSEWHERE,
-        PENDING_LINK_INVALID
+        PENDING_LINK_INVALID,
+        // App Store 2.3.1 (V266 build): Traced never asks for a shop domain. /oauth/initiate only reconnects the shop
+        // the tenant is already bound to; with none, the store is added by installing Traced from the App Store.
+        NO_LINKED_STORE
     }
 
     private final Code code;

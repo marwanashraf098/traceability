@@ -33,8 +33,14 @@ import java.util.*;
 @RequestMapping("/api/v1/connections")
 public class ConnectionsController {
 
-    @Value("${app.custom-app-connect-enabled:false}")
-    private boolean customAppConnectEnabled;
+    /**
+     * App Store requirement 2.3.1 (2026-12-03): the only way to add a store is installing Traced from its Shopify App
+     * Store listing — the card's / onboarding gate's "Install from the Shopify App Store" button. Blank = no button
+     * (the screens say where to install from). Replaces customAppAvailable + shopifySetup (the custom-app wizard,
+     * which asked for a shop domain).
+     */
+    @Value("${shopify.app-store-listing-url:}")
+    private String appStoreListingUrl;
 
     /**
      * Whether this store is offered the custom-app → official OAuth upgrade. The rule lives in
@@ -43,18 +49,6 @@ public class ConnectionsController {
     static boolean upgradeOffered(boolean oauthAvailable, String shopsCsv, String shopDomain) {
         return ShopifyUpgradeRollout.offered(oauthAvailable, shopsCsv, shopDomain);
     }
-
-    @Value("${shopify.app-url}")
-    private String shopifyAppUrl;
-
-    @Value("${shopify.redirect-uri}")
-    private String shopifyRedirectUrl;
-
-    @Value("${shopify.api-version}")
-    private String shopifyWebhookApiVersion;
-
-    @Value("${shopify.scopes}")
-    private String shopifyScopesCsv;
 
     /**
      * Shopify-native returns S1: show the owner "Approve Traced's new Shopify permissions" while the connected store
@@ -131,9 +125,8 @@ public class ConnectionsController {
      *                "resendableFailed": int },   // updates "Re-send failed updates" would send (owner action)
      *   "bosta":   { "connected": bool, "businessName": str|null, "pickupMode": str|null,
      *                "awbFormat": str|null, "awbLang": str|null, "simulated": bool },
-     *   "customAppAvailable": bool,
      *   "oauthAvailable": bool,   // per store: SHOPIFY_OAUTH_AVAILABLE && rollout list (upgradeOffered)
-     *   "shopifySetup": { "appUrl": str, "redirectUrl": str, "webhookApiVersion": str, "scopes": [str] }
+     *   "appStoreListingUrl": str|null   // SHOPIFY_APP_STORE_LISTING_URL (2.3.1: the only way to add a store)
      * }
      *
      * FR-3.1: unified — previously "shopify" (picked without regard to connection_type)
@@ -270,18 +263,12 @@ public class ConnectionsController {
                     return m;
                 }, tenantId);
 
-            Map<String, Object> shopifySetup = new LinkedHashMap<>();
-            shopifySetup.put("appUrl",            shopifyAppUrl);
-            shopifySetup.put("redirectUrl",       shopifyRedirectUrl);
-            shopifySetup.put("webhookApiVersion", shopifyWebhookApiVersion);
-            shopifySetup.put("scopes",            List.of(shopifyScopesCsv.split(",")));
-
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("shopify",            shopify);
             result.put("bosta",              bosta);
-            result.put("customAppAvailable", customAppConnectEnabled);
             result.put("oauthAvailable",     upgradeRollout.offered((String) shopify.get("shopDomain")));
-            result.put("shopifySetup",       shopifySetup);
+            result.put("appStoreListingUrl", appStoreListingUrl == null || appStoreListingUrl.isBlank()
+                ? null : appStoreListingUrl.trim());
             return result;
         }));
     }

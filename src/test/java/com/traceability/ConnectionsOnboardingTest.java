@@ -237,13 +237,11 @@ class ConnectionsOnboardingTest {
         assertThat(status).containsKey("oauthAvailable");
         assertThat(status.get("oauthAvailable")).isEqualTo(false); // default, no env override in tests
 
-        @SuppressWarnings("unchecked")
-        Map<String, Object> setup = (Map<String, Object>) status.get("shopifySetup");
-        assertThat(setup).containsKeys("appUrl", "redirectUrl", "webhookApiVersion", "scopes");
-        assertThat((String) setup.get("webhookApiVersion")).isNotBlank();
-        @SuppressWarnings("unchecked")
-        List<String> scopes = (List<String>) setup.get("scopes");
-        assertThat(scopes).isNotEmpty();
+        // App Store 2.3.1: the custom-app setup block (shopifySetup) is gone; a store is added only by installing from
+        // the App Store listing (SHOPIFY_APP_STORE_LISTING_URL — unset in tests → null, the key is always there).
+        assertThat(status).doesNotContainKey("shopifySetup");
+        assertThat(status).containsKey("appStoreListingUrl");
+        assertThat(status.get("appStoreListingUrl")).isNull();
     }
 
     // A tenant holding one disconnected (old) row and one active (new) row — since the

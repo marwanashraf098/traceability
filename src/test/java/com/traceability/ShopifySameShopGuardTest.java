@@ -306,7 +306,8 @@ class ShopifySameShopGuardTest {
     }
 
     // -----------------------------------------------------------------------
-    // Layer 1c — zero existing rows → first connect, any valid shop is allowed.
+    // Layer 1c — zero existing rows → initiate refuses NO_LINKED_STORE (App Store 2.3.1: a first store comes only from
+    // the App Store install; initiate reconnects the bound shop and never takes a typed one). No state row.
     // -----------------------------------------------------------------------
     @Test
     void initiate_noExistingStore_firstConnectAllowsAnyShop() {
@@ -321,8 +322,10 @@ class ShopifySameShopGuardTest {
             new HttpEntity<>(Map.of("shop", SHOP_Y), headers),
             Map.class);
 
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(resp.getBody()).containsKey("consentUrl");
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(resp.getBody()).containsEntry("code", "NO_LINKED_STORE");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM shopify_oauth_state WHERE shop_domain = ?",
+            Integer.class, SHOP_Y)).isZero();
     }
 
     // -----------------------------------------------------------------------

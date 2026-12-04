@@ -5,9 +5,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * "Find your store" — the ONE place a merchant-typed store address becomes a shop domain. Used by
- * {@code POST /api/v1/shopify/resolve-store} and by {@code /oauth/initiate} (which normalises before its
- * same-shop rule, so a capitalised address can no longer break the callback's shop match).
+ * The ONE place a shop address from outside Traced becomes a shop domain. Since 2026-12-03 (App Store requirement
+ * 2.3.1) no screen asks a merchant to type one — "Find your store" and {@code POST /api/v1/shopify/resolve-store} were
+ * removed; {@code /oauth/initiate} reads the tenant's bound shop and uses this only to compare an optional client
+ * value with it (any other shop is refused).
  *
  * Accepts:
  *   (a) any {@code <handle>.myshopify.com} address — scheme, capitals, whitespace (anywhere), invisible

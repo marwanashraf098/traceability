@@ -63,7 +63,7 @@ describe('ConnectionsTab — review mode S1', () => {
     expect(screen.queryByRole('textbox')).toBeNull()
   })
 
-  test('f2: reconnect calls initiate with the linked shop; a backend error is shown as-is', async () => {
+  test('f2: reconnect calls initiate with no shop (the server uses the bound one); a backend error is shown as-is', async () => {
     vi.mocked(api.getConnections).mockResolvedValue(fixture({ shopDomain: LINKED }))
     vi.mocked(api.shopifyInitiate).mockRejectedValue(new api.TransferCommandError({
       code: 'SHOPIFY_SHOP_MISMATCH',
@@ -73,10 +73,10 @@ describe('ConnectionsTab — review mode S1', () => {
     const user = userEvent.setup()
     renderWithProviders(<ConnectionsTab readOnly={false} />)
 
-    // The reconnect card has no input (store finder build) — the only shop it can send is the linked one.
+    // The reconnect card has no input; since 2.3.1 it sends no shop at all — the server reconnects the bound shop.
     await user.click(await screen.findByRole('button', { name: 'Connect with Shopify' }))
 
-    expect(api.shopifyInitiate).toHaveBeenCalledWith(LINKED)
+    expect(api.shopifyInitiate).toHaveBeenCalledWith()
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain(`This account is linked to ${LINKED}`)
   })

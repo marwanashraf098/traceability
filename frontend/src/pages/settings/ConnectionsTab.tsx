@@ -394,9 +394,8 @@ export default function ConnectionsTab({ readOnly }: { readOnly: boolean }) {
           <div className="grid gap-4 sm:grid-cols-2">
             <ShopifyConnectionCard
               shopify={status.shopify}
-              customAppAvailable={status.customAppAvailable}
               oauthAvailable={status.oauthAvailable}
-              shopifySetup={status.shopifySetup}
+              appStoreListingUrl={status.appStoreListingUrl ?? null}
               reload={load}
             />
             {status.bosta.simulated

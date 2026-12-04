@@ -55,52 +55,23 @@ public class ShopifyOAuthController {
 
     public record InitiateRequest(String shop) {}
     public record InitiateResponse(String consentUrl) {}
-    public record ResolveStoreRequest(String input) {}
-    public record ResolveStoreResponse(String shopDomain, String source) {}
 
     /**
-     * Path-1 initiate: authenticated Owner supplies shop domain, receives consent URL.
-     * JWT supplies the tenant_id — it is NEVER read from the request body or query param.
+     * Path-1 initiate — RECONNECT only (App Store requirement 2.3.1, 2026-12-03): the shop is the tenant's own bound
+     * shop, read on the server ({@link ShopifyOAuthService#initiateForBoundShop}). The body's {@code shop} is optional
+     * and only ever checked against it (a different value → 409 SHOPIFY_SHOP_MISMATCH; no bound shop → 409
+     * NO_LINKED_STORE: a new store is added by installing Traced from the Shopify App Store). JWT supplies the
+     * tenant_id — it is NEVER read from the request body or query param.
      */
     @PostMapping("/api/v1/shopify/oauth/initiate")
     @PreAuthorize("hasRole('OWNER')")
     public ResponseEntity<InitiateResponse> initiate(
-            @RequestBody InitiateRequest req,
+            @RequestBody(required = false) InitiateRequest req,
             @AuthenticationPrincipal CustomUserDetails principal) {
-
-        // "Find your store": normalise first (lowercase, admin link → handle) — the callback compares the
-        // shop Shopify sends back (always lowercase) with the one stored here, so "ABC.myshopify.com" used to
-        // pass this check and then fail the callback.
-        String shop = normalizedOrReject(req.shop()).shopDomain();
-
         // Path-1 is initiated from inside our own standalone SaaS (never embedded) — no host.
-        // initiateChecked: same-shop rule → store typo check (only a clear not-found blocks) → state nonce.
-        String nonce      = oauthService.initiateChecked(principal.tenantId(), shop, null);
-        String consentUrl = oauthService.buildConsentUrl(shop, nonce);
-        return ResponseEntity.ok(new InitiateResponse(consentUrl));
-    }
-
-    /**
-     * "Find your store" — turns what the owner pasted (a .myshopify.com address or a Shopify admin link)
-     * into {@code <handle>.myshopify.com} for the confirm step. Pure normalisation: no network, no tenant
-     * data, nothing stored. Anything else → 400 NOT_SHOPIFY_ADDRESS.
-     */
-    @PostMapping("/api/v1/shopify/resolve-store")
-    @PreAuthorize("hasRole('OWNER')")
-    public ResponseEntity<ResolveStoreResponse> resolveStore(@RequestBody ResolveStoreRequest req) {
-        ShopDomainNormalizer.Result r = normalizedOrReject(req.input());
-        return ResponseEntity.ok(new ResolveStoreResponse(r.shopDomain(), r.source().wire()));
-    }
-
-    private static ShopDomainNormalizer.Result normalizedOrReject(String input) {
-        try {
-            return ShopDomainNormalizer.normalize(input);
-        } catch (ShopDomainNormalizer.NotShopifyAddress e) {
-            throw new ShopifyOAuthException(ShopifyOAuthException.Code.NOT_SHOPIFY_ADDRESS,
-                "That's not a Shopify address. Paste the link from your Shopify admin.",
-                "هذا ليس عنوان Shopify. الصق الرابط من لوحة تحكم Shopify.",
-                HttpStatus.BAD_REQUEST);
-        }
+        ShopifyOAuthService.InitiatedConsent c =
+            oauthService.initiateForBoundShop(principal.tenantId(), req == null ? null : req.shop());
+        return ResponseEntity.ok(new InitiateResponse(oauthService.buildConsentUrl(c.shopDomain(), c.nonce())));
     }
 
     /**

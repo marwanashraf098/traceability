@@ -52,29 +52,6 @@ public class ShopifySyncService {
     // and clientSecret (also used as webhook signing key = api_secret_encrypted).
     // access_token_expires_at is set to now() + expiresInSeconds (not the 100-year trick)
     // so ShopifyTokenProvider knows it needs to re-exchange when expired.
-    private static final String UPSERT_STORE_CUSTOM_APP_CC = """
-            INSERT INTO stores (tenant_id, shop_domain, platform, access_token_encrypted,
-                                access_token_expires_at, status, import_status,
-                                connection_type, api_secret_encrypted, client_id_encrypted,
-                                refresh_token_encrypted, refresh_token_expires_at,
-                                orders_ingest_from, access_token_scopes)
-            VALUES (?, ?, 'shopify', ?, ?, 'connected', 'pending',
-                    'custom_app_cc', ?, ?, NULL, NULL, now(), ?)
-            ON CONFLICT (shop_domain) DO UPDATE SET
-                access_token_encrypted   = EXCLUDED.access_token_encrypted,
-                access_token_expires_at  = EXCLUDED.access_token_expires_at,
-                api_secret_encrypted     = EXCLUDED.api_secret_encrypted,
-                client_id_encrypted      = EXCLUDED.client_id_encrypted,
-                refresh_token_encrypted  = NULL,
-                refresh_token_expires_at = NULL,
-                status                   = 'connected',
-                import_status            = 'pending',
-                connection_type          = 'custom_app_cc',
-                access_token_scopes      = EXCLUDED.access_token_scopes
-            WHERE stores.tenant_id = EXCLUDED.tenant_id
-            RETURNING id
-            """;
-
     private static final String UPSERT_PRODUCT = """
             INSERT INTO products (tenant_id, store_id, external_id, title, status, image_url, raw)
             VALUES (?, ?, ?, ?, ?, ?, ?::jsonb)
@@ -314,6 +291,9 @@ public class ShopifySyncService {
     private final ObjectMapper mapper;
     private final TransactionTemplate tx;
     private final BlocklistService blocklist;
+    // Kept in the constructor (tests build this class directly); its only caller here, the custom-app connect, was
+    // removed 2026-12-03 (App Store requirement 2.3.1).
+    @SuppressWarnings("unused")
     private final ShopifySameShopGuard sameShopGuard;
     private final int importLookbackDays;
 
@@ -342,56 +322,6 @@ public class ShopifySyncService {
     // ---- public API -----------------------------------------------------
 
     public record ImportResult(int products, int variants, int orders, int flaggedOrders) {}
-    public record ConnectResult(UUID storeId, String shopName) {}
-
-    /**
-     * Stores a client-credentials custom-app connection (connection_type='custom_app_cc').
-     * Unlike the legacy custom_app path, the access token has a real expiry (~24h) and
-     * will be re-exchanged by ShopifyTokenProvider when it expires.
-     *
-     * @param tenantId        the tenant to associate the store with
-     * @param shopDomain      the myshopify.com domain
-     * @param clientId        the Dev Dashboard Client ID (for re-exchange)
-     * @param clientSecret    the Dev Dashboard Client Secret (also the webhook signing key)
-     * @param accessToken     the plaintext access token from the CC exchange
-     * @param expiresInSeconds token lifetime reported by Shopify (typically 86399)
-     */
-    public ConnectResult connectCustomAppCC(UUID tenantId, String shopDomain,
-                                            String clientId, String clientSecret,
-                                            String accessToken, long expiresInSeconds) {
-        sameShopGuard.assertBoundShop(tenantId, shopDomain);
-        shopifyGateway.forgetOrderPiiTier(shopDomain);   // Build C: a (re)connect starts from the token's real scopes
-        String encryptedToken    = encryptionService.encrypt(accessToken);
-        String encryptedClientId = encryptionService.encrypt(clientId);
-        String encryptedSecret   = encryptionService.encrypt(clientSecret);
-
-        // The CC exchange response itself carries no scope field — read the token's real
-        // granted scopes via a separate, live introspection call so this store's scope guard
-        // reflects Shopify's truth from the moment it's first connected, not an assumption.
-        String grantedScopes = shopifyGateway.fetchGrantedScopes(shopDomain, accessToken);
-        if (grantedScopes == null) {
-            log.warn("Could not read granted scopes at CC connect time for {} — " +
-                      "access_token_scopes will be null until the next successful re-exchange " +
-                      "or a forced refresh", shopDomain);
-        }
-
-        java.sql.Timestamp expiresAt = java.sql.Timestamp.from(
-            java.time.Instant.now().plusSeconds(expiresInSeconds));
-
-        UUID storeId = tx.execute(status -> {
-            UUID id = jdbc.query(UPSERT_STORE_CUSTOM_APP_CC,
-                rs -> rs.next() ? rs.getObject("id", UUID.class) : null,
-                tenantId, shopDomain, encryptedToken, expiresAt,
-                encryptedSecret, encryptedClientId, grantedScopes);
-            if (id == null) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Shop domain is already connected to a different account");
-            }
-            return id;
-        });
-
-        return new ConnectResult(storeId, shopDomain);
-    }
 
     private static final String LOOKUP_STORE =
         "SELECT id FROM stores WHERE shop_domain = ? AND tenant_id = ? AND status = 'connected'";

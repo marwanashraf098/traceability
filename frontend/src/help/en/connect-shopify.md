@@ -8,14 +8,16 @@ alerts: []
 screens: [/settings?tab=connections]
 video:
 ---
-Go to **Settings › Connections**, paste your store's address, tap **Find my store**, then **Connect this store** and approve Traced in Shopify. Only the account owner can connect a store.
+Install Traced from the **Shopify App Store**. Shopify opens Traced inside your admin and connects your store to your Traced account. You never type your store's address. Only the account owner can connect a store.
 
 ## Steps
 
-1. Open **Settings › Connections**. (New accounts see the same step during setup.)
-2. Paste your store's `.myshopify.com` address, or copy the whole address bar from your Shopify admin and paste that. Not sure where to find it? Tap **Where do I find this?**
-3. Tap **Find my store**. Traced shows the store it found — check it's yours.
-4. Tap **Connect this store**. Shopify opens and asks you to approve Traced. Approve, and you come straight back to Traced.
+1. Open **Settings › Connections** and tap **Install from the Shopify App Store**. (New accounts see the same step during setup.)
+2. In Shopify, install Traced and approve it.
+3. Shopify opens Traced inside your admin. If you already have a Traced account, choose to connect this store to it, then confirm in Traced.
+4. You come back to Traced with your store connected.
+
+If you uninstall Traced in Shopify and install it again, the store reconnects by itself the next time you open Traced in Shopify.
 
 ## What Traced does after connecting
 
@@ -33,4 +35,5 @@ A Traced account is linked to one Shopify store. A store already linked to anoth
 ## If something goes wrong
 
 - **Reconnect your store** means Shopify access expired. Tap **Reconnect** and syncing picks up where it left off.
+- If you disconnected the store yourself, tap **Connect with Shopify** in **Settings › Connections** to reconnect the same store.
 - If you see **The official Traced app is live**, tap **Upgrade to the official app**. Your data and history stay as they are.

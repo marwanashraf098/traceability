@@ -13,9 +13,11 @@ import java.util.UUID;
 /**
  * Owner-triggered soft disconnect for a Shopify store.
  *
- * Reuses the EXACT status-flip seam that {@code ShopifyWebhookProcessorJob.handleAppUninstalled()}
- * uses for the app/uninstalled webhook — same UPDATE, same WHERE clause, same "leave the token
- * columns alone" behavior. No parallel disconnect path is introduced.
+ * The owner's PAUSE (V266, disconnect_reason = 'user_pause'). It is deliberately a different write from
+ * {@code ShopifyWebhookProcessorJob.handleAppUninstalled()} ('app_uninstalled'): a pause survives every
+ * incidental auth (the embedded app's token exchange refuses it — only an OAuth-consent reconnect from
+ * Traced clears it), while an uninstall is undone by the merchant reinstalling from the App Store
+ * (App Store requirements 2.3.1 / 2.3.4). Both leave the token columns alone.
  *
  * Shopify-side revocation is intentionally NOT done here: it is a best-effort network call that
  * must happen strictly AFTER this transaction commits, so a slow/failed revoke can never roll
@@ -29,10 +31,11 @@ public class ShopifyDisconnectService {
             FROM stores WHERE id = ? AND tenant_id = ?
             """;
 
-    // Exact seam query from ShopifyWebhookProcessorJob.handleAppUninstalled() — do not diverge.
-    // Deliberately does NOT null access_token_encrypted / refresh_token_encrypted: seam parity.
+    // The pause. Split from the app/uninstalled write in V266: the reason decides whether a later embedded open may
+    // relink the store (an uninstall: yes, through token exchange; a pause: never). Token columns are left alone.
     private static final String DISCONNECT_STORE =
-        "UPDATE stores SET status = 'disconnected' WHERE shop_domain = ? AND tenant_id = ?";
+        "UPDATE stores SET status = 'disconnected', disconnect_reason = 'user_pause', disconnected_at = now() " +
+        "WHERE shop_domain = ? AND tenant_id = ?";
 
     private final JdbcTemplate       jdbc;
     private final EncryptionService  encryptionService;

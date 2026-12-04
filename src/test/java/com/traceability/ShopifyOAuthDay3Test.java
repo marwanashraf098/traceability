@@ -458,6 +458,11 @@ class ShopifyOAuthDay3Test {
             "'prepaid'::order_payment_method, now(), '{\"customer\":{\"name\":\"Carol Nine\"}}'::jsonb)",
             order2, tenantId, storeId);
 
+        // The shop really left: uninstalled and NOT relinked since (V266). Test 7 flipped the row back to 'connected',
+        // which now counts as a relink, and shop/redact for a relinked shop is skipped — this stays the positive control.
+        jdbc.update("UPDATE stores SET status = 'disconnected', disconnect_reason = 'app_uninstalled', " +
+            "disconnected_at = now() WHERE id = ?", storeId);
+
         byte[] body = ("""
                 {"shop_id": 900, "shop_domain": "%s"}
                 """.formatted(shopDomain)).getBytes(StandardCharsets.UTF_8);
@@ -477,6 +482,9 @@ class ShopifyOAuthDay3Test {
             assertThat(row.get("customer_name")).isNull();
             assertThat(row.get("customer_phone")).isNull();
         }
+
+        // Restore for subsequent tests
+        jdbc.update("UPDATE stores SET status = 'connected' WHERE id = ?", storeId);
     }
 
     // -----------------------------------------------------------------------
