@@ -30,6 +30,85 @@
         <surefire.forkCount>3</surefire.forkCount>
     </properties>
 
+    <!-- Release builds never resolve a SNAPSHOT (prod build of d5a79222 failed, 2026-12-04). Jackson's parent POMs
+         (jackson-parent, oss-parent) declare these two snapshot repositories, and Yubico's webauthn-server-parent BOM
+         manages Jackson / Guava / cbor / slf4j with version RANGES — a range is resolved against every declared
+         repository's metadata, so with an empty cache it picked jackson-databind 2.18.11-SNAPSHOT. Redeclaring the
+         same ids here (project repositories win by id) with releases AND snapshots disabled removes them.
+         maven-enforcer-plugin (build section) fails any build with a SNAPSHOT dependency or an unpinned range. -->
+    <repositories>
+        <repository>
+            <id>central-snapshots</id>
+            <url>https://central.sonatype.com/repository/maven-snapshots</url>
+            <releases><enabled>false</enabled></releases>
+            <snapshots><enabled>false</enabled></snapshots>
+        </repository>
+        <repository>
+            <id>sonatype-nexus-snapshots</id>
+            <url>https://oss.sonatype.org/content/repositories/snapshots</url>
+            <releases><enabled>false</enabled></releases>
+            <snapshots><enabled>false</enabled></snapshots>
+        </repository>
+    </repositories>
+    <pluginRepositories>
+        <pluginRepository>
+            <id>central-snapshots</id>
+            <url>https://central.sonatype.com/repository/maven-snapshots</url>
+            <releases><enabled>false</enabled></releases>
+            <snapshots><enabled>false</enabled></snapshots>
+        </pluginRepository>
+        <pluginRepository>
+            <id>sonatype-nexus-snapshots</id>
+            <url>https://oss.sonatype.org/content/repositories/snapshots</url>
+            <releases><enabled>false</enabled></releases>
+            <snapshots><enabled>false</enabled></snapshots>
+        </pluginRepository>
+    </pluginRepositories>
+
+    <!-- Every version Yubico's BOM gives as a RANGE is pinned here, so nothing floats (a new upstream release or a
+         snapshot can't change the build). Jackson / slf4j = Spring Boot's own versions; cbor = the newest 4.x release
+         (the range [4.5.1,5) had floated to 5.0.0-alpha2); guava = the release already in use. httpclient5 is
+         excluded on webauthn-server-core below. -->
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>com.fasterxml.jackson.core</groupId>
+                <artifactId>jackson-databind</artifactId>
+                <version>${jackson-bom.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.fasterxml.jackson.dataformat</groupId>
+                <artifactId>jackson-dataformat-cbor</artifactId>
+                <version>${jackson-bom.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.fasterxml.jackson.datatype</groupId>
+                <artifactId>jackson-datatype-jdk8</artifactId>
+                <version>${jackson-bom.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.fasterxml.jackson.datatype</groupId>
+                <artifactId>jackson-datatype-jsr310</artifactId>
+                <version>${jackson-bom.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.upokecenter</groupId>
+                <artifactId>cbor</artifactId>
+                <version>4.5.6</version>
+            </dependency>
+            <dependency>
+                <groupId>com.google.guava</groupId>
+                <artifactId>guava</artifactId>
+                <version>33.8.0-jre</version>
+            </dependency>
+            <dependency>
+                <groupId>org.slf4j</groupId>
+                <artifactId>slf4j-api</artifactId>
+                <version>${slf4j.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
     <dependencies>
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -211,6 +290,34 @@
 
     <build>
         <plugins>
+            <!-- Fails EVERY build (validate phase — also the Dockerfile's mvn package, which skips tests) when a
+                 resolved dependency is a SNAPSHOT or a version range is left unpinned (prod build of d5a79222,
+                 2026-12-04: a Yubico BOM range resolved jackson-databind 2.18.11-SNAPSHOT). Fix a failure by pinning
+                 the version in <dependencyManagement> above — never by excluding it here. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>no-snapshots-no-ranges</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <configuration>
+                            <rules>
+                                <requireReleaseDeps>
+                                    <message>A dependency resolved to a SNAPSHOT — pin it in dependencyManagement.</message>
+                                    <onlyWhenRelease>false</onlyWhenRelease>
+                                    <searchTransitive>true</searchTransitive>
+                                </requireReleaseDeps>
+                                <banDynamicVersions>
+                                    <message>A dependency version is a range / LATEST / RELEASE / SNAPSHOT — pin it in dependencyManagement.</message>
+                                </banDynamicVersions>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
