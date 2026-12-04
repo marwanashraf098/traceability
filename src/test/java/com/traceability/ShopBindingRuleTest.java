@@ -139,11 +139,9 @@ class ShopBindingRuleTest {
         Owner o = signup("b2");
         UUID storeId = insertStore(o.tenantId(), SHOP_A, "disconnected");
 
-        // Initiate (2.3.1): nothing bound → NO_LINKED_STORE (a first store comes from the App Store install).
         var init = initiate(o, SHOP_A);
-        assertThat(init.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(init.getBody()).containsEntry("code", "NO_LINKED_STORE");
-        assertThat(stateRows(SHOP_A)).isZero();
+        assertThat(init.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(init.getBody()).containsKey("consentUrl");
 
         String location = callback(o.tenantId(), SHOP_A);
         assertThat(location).doesNotContain("shopify_error");
@@ -195,9 +193,11 @@ class ShopBindingRuleTest {
     void b5_noStoreRows_firstConnect_allowedAtBoth() {
         Owner o = signup("b5");
 
+        // Initiate (2.3.1): nothing bound → NO_LINKED_STORE (a first store comes from the App Store install).
         var init = initiate(o, SHOP_A);
-        assertThat(init.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(init.getBody()).containsKey("consentUrl");
+        assertThat(init.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(init.getBody()).containsEntry("code", "NO_LINKED_STORE");
+        assertThat(stateRows(SHOP_A)).isZero();
 
         String location = callback(o.tenantId(), SHOP_A);
         assertThat(location).doesNotContain("shopify_error");
