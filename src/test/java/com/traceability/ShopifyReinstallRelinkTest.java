@@ -57,6 +57,9 @@ import static org.mockito.Mockito.*;
  *       no store at all → 409 NO_LINKED_STORE; a review tenant whose rows are all disconnected → NO_LINKED_STORE.
  *   r9  shop/redact after a reinstall: skipped (no PII erased), superseded, operators alerted; control: an uninstalled
  *       shop is erased and nobody is alerted.
+ *   r11 a Shopify RETRY of an old app/uninstalled (old X-Shopify-Triggered-At, new received_at) arriving after the
+ *       relink, through the real webhook endpoint: Triggered-At stored, ignored, store stays connected; control: an
+ *       uninstall that happened after the relink applies; an unreadable header is stored NULL and never refused.
  *   r10 a reason only ever sits on a disconnected row, whoever writes (trigger + CHECK); a bare status flip back stamps
  *       reconnected_at.
  */
@@ -374,6 +377,68 @@ class ShopifyReinstallRelinkTest {
         assertThat(r.get("disconnect_reason")).isNull();
         assertThat(r.get("disconnected_at")).isNull();
         assertThat(r.get("reconnected_at")).isNotNull();
+    }
+
+    // ── r11 ─────────────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    void r11_retriedUninstall_oldTriggeredAt_newReceivedAt_afterRelink_ignored() {
+        UUID tenant = tenant("R11");
+        String shop = "r11-shop.myshopify.com";
+        UUID store = store(tenant, shop, "connected", "oauth", null);
+        jdbc.update("UPDATE stores SET reconnected_at = now() - interval '5 minutes' WHERE id = ?", store);
+
+        // Shopify retries the uninstall it first tried 30 min ago (before the reinstall): received now.
+        Instant firstTry = Instant.now().minusSeconds(1800).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        UUID retry = postUninstall(shop, firstTry.toString());
+        Map<String, Object> e = jdbc.queryForMap(
+            "SELECT triggered_at, received_at FROM shopify_webhook_events WHERE id = ?", retry);
+        assertThat(e.get("triggered_at")).as("X-Shopify-Triggered-At is stored").isNotNull();
+        assertThat(((Timestamp) e.get("triggered_at")).toInstant()).isEqualTo(firstTry);
+        assertThat(((Timestamp) e.get("received_at")).toInstant()).isAfter(Instant.now().minusSeconds(120));
+
+        processorJob.process(retry, tenant);
+        assertThat(row(store).get("status")).isEqualTo("connected");
+        assertThat(row(store).get("disconnect_reason")).isNull();
+        Map<String, Object> done = jdbc.queryForMap(
+            "SELECT processed_at, process_error, superseded_at FROM shopify_webhook_events WHERE id = ?", retry);
+        assertThat(done.get("processed_at")).isNotNull();
+        assertThat(done.get("process_error")).isNull();
+        assertThat(done.get("superseded_at")).as("recorded as stale, never retried").isNotNull();
+
+        // Control: an uninstall that happened after the relink applies.
+        UUID fresh = postUninstall(shop, Instant.now().toString());
+        processorJob.process(fresh, tenant);
+        assertThat(row(store).get("status")).isEqualTo("disconnected");
+        assertThat(row(store).get("disconnect_reason")).isEqualTo("app_uninstalled");
+
+        // An unreadable header is stored NULL and the webhook is still accepted.
+        UUID garbled = postUninstall(shop, "not-a-time");
+        assertThat(jdbc.queryForObject("SELECT triggered_at FROM shopify_webhook_events WHERE id = ?",
+            Timestamp.class, garbled)).isNull();
+    }
+
+    private UUID postUninstall(String shop, String triggeredAt) {
+        byte[] body = ("{\"shop_domain\":\"" + shop + "\"}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String webhookId = "r11-" + UUID.randomUUID();
+        HttpHeaders h = new HttpHeaders();
+        h.setContentType(MediaType.APPLICATION_JSON);
+        h.set("X-Shopify-Topic", "app/uninstalled");
+        h.set("X-Shopify-Shop-Domain", shop);
+        h.set("X-Shopify-Webhook-Id", webhookId);
+        h.set("X-Shopify-Triggered-At", triggeredAt);
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(
+                clientSecret.getBytes(java.nio.charset.StandardCharsets.UTF_8), "HmacSHA256"));
+            h.set("X-Shopify-Hmac-Sha256", java.util.Base64.getEncoder().encodeToString(mac.doFinal(body)));
+        } catch (Exception ex) {
+            throw new RuntimeException(ex);
+        }
+        ResponseEntity<String> r = rest.exchange(base() + "/webhooks/shopify/app/uninstalled", HttpMethod.POST,
+            new HttpEntity<>(body, h), String.class);
+        assertThat(r.getStatusCode().value()).isEqualTo(200);
+        return jdbc.queryForObject("SELECT id FROM shopify_webhook_events WHERE webhook_id = ?", UUID.class, webhookId);
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────────────────────────────

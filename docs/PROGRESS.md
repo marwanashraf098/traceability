@@ -11,8 +11,8 @@
   - Run `scripts/ops/2026-12-03-disconnect-reason-backfill-check.sql` before deploying.
 - Writers:
   - Disconnect button → `user_pause`. app/uninstalled → `app_uninstalled`.
-  - Late-uninstall guard: an app/uninstalled whose `received_at` is before `reconnected_at` is skipped (superseded). X-Shopify-Triggered-At is not captured.
-  - Known gap: a Shopify retry of an old uninstall delivered after the relink has a new received_at, so it is applied.
+  - Late-uninstall guard: an app/uninstalled whose event time is before `reconnected_at` is skipped (superseded). Event time = `LEAST(COALESCE(triggered_at, received_at), received_at)`.
+  - X-Shopify-Triggered-At is now stored on every webhook (`shopify_webhook_events.triggered_at`, V266; unreadable → NULL, never refused). A Shopify retry of an old uninstall keeps its old Triggered-At, so it is skipped too (r11). The shop/redact check uses the same event time. Events stored before V266 have no triggered_at and fall back to received_at.
 - Token exchange relinks an `app_uninstalled` OAuth row:
   - The tenant comes only from the hatch. ShopifySameShopGuard still applies, so a review tenant can never relink a different shop while another is connected.
   - The relink sets `reconnected_at`, clears the reason, sets import pending, and enqueues import + webhooks.

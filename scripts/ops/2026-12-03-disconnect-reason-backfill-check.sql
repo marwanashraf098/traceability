@@ -1,8 +1,11 @@
 -- V266 (disconnect reason) — READ-ONLY. Run in psql as postgres (owner) BEFORE deploying V266:
 -- lists exactly the stores the migration's backfill would mark 'app_uninstalled' (expected 2026-12-03:
 -- j90uuk-yz only), and every other disconnected store with the evidence that keeps it a pause.
--- Same predicate as V266's backfill — change both together. Nothing here writes.
-SET statement_timeout = '60s';
+-- Same predicate as V266's backfill — change both together. Nothing here writes: it runs in a READ ONLY
+-- transaction (Postgres refuses any write in it) and ends with ROLLBACK. Works before V266 (it reads no V266 column)
+-- and after it.
+BEGIN TRANSACTION READ ONLY;
+SET LOCAL statement_timeout = '60s';
 
 WITH last_uninstall AS (
     SELECT DISTINCT ON (e.tenant_id, e.shop_domain)
@@ -31,3 +34,5 @@ FROM stores s
 LEFT JOIN last_uninstall u ON u.tenant_id = s.tenant_id AND u.shop_domain = s.shop_domain
 WHERE s.status = 'disconnected'
 ORDER BY backfill_marks_uninstalled DESC, s.shop_domain;
+
+ROLLBACK;

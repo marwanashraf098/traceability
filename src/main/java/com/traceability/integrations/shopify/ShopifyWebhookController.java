@@ -47,8 +47,8 @@ public class ShopifyWebhookController {
 
     private static final String INSERT_EVENT = """
             INSERT INTO shopify_webhook_events
-                (tenant_id, topic, shop_domain, webhook_id, payload_raw)
-            VALUES (?, ?, ?, ?, ?::jsonb)
+                (tenant_id, topic, shop_domain, webhook_id, payload_raw, triggered_at)
+            VALUES (?, ?, ?, ?, ?::jsonb, ?)
             ON CONFLICT (webhook_id) DO NOTHING
             RETURNING id
             """;
@@ -96,6 +96,7 @@ public class ShopifyWebhookController {
             @RequestHeader(value = "X-Shopify-Shop-Domain", defaultValue = "") String shopDomain,
             @RequestHeader(value = "X-Shopify-Hmac-Sha256", defaultValue = "") String hmacHeader,
             @RequestHeader(value = "X-Shopify-Webhook-Id",  defaultValue = "") String webhookId,
+            @RequestHeader(value = "X-Shopify-Triggered-At", defaultValue = "") String triggeredAtHeader,
             @RequestBody byte[] rawBody) {
 
         // Step 1: Resolve tenant early via DEFINER (no GUC required).
@@ -133,7 +134,8 @@ public class ShopifyWebhookController {
         String payloadJson = payload.toString();
         String effectiveWebhookId = webhookId.isBlank() ? generateFallbackId(topic, shopDomain, payloadJson) : webhookId;
 
-        UUID eventId = insertEvent(tenantId, topic, shopDomain, effectiveWebhookId, payloadJson);
+        UUID eventId = insertEvent(tenantId, topic, shopDomain, effectiveWebhookId, payloadJson,
+            parseTriggeredAt(triggeredAtHeader));
         if (eventId == null) {
             // ON CONFLICT DO NOTHING — already received this webhook_id.
             log.debug("Duplicate Shopify webhook id={} shop={} topic={} — ack and skip", webhookId, shopDomain, topic);
@@ -215,14 +217,29 @@ public class ShopifyWebhookController {
         }
     }
 
+    /**
+     * X-Shopify-Triggered-At (V266): when Shopify says the event happened — a retry keeps it while received_at is new.
+     * Missing or unreadable → NULL (never refuses the webhook); readers use
+     * LEAST(COALESCE(triggered_at, received_at), received_at), so a value in the future can never make an event later.
+     */
+    static java.sql.Timestamp parseTriggeredAt(String header) {
+        if (header == null || header.isBlank()) return null;
+        try {
+            return java.sql.Timestamp.from(java.time.OffsetDateTime.parse(header.trim()).toInstant());
+        } catch (RuntimeException e) {
+            log.debug("Shopify webhook: unreadable X-Shopify-Triggered-At — stored NULL");
+            return null;
+        }
+    }
+
     private UUID insertEvent(UUID tenantId, String topic, String shopDomain,
-                              String webhookId, String payloadJson) {
+                              String webhookId, String payloadJson, java.sql.Timestamp triggeredAt) {
         com.traceability.tenancy.TenantContext.set(tenantId);
         try {
             return tx.execute(s ->
                 jdbc.query(INSERT_EVENT,
                     rs -> rs.next() ? rs.getObject("id", UUID.class) : null,
-                    tenantId, topic, shopDomain, webhookId, payloadJson));
+                    tenantId, topic, shopDomain, webhookId, payloadJson, triggeredAt));
         } finally {
             com.traceability.tenancy.TenantContext.clear();
         }

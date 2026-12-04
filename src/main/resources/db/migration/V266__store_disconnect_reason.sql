@@ -17,13 +17,23 @@
 --   disconnected_at    when it was disconnected (NULL for rows disconnected before V266,
 --                      except the backfilled ones).
 --   reconnected_at     the last time a disconnected row was linked again (token exchange or
---                      an OAuth relink). An app/uninstalled event received before it is
---                      stale (a late delivery of the uninstall the reinstall already
+--                      an OAuth relink). An app/uninstalled event that happened before it
+--                      (Triggered-At, else received_at) is stale (a late delivery of the uninstall the reinstall already
 --                      answered) and is skipped; shop/redact for such a shop is skipped too.
 --
 -- A reason only ever sits on a disconnected row (CHECK + the trigger below, which clears it for
 -- any writer that sets the status back).
 -- ============================================================
+
+-- When Shopify says the event happened (X-Shopify-Triggered-At, captured on every webhook from V266 on;
+-- NULL for older rows or when the header is missing / unreadable). A Shopify RETRY keeps the original
+-- Triggered-At but gets a new received_at, so the late-uninstall guard compares the event's time,
+-- LEAST(COALESCE(triggered_at, received_at), received_at) — never later than its arrival.
+ALTER TABLE shopify_webhook_events
+    ADD COLUMN triggered_at timestamptz NULL;
+
+COMMENT ON COLUMN shopify_webhook_events.triggered_at IS
+    'X-Shopify-Triggered-At as sent (NULL = not sent / unreadable / before V266). Event time = LEAST(COALESCE(triggered_at, received_at), received_at).';
 
 ALTER TABLE stores
     ADD COLUMN disconnect_reason text        NULL,

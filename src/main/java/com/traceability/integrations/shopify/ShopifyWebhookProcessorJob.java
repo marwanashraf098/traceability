@@ -84,20 +84,24 @@ public class ShopifyWebhookProcessorJob {
      * app/uninstalled (V266). Not the owner's pause (ShopifyDisconnectService writes 'user_pause'): an uninstall is undone
      * by the merchant reinstalling from the App Store — the embedded app's token exchange relinks an 'app_uninstalled'
      * OAuth row (App Store requirements 2.3.1 / 2.3.4). It overrides an earlier pause (the uninstall is the newer fact),
-     * but never an uninstall event received BEFORE the row's last relink: that is a late delivery of the uninstall the
+     * but never an uninstall event that HAPPENED before the row's last relink: that is a late delivery of the uninstall the
      * reinstall already answered (Shopify retries a failed delivery for up to 48 h), so it changes nothing.
+     * "Happened" = the event time (V266): Shopify's X-Shopify-Triggered-At when captured, else when it arrived — never
+     * later than its arrival: LEAST(COALESCE(triggered_at, received_at), received_at). A Shopify retry of an old uninstall
+     * keeps its old Triggered-At but gets a new received_at. Same expression in SHOP_REINSTALLED_SINCE_UNINSTALL.
      */
     private static final String DISCONNECT_STORE_UNINSTALLED = """
             UPDATE stores
                SET status = 'disconnected', disconnect_reason = 'app_uninstalled', disconnected_at = now()
              WHERE shop_domain = ? AND tenant_id = ?
                AND (reconnected_at IS NULL
-                    OR reconnected_at < (SELECT received_at FROM shopify_webhook_events WHERE id = ?))
+                    OR reconnected_at < (SELECT LEAST(COALESCE(triggered_at, received_at), received_at)
+                                          FROM shopify_webhook_events WHERE id = ?))
             """;
 
-    /** A late app/uninstalled (received before the store's last relink): the event is marked superseded, never applied. */
+    /** A late app/uninstalled (it happened — Triggered-At, else received_at — before the store's last relink): marked superseded, never applied. */
     static final String UNINSTALL_BEFORE_RELINK_REASON =
-        "stale app/uninstalled: received before the store was relinked (reinstall) — store left connected";
+        "stale app/uninstalled: happened before the store was relinked (reinstall) — store left connected";
 
     /**
      * shop/redact for a shop that reinstalled: the store row is live again and was relinked after the uninstall this
@@ -111,10 +115,13 @@ public class ShopifyWebhookProcessorJob {
                 AND s.status <> 'disconnected'
                 AND s.reconnected_at IS NOT NULL
                 AND s.reconnected_at > COALESCE(
-                      (SELECT max(u.received_at) FROM shopify_webhook_events u
+                      (SELECT max(LEAST(COALESCE(u.triggered_at, u.received_at), u.received_at))
+                         FROM shopify_webhook_events u
                         WHERE u.tenant_id = s.tenant_id AND u.shop_domain = s.shop_domain
                           AND u.topic = 'app/uninstalled'
-                          AND u.received_at <= (SELECT received_at FROM shopify_webhook_events WHERE id = ?)),
+                          AND LEAST(COALESCE(u.triggered_at, u.received_at), u.received_at)
+                              <= (SELECT LEAST(COALESCE(triggered_at, received_at), received_at)
+                                    FROM shopify_webhook_events WHERE id = ?)),
                       '-infinity'::timestamptz))
             """;
 
