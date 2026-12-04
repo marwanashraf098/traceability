@@ -634,87 +634,89 @@ export default function EmbeddedApp() {
   ]
 
   useEffect(() => {
-    // Token exchange fires in parallel with the four data fetches below (same round-trip
-    // cost as before — no added latency on the happy path). On NOT_PROVISIONED (no Traced
-    // account owns this store) onboarding renders in place of the dashboard (Build D). linkStatus starts
-    // 'checking' so the four sections never mount (and never flash their error Banners)
-    // until we know which case we're in — the four fetches still run underneath and
-    // populate their state regardless, so once linkStatus resolves to 'linked' the
-    // dashboard renders immediately with whatever those fetches have resolved to by then.
-    authFetch('/api/v1/embedded/token-exchange', { method: 'POST' })
+    // The token exchange runs FIRST and every data call waits for it to settle. A reinstall relinks the store INSIDE
+    // the exchange (stores.status disconnected → connected): a /stores/status answered before that commit said
+    // 'disconnected' and the Connection card showed "Connect this store to Traced" until a reload (prod 2026-12-04).
+    // So no response from before the exchange finished is ever rendered. linkStatus stays 'checking' (one shared
+    // skeleton) meanwhile. On NOT_PROVISIONED (Build D onboarding) or SHOPIFY_STORE_DISCONNECTED (pause card) the
+    // dashboard isn't shown, so its data isn't fetched.
+    let cancelled = false
+
+    const exchange: Promise<LinkStatus> = authFetch('/api/v1/embedded/token-exchange', { method: 'POST' })
       .then(async r => {
         if (r.status === 401) {
           const body = await r.json().catch(() => ({})) as { error?: string }
-          if (body?.error === 'NOT_PROVISIONED') {
-            setLinkStatus('not_linked')
-            return
-          }
+          if (body?.error === 'NOT_PROVISIONED') return 'not_linked'
           // Other 401s (bad session token) → fall through to 'linked' below; the
           // data-fetch calls will also fail and show their error Banners as before.
         }
         if (r.status === 409) {
           const body = await r.json().catch(() => ({})) as { error?: string }
-          if (body?.error === 'SHOPIFY_STORE_DISCONNECTED') {
-            setLinkStatus('disconnected')
-            return
-          }
+          if (body?.error === 'SHOPIFY_STORE_DISCONNECTED') return 'disconnected'
           // An unrecognized 409 shape falls through to 'linked' below rather than
           // guessing — the dashboard's own per-section error Banners still apply.
         }
-        // 204 (success/skip), 502, 503 → dashboard renders normally — or, right after Traced
+        // 204 (success/skip/relink), 502, 503 → dashboard renders normally — or, right after Traced
         // confirmed a pending link (?traced_connected=1), the "connected" screen first.
-        setLinkStatus(r.status === 204 && cameBackConnected() ? 'connected' : 'linked')
+        return (r.status === 204 && cameBackConnected() ? 'connected' : 'linked') as LinkStatus
       })
-      .catch(() => setLinkStatus('linked')) // network error on token-exchange itself → don't block the dashboard
+      .catch(() => 'linked' as LinkStatus) // network error on token-exchange itself → don't block the dashboard
 
-    // All four data requests fire in parallel — each section populates independently.
-    authFetch('/api/v1/embedded/stores/status')
-      .then(r => r.ok ? r.json() as Promise<StoreRow[]> : Promise.reject(r.status))
-      .then(d  => setStoresState({ status: 'ok', data: d }))
-      .catch(() => setStoresState({ status: 'err' }))
+    exchange.then(status => {
+      if (cancelled) return
+      if (status === 'linked' || status === 'connected') loadDashboardData()
+      setLinkStatus(status)
+    })
 
-    authFetch('/api/v1/embedded/inventory/summary')
-      .then(r => r.ok ? r.json() as Promise<InventorySummary> : Promise.reject(r.status))
-      .then(d  => setInvState({ status: 'ok', data: d }))
-      .catch(() => setInvState({ status: 'err' }))
+    function loadDashboardData() {
+      const ok = () => !cancelled
+      authFetch('/api/v1/embedded/stores/status')
+        .then(r => r.ok ? r.json() as Promise<StoreRow[]> : Promise.reject(r.status))
+        .then(d  => { if (ok()) setStoresState({ status: 'ok', data: d }) })
+        .catch(() => { if (ok()) setStoresState({ status: 'err' }) })
 
-    authFetch('/api/v1/embedded/orders/daily-counts?days=14')
-      .then(r => r.ok ? r.json() as Promise<DayCount[]> : Promise.reject(r.status))
-      .then(d  => setActState({ status: 'ok', data: d }))
-      .catch(() => setActState({ status: 'err' }))
+      authFetch('/api/v1/embedded/inventory/summary')
+        .then(r => r.ok ? r.json() as Promise<InventorySummary> : Promise.reject(r.status))
+        .then(d  => { if (ok()) setInvState({ status: 'ok', data: d }) })
+        .catch(() => { if (ok()) setInvState({ status: 'err' }) })
 
-    authFetch('/api/v1/embedded/exceptions?limit=10')
-      .then(r => r.ok ? r.json() as Promise<ExceptionsData> : Promise.reject(r.status))
-      .then(d  => setExcState({ status: 'ok', data: d }))
-      .catch(() => setExcState({ status: 'err' }))
+      authFetch('/api/v1/embedded/orders/daily-counts?days=14')
+        .then(r => r.ok ? r.json() as Promise<DayCount[]> : Promise.reject(r.status))
+        .then(d  => { if (ok()) setActState({ status: 'ok', data: d }) })
+        .catch(() => { if (ok()) setActState({ status: 'err' }) })
 
-    authFetch('/api/v1/embedded/orders/funnel')
-      .then(r => r.ok ? r.json() as Promise<FunnelCounts> : Promise.reject(r.status))
-      .then(d  => setFunnelState({ status: 'ok', data: d }))
-      .catch(() => setFunnelState({ status: 'err' }))
+      authFetch('/api/v1/embedded/exceptions?limit=10')
+        .then(r => r.ok ? r.json() as Promise<ExceptionsData> : Promise.reject(r.status))
+        .then(d  => { if (ok()) setExcState({ status: 'ok', data: d }) })
+        .catch(() => { if (ok()) setExcState({ status: 'err' }) })
 
-    authFetch('/api/v1/embedded/overview/late-to-pack')
-      .then(r => r.ok ? r.json() as Promise<LateToPack> : Promise.reject(r.status))
-      .then(d  => setLtpState({ status: 'ok', data: d }))
-      .catch(() => setLtpState({ status: 'err' }))
+      authFetch('/api/v1/embedded/orders/funnel')
+        .then(r => r.ok ? r.json() as Promise<FunnelCounts> : Promise.reject(r.status))
+        .then(d  => { if (ok()) setFunnelState({ status: 'ok', data: d }) })
+        .catch(() => { if (ok()) setFunnelState({ status: 'err' }) })
 
-    authFetch('/api/v1/embedded/orders/list')
-      .then(r => r.ok ? r.json() as Promise<EmbeddedOrderRow[]> : Promise.reject(r.status))
-      .then(d  => setOrdersState({ status: 'ok', data: d }))
-      .catch(() => setOrdersState({ status: 'err' }))
+      authFetch('/api/v1/embedded/overview/late-to-pack')
+        .then(r => r.ok ? r.json() as Promise<LateToPack> : Promise.reject(r.status))
+        .then(d  => { if (ok()) setLtpState({ status: 'ok', data: d }) })
+        .catch(() => { if (ok()) setLtpState({ status: 'err' }) })
 
-    // Onboarding gate: a failure just shows no card (never blocks the dashboard).
-    authFetch('/api/v1/embedded/setup')
-      .then(r => r.ok ? r.json() as Promise<{ setupStep?: unknown }> : Promise.reject(r.status))
-      .then(d  => setSetupStep(d?.setupStep === 'shopify' || d?.setupStep === 'address' ? d.setupStep : null))
-      .catch(() => setSetupStep(null))
+      authFetch('/api/v1/embedded/orders/list')
+        .then(r => r.ok ? r.json() as Promise<EmbeddedOrderRow[]> : Promise.reject(r.status))
+        .then(d  => { if (ok()) setOrdersState({ status: 'ok', data: d }) })
+        .catch(() => { if (ok()) setOrdersState({ status: 'err' }) })
+
+      // Onboarding gate: a failure just shows no card (never blocks the dashboard).
+      authFetch('/api/v1/embedded/setup')
+        .then(r => r.ok ? r.json() as Promise<{ setupStep?: unknown }> : Promise.reject(r.status))
+        .then(d  => { if (ok()) setSetupStep(d?.setupStep === 'shopify' || d?.setupStep === 'address' ? d.setupStep : null) })
+        .catch(() => { if (ok()) setSetupStep(null) })
+    }
+
+    return () => { cancelled = true }
   }, [authFetch])
 
-  // 'checking': render one shared skeleton, not four independent section skeletons — avoids
-  // flashing four "Could not load..." Banners in the not-linked case (item 6). The four data
-  // fetches above still fire and populate their own state regardless of linkStatus, so once
-  // it resolves to 'linked' the dashboard below renders immediately with whatever they've
-  // already resolved to — no added round-trip versus the pre-Option-A behavior.
+  // 'checking': render one shared skeleton while the token exchange runs — the data fetches start only after it
+  // settles, so no section (and no "Connect this store" banner) renders from a pre-exchange answer.
   if (linkStatus === 'checking') {
     return (
       <Page title="Traced">
