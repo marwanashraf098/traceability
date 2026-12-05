@@ -46,17 +46,22 @@ public class CustomerFeeSettingsService {
                                 BigDecimal percent, BigDecimal minAmount, BigDecimal maxAmount) {}
 
     public record ExchangePricing(boolean anyProduct, boolean sameOrLowerOnly, BigDecimal maxDifference,
-                                  boolean freeVariantSwaps, boolean sameProductSwapRefunds) {}
+                                  boolean freeVariantSwaps, boolean sameProductSwapRefunds, boolean blockCheaper) {}
 
     /**
      * {@code freeVariantSwaps} null = keep the stored value (it defaults to true for stores that existed before V210).
      * {@code sameProductSwapRefunds} null = keep the stored value (V223, default false).
+     * {@code blockCheaper} null = keep the stored value (V281 "Block cheaper exchanges", default false).
      */
     public record ExchangePricingInput(Boolean anyProduct, Boolean sameOrLowerOnly, BigDecimal maxDifference,
-                                       Boolean freeVariantSwaps, Boolean sameProductSwapRefunds) {
+                                       Boolean freeVariantSwaps, Boolean sameProductSwapRefunds, Boolean blockCheaper) {
         public ExchangePricingInput(Boolean anyProduct, Boolean sameOrLowerOnly, BigDecimal maxDifference,
                                     Boolean freeVariantSwaps) {
-            this(anyProduct, sameOrLowerOnly, maxDifference, freeVariantSwaps, null);
+            this(anyProduct, sameOrLowerOnly, maxDifference, freeVariantSwaps, null, null);
+        }
+        public ExchangePricingInput(Boolean anyProduct, Boolean sameOrLowerOnly, BigDecimal maxDifference,
+                                    Boolean freeVariantSwaps, Boolean sameProductSwapRefunds) {
+            this(anyProduct, sameOrLowerOnly, maxDifference, freeVariantSwaps, sameProductSwapRefunds, null);
         }
     }
 
@@ -105,7 +110,7 @@ public class CustomerFeeSettingsService {
         Map<String, Object> t = jdbc.queryForMap(
             "SELECT portal_exchange_any_product, portal_exchange_same_or_lower_only, portal_exchange_max_difference, " +
             "       portal_free_variant_swaps, portal_same_product_swap_refunds, portal_merchant_fault_reasons, " +
-            "       portal_replacement_fees " +
+            "       portal_replacement_fees, portal_exchange_block_cheaper " +
             "FROM tenants WHERE id = ?", tenantId);
 
         List<Override> overrides = jdbc.query(
@@ -129,7 +134,8 @@ public class CustomerFeeSettingsService {
                 Boolean.TRUE.equals(t.get("portal_exchange_same_or_lower_only")),
                 (BigDecimal) t.get("portal_exchange_max_difference"),
                 Boolean.TRUE.equals(t.get("portal_free_variant_swaps")),
-                Boolean.TRUE.equals(t.get("portal_same_product_swap_refunds"))),
+                Boolean.TRUE.equals(t.get("portal_same_product_swap_refunds")),
+                Boolean.TRUE.equals(t.get("portal_exchange_block_cheaper"))),
             Boolean.TRUE.equals(t.get("portal_replacement_fees")));
     }
 
@@ -240,13 +246,15 @@ public class CustomerFeeSettingsService {
         if (maxDiff != null && !wholeInRange(maxDiff, true)) throw CustomerFeeException.maxDifference();
         Map<String, Object> t = jdbc.queryForMap(
             "SELECT portal_exchange_any_product, portal_exchange_same_or_lower_only, portal_exchange_max_difference, " +
-            "       portal_free_variant_swaps, portal_same_product_swap_refunds FROM tenants WHERE id = ? FOR UPDATE", tenantId);
+            "       portal_free_variant_swaps, portal_same_product_swap_refunds, portal_exchange_block_cheaper " +
+            "FROM tenants WHERE id = ? FOR UPDATE", tenantId);
         Map<String, Object> before = new LinkedHashMap<>();
         before.put("anyProduct", Boolean.TRUE.equals(t.get("portal_exchange_any_product")));
         before.put("sameOrLowerOnly", Boolean.TRUE.equals(t.get("portal_exchange_same_or_lower_only")));
         before.put("maxDifference", norm((BigDecimal) t.get("portal_exchange_max_difference")));
         before.put("freeVariantSwaps", Boolean.TRUE.equals(t.get("portal_free_variant_swaps")));
         before.put("sameProductSwapRefunds", Boolean.TRUE.equals(t.get("portal_same_product_swap_refunds")));
+        before.put("blockCheaper", Boolean.TRUE.equals(t.get("portal_exchange_block_cheaper")));
         Map<String, Object> after = new LinkedHashMap<>();
         after.put("anyProduct", Boolean.TRUE.equals(in.anyProduct()));
         after.put("sameOrLowerOnly", Boolean.TRUE.equals(in.sameOrLowerOnly()));
@@ -254,12 +262,13 @@ public class CustomerFeeSettingsService {
         after.put("freeVariantSwaps", in.freeVariantSwaps() == null ? before.get("freeVariantSwaps") : in.freeVariantSwaps());
         after.put("sameProductSwapRefunds", in.sameProductSwapRefunds() == null
             ? before.get("sameProductSwapRefunds") : in.sameProductSwapRefunds());
+        after.put("blockCheaper", in.blockCheaper() == null ? before.get("blockCheaper") : in.blockCheaper());
         if (after.equals(before)) return get();
         jdbc.update("UPDATE tenants SET portal_exchange_any_product = ?, portal_exchange_same_or_lower_only = ?, " +
                     "    portal_exchange_max_difference = ?, portal_free_variant_swaps = ?, " +
-                    "    portal_same_product_swap_refunds = ? WHERE id = ?",
+                    "    portal_same_product_swap_refunds = ?, portal_exchange_block_cheaper = ? WHERE id = ?",
             after.get("anyProduct"), after.get("sameOrLowerOnly"), after.get("maxDifference"),
-            after.get("freeVariantSwaps"), after.get("sameProductSwapRefunds"), tenantId);
+            after.get("freeVariantSwaps"), after.get("sameProductSwapRefunds"), after.get("blockCheaper"), tenantId);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("from", before);
         m.put("to", after);

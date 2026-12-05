@@ -272,8 +272,9 @@ function ExchangePricingEditor({ draft, onChange, owner, edited, errors, capErro
       <PricingSwitch title={t('settings.portal.fees.pricing.freeSwaps')} help={t('settings.portal.fees.pricing.freeSwapsHelp')}
         checked={p.freeVariantSwaps} onChange={v => set({ freeVariantSwaps: v })} disabled={ro}
         edited={edited.has('pricing.freeSwaps')} />
-      {/* V223 — only matters while same-product swaps use the price difference. */}
-      {!p.freeVariantSwaps && (
+      {/* V223 — only matters while same-product swaps use the price difference and cheaper ones aren't blocked (V281:
+          the value is kept while hidden). */}
+      {!p.freeVariantSwaps && !p.blockCheaper && (
         <PricingSwitch title={t('settings.portal.fees.pricing.sameProductRefunds')}
           help={t('settings.portal.fees.pricing.sameProductRefundsHelp')}
           checked={p.sameProductSwapRefunds} onChange={v => set({ sameProductSwapRefunds: v })} disabled={ro}
@@ -299,6 +300,14 @@ function ExchangePricingEditor({ draft, onChange, owner, edited, errors, capErro
               ? <p className="text-small text-critical" role="alert" data-testid="error-max-difference">{t('settings.portal.fees.priceMode.capRequired')}</p>
               : <p className="text-small text-muted">{t('settings.portal.fees.priceMode.capHelp')}</p>}
           </div>
+        )}
+      </div>
+      <div className="px-6 py-5 space-y-2" data-testid="block-cheaper">
+        <PricingSwitch inline title={t('settings.portal.fees.pricing.blockCheaper')} help={t('settings.portal.fees.pricing.blockCheaperHelp')}
+          checked={p.blockCheaper} onChange={v => set({ blockCheaper: v })} disabled={ro}
+          edited={edited.has('pricing.blockCheaper')} />
+        {p.blockCheaper && p.priceMode === 'lower' && (
+          <p className="text-small text-muted" data-testid="block-cheaper-exact">{t('settings.portal.fees.pricing.blockCheaperExact')}</p>
         )}
       </div>
       {errors.pricing && <div className="px-6 py-4"><ErrorLine error={errors.pricing} testId="error-exchange-pricing" /></div>}

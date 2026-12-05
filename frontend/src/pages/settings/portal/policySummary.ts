@@ -45,6 +45,8 @@ export interface PolicyInput {
     freeVariantSwaps: boolean
     sameOrLowerOnly: boolean
     maxDifference: number | null
+    /** V281 — "Block cheaper exchanges"; absent = off. */
+    blockCheaper?: boolean
     rules: Record<FeeKind, FeeRuleSummary | null>
   }
 }
@@ -81,9 +83,14 @@ export function policySummary(s: PolicyInput): PolicyLine[] {
       lines.push({ key: f.anyProduct ? 'exchangeAny' : 'exchangeSame' })
       if (f.anyProduct && f.freeVariantSwaps) lines.push({ key: 'swapsFree' })
       const mode = priceModeOf(f)
-      lines.push(mode === 'lower' ? { key: 'priceLower' }
-        : mode === 'cap' ? { key: 'priceCap', amount: f.maxDifference ?? 0 }
-          : { key: 'priceNoLimit' })
+      if (f.blockCheaper && mode === 'lower') {
+        lines.push({ key: 'priceExact' })
+      } else {
+        lines.push(mode === 'lower' ? { key: 'priceLower' }
+          : mode === 'cap' ? { key: 'priceCap', amount: f.maxDifference ?? 0 }
+            : { key: 'priceNoLimit' })
+        if (f.blockCheaper) lines.push({ key: 'cheaperBlocked' })
+      }
     }
   }
 

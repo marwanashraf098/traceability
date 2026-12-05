@@ -124,6 +124,17 @@ public final class PortalAmounts {
         public boolean unknown() { return paidPrice == null; }
 
         /**
+         * V281 — "Block cheaper exchanges": the replacement costs less than the price paid, both sides rounded to whole
+         * EGP first (HALF_UP), no tolerance — on the RAW prices, never the floored amount (a same-product swap's
+         * difference is floored at 0 while same-product refunds are off). An unknown paid price is never cheaper; a
+         * combined (multi-line) difference is judged line by line, never here.
+         */
+        public boolean cheaper() {
+            if (unknown() || combined != null || replacementPrice == null) return false;
+            return whole(replacementPrice).compareTo(whole(paidPrice)) < 0;
+        }
+
+        /**
          * The difference that is charged or paid back. {@code floorAtZero} (a same-product swap while the store's
          * "Same-product swaps can refund the customer" is off): a lower new price never pays the customer back — 0.
          * An unknown paid price ({@link #unknown}): 0 — nothing is charged or paid back.
@@ -299,7 +310,13 @@ public final class PortalAmounts {
      * difference both ways.
      */
     public record ExchangePricing(boolean anyProduct, boolean sameOrLowerOnly, BigDecimal maxDifference, boolean freeSwaps,
-                                  boolean sameProductRefunds) {
+                                  boolean sameProductRefunds, boolean blockCheaper) {
+        /** Before V281 — cheaper exchanges allowed. */
+        public ExchangePricing(boolean anyProduct, boolean sameOrLowerOnly, BigDecimal maxDifference, boolean freeSwaps,
+                               boolean sameProductRefunds) {
+            this(anyProduct, sameOrLowerOnly, maxDifference, freeSwaps, sameProductRefunds, false);
+        }
+
         /** Before V223 — a same-product swap paid back a lower price (the setting on). */
         public ExchangePricing(boolean anyProduct, boolean sameOrLowerOnly, BigDecimal maxDifference, boolean freeSwaps) {
             this(anyProduct, sameOrLowerOnly, maxDifference, freeSwaps, true);
@@ -320,18 +337,23 @@ public final class PortalAmounts {
     public static ExchangePricing exchangePricing(JdbcTemplate jdbc, UUID tenantId) {
         Map<String, Object> t = jdbc.queryForMap(
             "SELECT portal_exchange_any_product, portal_exchange_same_or_lower_only, portal_exchange_max_difference, " +
-            "       portal_free_variant_swaps, portal_same_product_swap_refunds FROM tenants WHERE id = ?", tenantId);
+            "       portal_free_variant_swaps, portal_same_product_swap_refunds, portal_exchange_block_cheaper " +
+            "FROM tenants WHERE id = ?", tenantId);
         return new ExchangePricing(Boolean.TRUE.equals(t.get("portal_exchange_any_product")),
             Boolean.TRUE.equals(t.get("portal_exchange_same_or_lower_only")),
             (BigDecimal) t.get("portal_exchange_max_difference"),
             Boolean.TRUE.equals(t.get("portal_free_variant_swaps")),
-            Boolean.TRUE.equals(t.get("portal_same_product_swap_refunds")));
+            Boolean.TRUE.equals(t.get("portal_same_product_swap_refunds")),
+            Boolean.TRUE.equals(t.get("portal_exchange_block_cheaper")));
     }
 
     /**
      * Why an exchange can't be sent as quoted, or null: {@code approximate_price} (a different product needs the price
      * actually paid — only today's catalogue price is known), {@code same_or_lower_only}, {@code max_difference}, or
-     * {@code cod_limit} (more than a courier can collect).
+     * {@code cod_limit} (more than a courier can collect). V281: {@code cheaper} — "Block cheaper exchanges" on and the
+     * replacement costs less than the price paid ({@link Difference#cheaper}). Only where a difference applies: a
+     * same-product swap is exempt while variant swaps are free, a defect replacement always (it has no difference),
+     * and an unknown paid price is never blocked.
      */
     public static String exchangeBlock(ExchangePricing p, boolean sameProduct, Quote q) {
         if (!sameProduct) {
@@ -341,6 +363,7 @@ public final class PortalAmounts {
                 return "approximate_price";
             }
         }
+        if (p.blockCheaper() && q.difference() != null && q.difference().cheaper()) return "cheaper";
         BigDecimal diff = q.priceDifference();
         if (diff != null && p.sameOrLowerOnly() && diff.signum() > 0) return "same_or_lower_only";
         if (diff != null && p.maxDifference() != null && diff.compareTo(p.maxDifference()) > 0) return "max_difference";
@@ -363,6 +386,7 @@ public final class PortalAmounts {
                 return "approximate_price";
             }
         }
+        if (p.blockCheaper() && lineDiffs.stream().anyMatch(d -> d != null && d.cheaper())) return "cheaper";
         for (Difference d : lineDiffs) {
             if (d == null || d.unknown()) continue;
             BigDecimal diff = d.amount();

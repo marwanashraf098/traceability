@@ -51,6 +51,8 @@ export interface PricingDraft {
   freeVariantSwaps: boolean
   /** "Same-product swaps can refund the customer" (V223). */
   sameProductSwapRefunds: boolean
+  /** V281 — "Block cheaper exchanges". */
+  blockCheaper: boolean
   priceMode: PriceMode
   /** The cap field's text (kept while another mode is chosen). */
   capText: string
@@ -148,6 +150,7 @@ export function pricingDraftOf(p: ExchangePricing): PricingDraft {
     anyProduct: !!p.anyProduct,
     freeVariantSwaps: !!p.freeVariantSwaps,
     sameProductSwapRefunds: !!p.sameProductSwapRefunds,
+    blockCheaper: !!p.blockCheaper,
     priceMode: priceModeOf({ sameOrLowerOnly: !!p.sameOrLowerOnly, maxDifference: numOrNull(p.maxDifference) }),
     capText: str(p.maxDifference),
   }
@@ -212,10 +215,11 @@ export function priceWrite(mode: PriceMode, capText: string): { sameOrLowerOnly:
   return { sameOrLowerOnly: false, maxDifference: null }
 }
 
-/** The PUT body. {@code sameProductSwapRefunds} is sent only when it differs from {@code saved} (absent = kept). */
+/** The PUT body. {@code sameProductSwapRefunds} / {@code blockCheaper} are sent only when they differ from {@code saved} (absent = kept). */
 export function pricingBody(p: PricingDraft, saved?: ExchangePricing): ExchangePricing {
   const body: ExchangePricing = { anyProduct: p.anyProduct, ...priceWrite(p.priceMode, p.capText), freeVariantSwaps: p.freeVariantSwaps }
   if (saved && p.sameProductSwapRefunds !== !!saved.sameProductSwapRefunds) body.sameProductSwapRefunds = p.sameProductSwapRefunds
+  if (saved && p.blockCheaper !== !!saved.blockCheaper) body.blockCheaper = p.blockCheaper
   return body
 }
 
@@ -272,7 +276,7 @@ export type PortalField = 'slug' | 'enabled' | 'autoApprove' | 'returnWindowDays
   | 'returnLocationId' | 'pickupBooking' | 'exchangesEnabled' | 'font' | 'refundMethods' | 'requirePhotos'
   | 'titleEn' | 'titleAr' | 'refundsEnabled'
 
-export type PricingKey = 'pricing.swapTo' | 'pricing.freeSwaps' | 'pricing.sameProductRefunds' | 'pricing.priceMode'
+export type PricingKey = 'pricing.swapTo' | 'pricing.freeSwaps' | 'pricing.sameProductRefunds' | 'pricing.blockCheaper' | 'pricing.priceMode'
 
 export type EditedKey = `portal.${PortalField}` | 'otherCouriers' | PricingKey
   | 'rule.exchange' | 'rule.refund' | 'waiver' | 'reasons' | 'replacementFees' | `variant.${string}`
@@ -315,6 +319,7 @@ export function pricingEdited(saved: ExchangePricing, d: PricingDraft): PricingK
   if (d.anyProduct !== s.anyProduct) out.push('pricing.swapTo')
   if (d.freeVariantSwaps !== s.freeVariantSwaps) out.push('pricing.freeSwaps')
   if (d.sameProductSwapRefunds !== s.sameProductSwapRefunds) out.push('pricing.sameProductRefunds')
+  if (d.blockCheaper !== s.blockCheaper) out.push('pricing.blockCheaper')
   // Compared as modes, not as the written pair: a stored conflicting state (lower AND a cap) reads "lower" and is not
   // edited until something is changed — saving then writes (true, null).
   if (d.priceMode !== s.priceMode || (d.priceMode === 'cap' && num(d.capText) !== numOrNull(saved.maxDifference))) {

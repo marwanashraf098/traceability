@@ -3420,7 +3420,10 @@
           "lowerOnly": "Same price or lower only",
           "lowerOnlyHelp": "Customers can't pick an item that costs more than the one they're sending back.",
           "maxDifference": "Most a customer can pay extra",
-          "maxDifferenceHelp": "Leave empty for no limit. The courier collects the difference on delivery."
+          "maxDifferenceHelp": "Leave empty for no limit. The courier collects the difference on delivery.",
+          "blockCheaper": "Block cheaper exchanges",
+          "blockCheaperHelp": "Customers can't pick an item that costs less than the price they paid. Free size and colour swaps and defect replacements are never blocked.",
+          "blockCheaperExact": "Customers can only pick items at exactly the price they paid."
         },
         "crashed": "Something went wrong showing customer fees.",
         "reload": "Reload",
@@ -3536,7 +3539,9 @@
         "noFees": "Customers pay no fees.",
         "refundsOff": "Returns are off — customers can only ask for an exchange.",
         "approveExchanges": "You review every exchange request and arrange the pickup yourself.",
-        "approveExchangesBooking": "You review every exchange request, and Traced books a Bosta exchange trip when you approve."
+        "approveExchangesBooking": "You review every exchange request, and Traced books a Bosta exchange trip when you approve.",
+        "cheaperBlocked": "They can't pick an item that costs less than they paid.",
+        "priceExact": "They can only pick an item at exactly the price they paid."
       },
       "saveBar": {
         "label": "Unsaved changes",

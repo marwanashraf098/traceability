@@ -4540,6 +4540,8 @@ export interface ExchangePricing {
    * false: floored at 0). Absent in a PUT body = keep the stored value.
    */
   sameProductSwapRefunds?: boolean
+  /** V281 — "Block cheaper exchanges" (fees only). Absent in a PUT body = keep the stored value. */
+  blockCheaper?: boolean
 }
 
 export interface CustomerFeeSettings {

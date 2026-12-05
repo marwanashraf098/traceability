@@ -134,6 +134,7 @@ export default function ReturnsPortalTab() {
     refundMethods: d.refundMethods,
     fees: feesShown ? {
       ...pricingBody(draft.pricing),
+      blockCheaper: draft.pricing.blockCheaper,
       rules: { exchange: ruleBody(draft.rules.exchange, draft.waiver), refund: ruleBody(draft.rules.refund, draft.waiver) },
     } : null,
   }

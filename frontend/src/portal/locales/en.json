@@ -344,7 +344,8 @@
       "approximate_price": "This item can only be swapped for another size or colour online.",
       "same_or_lower_only": "This store only exchanges for items at the same price or lower.",
       "max_difference": "The price difference is more than this store allows. Choose another item.",
-      "cod_limit": "The amount to pay is more than a courier can collect. Choose another item."
+      "cod_limit": "The amount to pay is more than a courier can collect. Choose another item.",
+      "cheaper": "This store doesn't exchange for items that cost less than you paid. Choose another item."
     }
   },
   "open": {

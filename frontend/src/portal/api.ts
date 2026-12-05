@@ -134,7 +134,8 @@ export interface LookupResult {
    * F3 — present only when this order can be exchanged and a price difference can apply: anyProduct = the catalogue of
    * other products is offered; freeVariantSwaps false = a same-product swap also pays / gets back the difference.
    */
-  exchangePricing?: { anyProduct: boolean; freeVariantSwaps: boolean }
+  /** V281: blockCheaper present (true) only when the store blocks cheaper exchanges. */
+  exchangePricing?: { anyProduct: boolean; freeVariantSwaps: boolean; blockCheaper?: boolean }
   /**
    * Merge exchange requests (2026-12-01) — present only when this order may have a multi-item exchange: the most items
    * one exchange may hold. Each exchange line then carries its own replacementVariantId.

@@ -403,6 +403,8 @@ public class PortalService {
                 Map<String, Object> ep = new LinkedHashMap<>();
                 ep.put("anyProduct", pricing.anyProduct());
                 ep.put("freeVariantSwaps", pricing.freeSwaps());
+                // V281: present (true) only when cheaper exchanges are blocked.
+                if (pricing.blockCheaper()) ep.put("blockCheaper", true);
                 body.put("exchangePricing", ep);
                 addOptionPrices(tenantId, lines);
             }
