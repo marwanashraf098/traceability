@@ -686,8 +686,7 @@ public class FulfillService {
         //    is a display-time filter only, never re-checked at any write. See CLAUDE.md
         //    invariant: scan()/complete() must not trust the queue list alone.
         if (hasEverShippedPastCreated(orderId, tenantId)) {
-            return ScanResult.rejected("ALREADY_SHIPPED",
-                "This order's shipment has already left 'created' — pick/pack is no longer possible");
+            return ScanResult.rejected("ALREADY_SHIPPED", ALREADY_SHIPPED_MESSAGE);
         }
         // 0'. S1 (123ru7v34j5): its Bosta waybill is suspected / confirmed deleted in Bosta — never packed.
         String inBosta = waybillInBosta(orderId, tenantId);
@@ -1856,6 +1855,33 @@ public class FulfillService {
      */
     public boolean isPhysicallyWithCourier(UUID orderId, UUID tenantId) {
         return hasEverShippedPastCreated(orderId, tenantId);
+    }
+
+    static final String ALREADY_SHIPPED_MESSAGE = "This order's shipment has already left 'created' — pick/pack is no longer possible";
+
+    /** A pick-flow refusal: the code scan() answers and its English message. */
+    public record PickRefusal(String code, String messageEn) {}
+
+    /**
+     * Super admin A2b — read-only: what {@link #scan} / {@link #complete} would refuse this order with before looking at
+     * any piece, or null. The SAME private guards, in the SAME order (ALREADY_SHIPPED, waybill deleted / suspected in
+     * Bosta, a Lookup exchange's replacement, a held / ended Shopify-exchange shadow) — no copied rule. Writes nothing.
+     * Caller's tenant context and transaction.
+     */
+    public PickRefusal pickRefusal(UUID orderId, UUID tenantId) {
+        if (hasEverShippedPastCreated(orderId, tenantId)) {
+            return new PickRefusal("ALREADY_SHIPPED", ALREADY_SHIPPED_MESSAGE);
+        }
+        String inBosta = waybillInBosta(orderId, tenantId);
+        if (inBosta != null) {
+            WaybillInBostaException e = WaybillInBostaException.of(inBosta);
+            return new PickRefusal(e.errorCode(), e.messageEn());
+        }
+        if (isUnpickableLookupReplacement(orderId, tenantId)) return new PickRefusal("NOT_PICKABLE", NOT_PICKABLE_MESSAGE);
+        ShopifyShadowOrders.PickState shadow = ShopifyShadowOrders.pickState(jdbc, tenantId, orderId);
+        if (shadow == ShopifyShadowOrders.PickState.HELD) return new PickRefusal("HELD_FOR_RELEASE", HELD_FOR_RELEASE_MESSAGE);
+        if (shadow == ShopifyShadowOrders.PickState.ENDED) return new PickRefusal("NOT_PICKABLE", SHADOW_ENDED_MESSAGE);
+        return null;
     }
 
     private void requirePickableStatus(UUID orderId, UUID tenantId) {

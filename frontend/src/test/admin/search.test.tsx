@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import AdminApp from '../../admin/AdminApp'
 
 // Super admin A2a — the Search screen: idle, results (grouped, merchant + label + masked summary), no match,
-// capped, 503, rate limit, reveal with step-up, result click → placeholder. The query never goes into the page URL.
+// capped, 503, rate limit, reveal with step-up, result click → its record view. The query never goes into the page URL.
 
 type Reply = { status: number; body?: unknown }
 type Handler = (url: string, init: RequestInit | undefined) => Reply
@@ -143,12 +143,14 @@ describe('admin search', () => {
     expect(body).toEqual({ tenantId: 't2', entityType: 'order', entityId: 'o1', field: 'customer_phone' })
   })
 
-  test('a result opens the record placeholder', async () => {
-    stub({ ...SESSION, 'GET /search': () => ({ status: 200, body: RESULT }) })
+  test('a result opens its record view', async () => {
+    stub({ ...SESSION,
+      'GET /search': () => ({ status: 200, body: RESULT }),
+      'GET /records/shipment/t1/s1': () => ({ status: 404 }) })
     await searchFor('445040939')
     await userEvent.click(await screen.findByRole('button', { name: /AWB 445040939/ }))
-    expect(window.location.pathname).toBe('/record')
-    expect(new URLSearchParams(window.location.search).get('id')).toBe('s1')
-    expect(screen.getByRole('heading', { name: 'Record details arrive in the next slice' })).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/record/shipment/t1/s1')
+    expect(window.location.search).toBe('')
+    expect(await screen.findByRole('heading', { name: 'Record not found' })).toBeInTheDocument()
   })
 })

@@ -1,11 +1,12 @@
 package com.traceability.admin.search;
 
 import com.traceability.fulfillment.OrderController;
-import com.traceability.fulfillment.OrderStatusDeriver;
+import com.traceability.fulfillment.OrderDetailService;
 import com.traceability.tenancy.TenantContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -24,12 +25,12 @@ import java.util.UUID;
  * said WHICH record; this reads it under the record's own tenant, and a record of another tenant is simply not found.
  *
  * <p>Customer data leaves this class MASKED ({@link Masking}) — except through {@link #reveal}, which the controller
- * calls only after a step-up and records in the audit log. Order status comes from {@link OrderStatusDeriver} (the
- * input LATERAL mirrors OrderController's list query), never derived a second way.
+ * calls only after a step-up and records in the audit log. Order status is the drawer's ({@code OrderStatusDeriver}
+ * through {@link OrderDetailService#detail}), never derived a second way.
  *
- * <p>Orders are read through {@code merchant_orders} (the default view): portal pre-connect rows and Shopify-exchange
- * shadow rows have no summary in A2a (their match label still shows) — reading them needs an
- * OrdersTableAccessGuardTest entry, to be approved first.
+ * <p>Orders (summary, number, reveal) are read through {@link OrderDetailService} with {@code ADMIN_ALL_KINDS} (A2b) —
+ * the merchant drawer's own derivation, every order kind: portal pre-connect and Shopify-exchange shadow rows have a
+ * summary too. Its one OrdersTableAccessGuardTest entry is {@code OrderDetailService#adminOrderSql} (MUST_INCLUDE).
  */
 @Service
 public class AdminRecordSummaries {
@@ -40,17 +41,21 @@ public class AdminRecordSummaries {
             "return_request", Set.of("customer_email"),
             "user", Set.of("name", "email", "phone"));
 
-    private final JdbcTemplate jdbc;
+    private static final OrderDetailService.Scope ALL_KINDS = OrderDetailService.Scope.ADMIN_ALL_KINDS;
 
-    public AdminRecordSummaries(JdbcTemplate jdbc) {
+    private final JdbcTemplate jdbc;
+    private final OrderDetailService detail;
+
+    public AdminRecordSummaries(JdbcTemplate jdbc, OrderDetailService detail) {
         this.jdbc = jdbc;
+        this.detail = detail;
     }
 
     public record Ref(String entityType, String entityId) {
         public String key() { return entityType + ":" + entityId; }
     }
 
-    /** Summaries keyed by {@link Ref#key()}; a record the tenant can't see (or a portal / shadow order) is absent. */
+    /** Summaries keyed by {@link Ref#key()}; a record the tenant can't see is absent. */
     @Transactional(readOnly = true)
     public Map<String, Map<String, Object>> load(List<Ref> refs) {
         UUID tenant = TenantContext.require();
@@ -80,9 +85,7 @@ public class AdminRecordSummaries {
             throw new IllegalArgumentException("not revealable");
         }
         String column = switch (entityType + "." + field) {
-            case "order.customer_name" -> "customer_name";
-            case "order.customer_phone" -> "customer_phone";
-            case "order.address" -> "COALESCE(address::text, shopify_address::text)";
+            case "order.customer_name", "order.customer_phone", "order.address" -> null; // through adminOrderFacts
             case "return_request.customer_email" -> "customer_email";
             case "user.name" -> "name";
             case "user.email" -> "email";
@@ -90,12 +93,17 @@ public class AdminRecordSummaries {
             default -> throw new IllegalArgumentException("not revealable");
         };
         String table = switch (entityType) {
-            case "order" -> "merchant_orders";
             case "return_request" -> "return_requests";
             default -> "users";
         };
         UUID id = uuid(entityId);
         if (id == null) return null;
+        if ("order".equals(entityType)) {
+            Map<String, Object> f = detail.adminOrderFacts(id, ALL_KINDS);
+            if (f == null) return null;
+            Object v = f.get("address".equals(field) ? "address_text" : field);
+            return v == null ? null : v.toString();
+        }
         List<String> v = jdbc.query("SELECT " + column + " FROM " + table + " WHERE id = ? AND tenant_id = ?",
                 (rs, i) -> rs.getString(1), id, tenant);
         return v.isEmpty() ? null : v.get(0);
@@ -105,64 +113,38 @@ public class AdminRecordSummaries {
 
     private Map<String, Object> order(UUID tenant, UUID id) {
         if (id == null) return null;
-        List<Map<String, Object>> rows = jdbc.query("""
-                SELECT o.number, o.placed_at, o.status::text AS status, o.customer_name, o.customer_phone,
-                       (o.address IS NOT NULL OR o.shopify_address IS NOT NULL) AS has_address,
-                       o.not_traced_at, o.pii_redacted_at,
-                       """ + OrderStatusDeriver.cancelPendingSql("o") + """
-                        AS cancel_pending,
-                       s.tracking_number, s.internal_state AS delivery_state, s.provider AS forward_provider,
-                       COALESCE(s.number_of_attempts, 0) AS number_of_attempts,
-                       COALESCE(s.failed_delivery_attempts, 0) AS failed_delivery_attempts,
-                       s.exception_code, s.max_progress_rank, s.is_delayed, s.sla_breached
-                  FROM merchant_orders o
-                  LEFT JOIN LATERAL (
-                      SELECT tracking_number, internal_state::text AS internal_state, provider::text AS provider,
-                             is_delayed, sla_breached, number_of_attempts, exception_code,
-                             (SELECT COUNT(*) FROM shipment_status_history h2
-                               LEFT JOIN ndr_codes n ON n.code = h2.exception_code
-                              WHERE h2.shipment_id = sh.id AND h2.internal_state = 'exception'
-                                AND h2.exception_code IS NOT NULL
-                                AND (n.category = 'forward' OR n.category IS NULL)) AS failed_delivery_attempts,
-                             COALESCE(
-                                 (SELECT MAX(CASE h.internal_state WHEN 'created' THEN 1 WHEN 'with_courier' THEN 2
-                                                 WHEN 'returning' THEN 3 WHEN 'exception' THEN 0 END)
-                                    FROM shipment_status_history h WHERE h.shipment_id = sh.id),
-                                 CASE sh.internal_state WHEN 'created' THEN 1 WHEN 'with_courier' THEN 2
-                                      WHEN 'returning' THEN 3 WHEN 'exception' THEN 0 END) AS max_progress_rank
-                  """ + OrderController.LATEST_FORWARD_LEG_SQL + """
-                  ) s ON true
-                 WHERE o.id = ? AND o.tenant_id = ?""",
-                (rs, i) -> {
-                    var derived = OrderStatusDeriver.derive(
-                            OrderStatusDeriver.statusForDerive(rs.getString("status"), rs.getBoolean("cancel_pending")),
-                            rs.getString("delivery_state"),
-                            rs.getObject("max_progress_rank", Integer.class),
-                            rs.getInt("number_of_attempts"),
-                            rs.getInt("failed_delivery_attempts"),
-                            rs.getObject("exception_code", Integer.class),
-                            rs.getObject("is_delayed", Boolean.class),
-                            rs.getObject("sla_breached", Boolean.class),
-                            rs.getTimestamp("not_traced_at") != null,
-                            rs.getString("forward_provider"));
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("number", rs.getString("number"));
-                    m.put("placedAt", iso(rs.getTimestamp("placed_at")));
-                    m.put("status", derived.primaryKey());
-                    m.put("statusTone", derived.tone().name().toLowerCase());
-                    m.put("orderStatus", rs.getString("status"));
-                    put(m, "awb", rs.getString("tracking_number"));
-                    put(m, "customer", Masking.name(rs.getString("customer_name")));
-                    put(m, "phone", Masking.phone(rs.getString("customer_phone")));
-                    if (rs.getTimestamp("pii_redacted_at") != null) m.put("redacted", true);
-                    List<String> fields = new ArrayList<>();
-                    if (rs.getString("customer_name") != null) fields.add("customer_name");
-                    if (rs.getString("customer_phone") != null) fields.add("customer_phone");
-                    if (rs.getBoolean("has_address")) fields.add("address");
-                    m.put("revealable", fields);
-                    return m;
-                }, id, tenant);
-        return rows.isEmpty() ? null : rows.get(0);
+        Map<String, Object> facts = detail.adminOrderFacts(id, ALL_KINDS);
+        if (facts == null) return null;
+        OrderController.OrderDetail d;
+        try {
+            d = detail.detail(id, ALL_KINDS);
+        } catch (ResponseStatusException e) {
+            return null;
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("number", d.number());
+        m.put("placedAt", d.placedAt() == null ? null : d.placedAt().toString());
+        m.put("status", d.derivedStatus().primaryKey());
+        m.put("statusTone", d.derivedStatus().tone().name().toLowerCase());
+        m.put("orderStatus", d.status());
+        d.shipments().stream().filter(sh -> "forward".equals(sh.shipmentLeg())).reduce((a, b) -> b)
+                .ifPresent(sh -> m.put("awb", sh.trackingNumber()));
+        put(m, "customer", Masking.name((String) facts.get("customer_name")));
+        put(m, "phone", Masking.phone((String) facts.get("customer_phone")));
+        if (facts.get("pii_redacted_at") != null) m.put("redacted", true);
+        List<String> fields = new ArrayList<>();
+        if (facts.get("customer_name") != null) fields.add("customer_name");
+        if (facts.get("customer_phone") != null) fields.add("customer_phone");
+        if (facts.get("address_text") != null) fields.add("address");
+        m.put("revealable", fields);
+        return m;
+    }
+
+    /** The order's number, any kind (portal pre-connect and shadow rows too), or null. */
+    private String orderNumber(UUID orderId) {
+        if (orderId == null) return null;
+        Map<String, Object> f = detail.adminOrderFacts(orderId, ALL_KINDS);
+        return f == null ? null : (String) f.get("number");
     }
 
     private Map<String, Object> shipment(UUID tenant, UUID id) {
@@ -170,16 +152,15 @@ public class AdminRecordSummaries {
         return one("""
                 SELECT s.tracking_number, s.shipment_leg, s.internal_state::text AS internal_state,
                        s.provider::text AS provider, s.carrier_name, s.created_at, s.superseded_at, s.provider_deleted_at,
-                       o.number AS order_number
+                       s.order_id
                   FROM shipments s
-                  LEFT JOIN merchant_orders o ON o.id = s.order_id AND o.tenant_id = s.tenant_id
                  WHERE s.id = ? AND s.tenant_id = ?""", (rs, m) -> {
             m.put("awb", rs.getString("tracking_number"));
             m.put("leg", rs.getString("shipment_leg"));
             m.put("state", rs.getString("internal_state"));
             m.put("courier", "generic".equals(rs.getString("provider"))
                     ? (rs.getString("carrier_name") == null ? "Other courier" : rs.getString("carrier_name")) : "Bosta");
-            put(m, "orderNumber", rs.getString("order_number"));
+            put(m, "orderNumber", orderNumber(rs.getObject("order_id", UUID.class)));
             m.put("createdAt", iso(rs.getTimestamp("created_at")));
             if (rs.getTimestamp("superseded_at") != null) m.put("superseded", true);
             if (rs.getTimestamp("provider_deleted_at") != null) m.put("deletedInBosta", true);
@@ -209,15 +190,14 @@ public class AdminRecordSummaries {
         if (id == null) return null;
         return one("""
                 SELECT r.reference, r.type, r.status::text AS status, r.origin, r.created_at, r.customer_email,
-                       r.booking_status, r.bosta_tracking_number, o.number AS order_number
+                       r.booking_status, r.bosta_tracking_number, r.order_id
                   FROM return_requests r
-                  LEFT JOIN merchant_orders o ON o.id = r.order_id AND o.tenant_id = r.tenant_id
                  WHERE r.id = ? AND r.tenant_id = ?""", (rs, m) -> {
             m.put("reference", rs.getString("reference"));
             m.put("type", rs.getString("type"));
             m.put("status", rs.getString("status"));
             put(m, "origin", rs.getString("origin"));
-            put(m, "orderNumber", rs.getString("order_number"));
+            put(m, "orderNumber", orderNumber(rs.getObject("order_id", UUID.class)));
             put(m, "booking", rs.getString("booking_status"));
             put(m, "awb", rs.getString("bosta_tracking_number"));
             m.put("createdAt", iso(rs.getTimestamp("created_at")));
@@ -248,14 +228,13 @@ public class AdminRecordSummaries {
     private Map<String, Object> exchange(UUID tenant, UUID id) {
         if (id == null) return null;
         return one("""
-                SELECT e.tracking_number, e.status, e.created_at, o.number AS order_number,
+                SELECT e.tracking_number, e.status, e.created_at, e.matched_order_id AS order_id,
                        (e.return_request_id IS NOT NULL) AS from_request
                   FROM exchanges e
-                  LEFT JOIN merchant_orders o ON o.id = e.matched_order_id AND o.tenant_id = e.tenant_id
                  WHERE e.id = ? AND e.tenant_id = ?""", (rs, m) -> {
             m.put("awb", rs.getString("tracking_number"));
             m.put("status", rs.getString("status"));
-            put(m, "orderNumber", rs.getString("order_number"));
+            put(m, "orderNumber", orderNumber(rs.getObject("order_id", UUID.class)));
             m.put("fromRequest", rs.getBoolean("from_request"));
             m.put("createdAt", iso(rs.getTimestamp("created_at")));
         }, id, tenant);
