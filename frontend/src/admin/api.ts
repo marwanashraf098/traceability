@@ -102,6 +102,32 @@ export interface HealthPage {
   }
 }
 
+// A3c — Shopify stock sync (read-only)
+export type StockLevel = 'red' | 'amber' | 'green' | 'grey' | 'off'
+export interface StockDrift { at: string; mode: string; variantsChecked: number; differences: number; confirmed: number }
+export interface StockLastError { source: string; at: string; errorClass?: string; message?: string }
+export interface StockRow {
+  tenantId: string; name: string; level: StockLevel; unavailable?: boolean
+  syncEnabled?: boolean; storeStatus?: string | null; hold?: string | null; setup?: string | null
+  failing?: number; ambiguous?: number; gaveUp?: number; waiting?: number; oldestFailingAt?: string | null
+  lastError?: StockLastError | null; mainLinked?: boolean; locationProblems?: number; drift?: StockDrift | null
+}
+export interface StockBucket { count: number; oldestAt?: string | null }
+export interface StockDetail {
+  tenantId: string; name: string; level: StockLevel
+  summary: { storeConnected: boolean; storeStatus?: string | null; syncEnabled: boolean; hold?: string | null; setup?: string | null
+    adjustments: Record<string, StockBucket>; batches: Record<string, Record<string, StockBucket>>
+    lastError?: StockLastError | null; mainLinked: boolean; locationProblems: number; drift?: StockDrift | null }
+  failingSkus: { variantId: string; sku?: string | null; variant?: string | null; product?: string | null; count: number;
+    ambiguous: number; oldestAt?: string; sources: string[]; lastError?: string | null }[]
+  failingBatches: { kind: string; id: string; status: string; createdAt: string; attempts?: number | null; error?: string | null }[]
+  locations: { id: string; name: string; isMain: boolean; linked: boolean; syncStatus: string; shopifyState: string;
+    mode: string; syncError?: string | null; problem?: string | null }[]
+  driftRows: { variantId: string; sku?: string | null; variant?: string | null; product?: string | null; status: string;
+    traced?: number | null; shopifyOnHand?: number | null; shopifyAvailable?: number | null; shopifyDamaged?: number | null;
+    tracedDamaged?: number | null; delta?: number | null; since?: string | null; skipReason?: string | null }[]
+}
+
 export const adminApi = {
   session: () => call<SessionInfo>('GET', '/auth/session'),
   loginPassword: (email: string, password: string) =>
@@ -135,6 +161,8 @@ export const adminApi = {
   updateTenantFlags: (tenantId: string, change: { isTest?: boolean; ignoreInHealth?: boolean; note?: string }) =>
     call<TenantFlags>('PUT', `/merchants/${encodeURIComponent(tenantId)}/flags`, change),
   health: () => call<HealthPage>('GET', '/health'),
+  stock: () => call<{ asOf: string; merchants: StockRow[] }>('GET', '/stock'),
+  stockMerchant: (tenantId: string) => call<StockDetail>('GET', `/stock/${encodeURIComponent(tenantId)}`),
   record: (type: string, tenantId: string, id: string) =>
     call<RecordResponse>('GET',
       `/records/${encodeURIComponent(type)}/${encodeURIComponent(tenantId)}/${encodeURIComponent(id)}`),

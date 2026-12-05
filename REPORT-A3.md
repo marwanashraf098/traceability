@@ -173,3 +173,77 @@ NoPublicRoleGrantsTest, AdminRecordsHttpAppUserTest and AdminSearchHatchTest, an
 - `adminApp.test.tsx` 'Soon' count 6 → 5 (approved).
 - **`BazarSellersTest.noNewSecurityDefinerHatch`**: `admin_platform_health` added to the definer allowlist with a #19
   comment. You approved this in this session.
+
+---
+
+## A3c — Shopify stock sync (read-only)
+
+**Built**
+- **`StockSyncFacts`** (runAs + RLS, read-only transaction, 5 s per tenant). It reads stored data only and never calls
+  Shopify.
+  - **Pushes.** For `shopify_inventory_adjustments` (legacy backlog left out), it counts four kinds:
+    - failed: definite failures;
+    - ambiguous: `failed_ambiguous`, or failed with failure_class `ambiguous` (these are never re-sent);
+    - waiting: queued / pending;
+    - gave up: `IncrementRecoveryRules.GAVE_UP_SQL`.
+
+    It counts the same way, minus gave up, for the batch pushes in `transfer_shopify_syncs`, `plan_hold_shopify_syncs`
+    and `stock_take_shopify_syncs`. Each count comes with its oldest age, plus the newest error across all of them:
+    source, class, and the message cut to 160 chars on one line.
+  - **Held / setup.** `IncrementRecoveryRules.holdReason` (THE hold rule, never re-derived) and `setupProblem`.
+  - **Sync on/off.** The active store's `shopify_inventory_sync_enabled`.
+  - **Locations.** Every non-archived location. A problem is flagged when the main warehouse isn't linked (or its link
+    errored), or when any linked location's Shopify state is inactive / deleted. Other unlinked locations are not
+    flagged: Traced writes only to the main warehouse.
+  - **Drift.** Drift was NOT "not available". Traced already stores Shopify's on-hand / available per SKU in
+    `main_reconcile_diffs`, written by every Main reconcile sweep. Drift is therefore the latest COMPLETED sweep's rows
+    with a difference (or a confirmed / damaged_only status): Traced target vs Shopify on-hand / available / damaged,
+    with the run time. Variant runs and running sweeps are ignored. A merchant with no completed sweep shows "Drift not
+    available" (s3). No fetching was added.
+- **`StockSyncService` / `AdminStockController`:**
+  - `GET /admin-api/stock` gives one row per merchant (cross-tenant loop, 60 s cache) with a level:
+    - off: sync off or no store;
+    - red: an unconfirmed push, gave up, held, or the main warehouse not linked;
+    - amber: failures, a push waiting over 1 h, a location problem, or confirmed drift;
+    - green: everything else.
+  - `GET /admin-api/stock/{tenantId}` is the drill-down: failing SKUs (per-unit claims plus the variants of failing
+    batch pushes, from their `deltas` keys; unconfirmed first; ≤ 100), failing batch pushes (≤ 25 per kind), locations,
+    and drift rows (≤ 200, largest difference first).
+  - An unknown tenant gives 404; a value that isn't a uuid gives 400.
+  - Each load writes one `stock_sync_view` audit row: `{view: list, tenants, unavailable}` or
+    `{view: merchant, tenant}`, with no SKU or error text.
+  - No retry button (A4).
+- **Frontend `stock.tsx`:**
+  - Summary tiles that filter (Problem / Watch / In sync / Sync off).
+  - The merchant table (state + held / setup reason, failed / unconfirmed / waiting, oldest failure, main warehouse,
+    drift, last error).
+  - The drill-down (facts, failing SKUs, batch pushes, locations, drift, or "Drift not available").
+  - The "Stock sync" nav item is now ready.
+
+**Files**
+- `admin/stock/{StockSyncFacts, StockSyncService, AdminStockController}.java`
+- Frontend: `stock.tsx`, `api.ts` (stock types + calls), `shell.tsx`
+
+**Migrations / grants:** none. Every read runs as app_user under the tenant's RLS.
+
+**Tests added**
+- `AdminStockSyncHttpAppUserTest` (5): the whole app as app_user, admin pool as traced_admin.
+  - s1: list levels (sync red with counts, held NEEDS_REAUTH, inactive LOCATION_INACTIVE + location problem, off), the
+    legacy failure not counted, the last-error source, one audit row.
+  - s2: drill-down SKU order + cut error, batch push, locations, drift from the latest completed sweep only.
+  - s3: no sweep → drift null.
+  - s4: 404 / 400.
+  - s5: nothing written (row counts of every source table unchanged) and no ShopifyGateway / token-provider
+    interaction.
+  - Revert checks: ambiguous without the failure_class branch → s1 + s2 red; legacy counted → s1 red; latest run not
+    restricted to completed sweeps → s1 + s2 red; hold ignored in the level → s1 red.
+- `AdminPlatformHealthHatchTest`, carried over from A3b: removing the `to_regclass` guard AND the part's exception
+  block → h3 red.
+- Frontend `stock.test.tsx` (2): list rows / states / drift text / last error, the state filter, the drill-down
+  sections, no POST / PUT and no retry button; "Drift not available".
+
+**Existing tests changed:** `adminApp.test.tsx` 'Soon' count 5 → 4 (approved).
+
+**Green:** AdminEndpointCoverageTest (discovers /stock and /stock/{tenantId}), RecurringJobZonesTest,
+RlsTableCoverageTest, NoPublicRoleGrantsTest, AdminSchemaTest, AdminA3SchemaTest, MigrationSmokeTest,
+NotTracedBackfillTest, AdminPlatformHealthHatchTest, and all 8 admin frontend test files.

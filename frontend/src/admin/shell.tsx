@@ -4,6 +4,7 @@ import { RegisterPasskey } from './auth'
 import { passkeyErrorMessage } from './webauthn'
 import { Health } from './health'
 import { Merchants } from './merchants'
+import { Stock } from './stock'
 import { RecordView, recordTitle } from './records'
 import { Search } from './search'
 import { forgetSearch } from './searchMemory'
@@ -16,7 +17,7 @@ export const NAV: NavItem[] = [
   { path: '/search', label: 'Search', ready: true },
   { path: '/merchants', label: 'Merchants', ready: true },
   { path: '/health', label: 'Health', ready: true },
-  { path: '/stock-sync', label: 'Stock sync', ready: false },
+  { path: '/stock-sync', label: 'Stock sync', ready: true },
   { path: '/actions', label: 'Actions', ready: false },
   { path: '/approvals', label: 'Approvals', ready: false },
   { path: '/support', label: 'Support', ready: false },
@@ -84,6 +85,7 @@ export function Shell({ email, path, navigate, onSignedOut }: {
             : current.path === '/search' ? <Search navigate={navigate} />
             : current.path === '/merchants' ? <Merchants navigate={navigate} />
             : current.path === '/health' ? <Health navigate={navigate} />
+            : current.path === '/stock-sync' ? <Stock />
             : current.path === '/audit' ? <AuditLog />
             : current.path === '/security' ? <Security onSignedOut={onSignedOut} />
             : <ComingSoon label={current.label} />}
