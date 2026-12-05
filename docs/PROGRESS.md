@@ -4,6 +4,25 @@
 
 ## Current state
 
+**Super admin A3 — merchants list, platform health + founder alerts, Shopify stock sync (2026-12-05; MIGRATIONS
+V282, V283; BUILT on branch `admin-a3`, NOT MERGED — waiting for Marawan's review). ClickUp 123ru7v4683.**
+- Commits: 94e58761 (A3a), 57696a8f (A3b), c26b5288 (A3c), + docs. Full write-up: `REPORT-A3.md`; deploy:
+  `docs/runbooks/admin-a3-rollout.md`.
+- **A3a** — Merchants page (activity status, per-tenant numbers, duplicate / junk hints), Signups + Demo leads tabs
+  (masked, reveal = step-up), founder flags `admin_tenant_flags` (V282), record page titles. demo_leads column grant +
+  an `admin_read` SELECT policy for traced_admin (the table was INSERT-only under RLS — the grant alone read 0 rows).
+- **A3b** — hatch #19 `admin_platform_health()` (V283, pre-approved; EXECUTE traced_admin only; aggregates only — one
+  extra key `jobrunr.failed_last_15m` for the 15-min alert). Health page + founder alerts (`FounderAlertsJob` every
+  2 min UTC, `admin_alert_state`, `ADMIN_ALERTS_ENABLED` default false). Bosta noise list created
+  (`admin.platform.BostaErrorNoise`). JobRunr timestamps are UTC wall time — compare with `now() AT TIME ZONE 'UTC'`.
+- **A3c** — Stock sync page, read-only: failed / unconfirmed / waiting / gave-up pushes, held reason, locations, and
+  drift per SKU from the latest completed Main reconcile sweep (stored — no Shopify call).
+- **Before merge:** V281 belongs to `feat/portal-title-refunds-off-block-cheaper` (unmerged); out-of-order is on, so
+  either merge order works — re-check numbers + migration counts on the merged tree.
+- **After deploy:** runbook steps — flag The Snouts test + ignore_in_health in the UI, then `ADMIN_ALERTS_ENABLED=true`
+  + recreate app. Check postgres is in pg_read_all_stats (else query ages / statements cover postgres's own sessions).
+- Gotcha: `@SpyBean` stubs reset after every test — re-stub in `@BeforeEach`, not `@BeforeAll`.
+
 **Super admin A2b — record detail views (2026-12-05; NO MIGRATION; DEPLOYED 2026-12-05 ~20:55 Cairo — main bf59f347;
 branch `feat/admin-a2b-detail-views` deleted after merge).**
 - **Prod (2026-12-05, verified by Marawan):** app + JobRunr healthy, webhooks flowing; AWB 445040939 → shipment view,

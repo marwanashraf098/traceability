@@ -9,6 +9,7 @@ One line per requirement · [M] Must / [S] Should / [C] Could · use as the buil
 - [ ] 1.5 [S] Plan display + manual invoicing status (no online payments)
 - [ ] 1.6 [M] Internal super-admin: list/suspend tenants, logged impersonation
   - [x] 1.6a A1a RLS + grant hardening (V259) · [x] 1.6b A1b admin foundation — traced_admin role + admin tables, separate chain on admin.tracedtech.com, password + passkey sign-in, sessions, audit log, CLI enrollment (V267; not deployed) · [x] 1.6c A2a global search (built 2026-12-04 on feat/admin-a2a-search, not merged) — hatch #18 (V269) + indexes V270–V278, masked results, reveal with step-up, audited
+  - [x] 1.6d A3 (built 2026-12-05 on admin-a3, NOT merged) — A3a merchants list + signups / demo leads + founder flags (V282) · A3b platform health + founder alerts (hatch #19 V283, ADMIN_ALERTS_ENABLED default off) · A3c Shopify stock sync, read-only (drift from stored Main reconcile sweeps)
 
 ## FR-2 Auth, Users & Permissions
 - [x] 2.1 [M] Email+password login, JWT access (15m) + refresh, logout-everywhere

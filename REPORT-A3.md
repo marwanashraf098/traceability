@@ -247,3 +247,35 @@ NoPublicRoleGrantsTest, AdminRecordsHttpAppUserTest and AdminSearchHatchTest, an
 **Green:** AdminEndpointCoverageTest (discovers /stock and /stock/{tenantId}), RecurringJobZonesTest,
 RlsTableCoverageTest, NoPublicRoleGrantsTest, AdminSchemaTest, AdminA3SchemaTest, MigrationSmokeTest,
 NotTracedBackfillTest, AdminPlatformHealthHatchTest, and all 8 admin frontend test files.
+
+---
+
+## Finish — full suites (2026-12-05)
+
+**Backend** (`mvn -o test`, 3 forks, at c26b5288): 5886 run, 3 failures, 0 errors, 4 skipped.
+
+| Red | On the known list? | Why |
+|---|---|---|
+| ExchangeBackfillTest | yes | expected red |
+| ShopifyNativeReturnsMirrorTest.z1 | yes | pre-existing, date-dependent |
+| **MigrationVersionGuardTest.every_migration_version_is_used_exactly_once_with_no_unexplained_gap** | **no, caused by A3's numbering** | "a migration version is skipped: [281]". A3 took V282 / V283 because V281 belongs to the unmerged branch `feat/portal-title-refunds-off-block-cheaper`, as the spec asked. The gap closes the moment that branch is on main. Not a code problem, and I did not edit the test. **Merge the V281 branch first** (or tell me to renumber A3 to V281 / V282 if that branch is to wait). |
+
+Nothing else is red. AdminMerchantsHttpAppUserTest, AdminHealthHttpAppUserTest, AdminStockSyncHttpAppUserTest,
+AdminPlatformHealthHatchTest, AdminA3SchemaTest, HealthRulesTest, ActivityStatusTest, BazarSellersTest and every
+guard test are green.
+
+**Frontend:** `tsc`, `vite build` and `vite build --config vite.admin.config.ts` are OK. `vitest run`: 322 files /
+2711 tests green.
+- Two earlier runs happened while the backend suite was using the machine. Each had 1–2 different timing-based reds:
+  bazarB6c "no answer: Complete is re-sent…", then bazarC1 "network failure: Checking…" and printJobs "progress…".
+  Each was green alone (bazarB6c 3 / 3), and the full run on a quiet machine was all green.
+- A3 changes no file those tests touch. I'm noting them as load flakes, not as A3 reds.
+
+## Not done / for you
+
+- **Not merged** (as asked).
+- `MigrationVersionGuardTest`: merge order (above).
+- Deploy: `docs/runbooks/admin-a3-rollout.md`. It covers the hatch #19 check SQL, the `pg_read_all_stats` check for the
+  hatch owner, the post-deploy checks, flagging The Snouts in the UI, then `ADMIN_ALERTS_ENABLED=true` + recreate.
+- Not attempted (out of scope / A4): a retry button on Stock sync, live Shopify reads, card / chart views beyond the
+  artboards' tables.
