@@ -1,6 +1,7 @@
 # Super admin A2a — global search rollout
 
-**Status: built on `feat/admin-a2a-search`, not merged, not deployed.**
+**Status: DONE — merged (main d7647dca) and deployed 2026-12-05 ~03:00 Cairo. Night window not needed (prod sizes,
+section 2); all nine indexes valid / ready on prod; smoke checks passed.**
 
 What ships: hatch #18 (V269), nine search indexes (V270–V278, each `CREATE INDEX CONCURRENTLY` in its own
 non-transactional migration), `GET /admin-api/search`, `POST /admin-api/reveal`, the Search screen, a path-only nginx

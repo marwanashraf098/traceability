@@ -4,11 +4,17 @@
 
 ## Current state
 
-**Super admin A2a — global search: BUILT, PUSHED, NOT MERGED (2026-12-04), branch `feat/admin-a2a-search`.**
+**Super admin A2a — global search: MERGED + DEPLOYED (2026-12-05 ~03:00 Cairo), main d7647dca.**
 - Migrations V269 (hatch #18 `admin_resolve` / `admin_tenant_list`, EXECUTE traced_admin only) + V270–V278 (nine
-  `CREATE INDEX CONCURRENTLY`, one per file with `.conf`). Rebased onto origin/main with Kashier S7a (V268) merged — recheck numbers at merge.
-  Prod sizing (orders ~52 k rows / 35 MB) → all of V269–V278 go with the normal deploy, no night window; check the nine
-  indexes are valid afterwards (docs/runbooks/admin-a2a-search-rollout.md).
+  `CREATE INDEX CONCURRENTLY`, one per file with `.conf`). Prod sizing (orders ~52 k rows / 35 MB) → all went with the
+  normal deploy, no night window (docs/runbooks/admin-a2a-search-rollout.md).
+- Prod verified: V269–V278 applied; all 9 `admin_*_idx` valid / ready; admin_resolve + admin_tenant_list EXECUTE only by
+  traced_admin (app_user false); app + JobRunr healthy. Live: an AWB search found The Snouts' shipment; a phone search
+  returned 27 orders, masked; reveal (phone / name / address) worked. Audit: the phone search stored as termHash +
+  termMasked only (no raw number anywhere); the AWB stored as typed; reveal rows hold tenant / entity / field, never the
+  value.
+- Pre-merge full suite on the rebased tree: only ExchangeBackfillTest (expected) + LookupExchangeTest (Testcontainers
+  infra fault — container lost before any test ran; 10/10 alone; accepted 2026-12-05).
 - New env var `ADMIN_AUDIT_PEPPER` (≥ 32; unset → search 503, nothing else changes). nginx: admin host logs path-only.
 - A1b follow-ups done: HSTS from nginx only (admin chain disables Spring's); HEAD /admin.html + /admin-assets/** permitted.
 - Decisions: hatch signature is `admin_resolve(kind, value)` so normalising stays in Java (IdentifierDetector, one place);
