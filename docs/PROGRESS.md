@@ -4,6 +4,23 @@
 
 ## Current state
 
+**Super admin A2b — record detail views (2026-12-05; NO MIGRATION; BUILT, PUSHED, NOT MERGED — branch
+`feat/admin-a2b-detail-views`, worktree ~/Documents/traceability-a2b, from origin/main 606cbeba).** Commits: 8a1139e9
+(pure move: OrderController.detail()/timeline() → OrderDetailService), ee996846 (backend), d4a058a8 (frontend), + docs.
+`GET /admin-api/records/{type}/{tenantId}/{id}` (full session) → `admin.records` (AdminRecordsService / AdminRecordReads /
+WhyStuck): order, piece, AWB (shipment / unlinked delivery), merchant 360; return_request / exchange open their order,
+user the merchant. runAs + readOnly tx on app_user + RLS; ONE `view` audit row per open. Order view = the drawer's
+OrderDetailService with `Scope.ADMIN_ALL_KINDS` (twin SQL `adminOrderSql`, MUST_INCLUDE guard entry "super admin,
+read-only, by id from hatch #18, every order kind"; ADMIN_ALL_KINDS only in admin — AdminAllKindsScopeGuardTest).
+`FulfillService.pickRefusal` = the scan guards, read-only (scan() unchanged in behaviour). AdminRecordSummaries' order
+summary now reads through the same facts (portal / shadow orders get a summary). WarehouseOrdersAccessGuardTest keys
+renamed (approved Q1); A2a frontend placeholder test updated in place (approved). Frontend `/record/:type/:tenant/:id`,
+query in memory only (searchMemory.ts). Tests: AdminRecordsHttpAppUserTest r1–r10, AdminRecordsReadOnlyHttpTest w1–w3
+(app_user read-only at the DB), AdminEndpointCoverageTest a6, AdminAllKindsScopeGuardTest s1–s3, records.test.tsx (9).
+Full suite (mvn clean, 2026-12-05 ~20:20 Cairo): 5830 run, 2 red — ExchangeBackfillTest (expected) and ShopifyNativeReturnsMirrorTest.z1 (PRE-EXISTING, red on clean main daf92d35 — queue empty before ingest, see S8). Frontend 2701 green; tsc + both vite builds OK.
+Follow-ups: AdminSearchHttpAppUserTest javadoc still says the order summary comes from merchant_orders (existing test,
+not edited); DemoSeeder's startup reseed is refused in the read-only test context (caught, harmless).
+
 **Kashier S8 — free trial (2026-12-05; MIGRATION V280; BUILT, NOT MERGED — branch `feat/billing-s8-trial`, worktree
 ~/Documents/traceability-s8, from origin/main daf92d35).** Step 0 answers 1–12 applied (see CLAUDE.md "S8"). Package
 `billing.trial`: `BillingTrials` (start at `AuthRepository.createTenantWithOwner`, claim at
