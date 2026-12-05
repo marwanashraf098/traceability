@@ -4,8 +4,22 @@
 
 ## Current state
 
-**Kashier S8 — free trial (2026-12-05; MIGRATION V280; BUILT, NOT MERGED — branch `feat/billing-s8-trial`, worktree
-~/Documents/traceability-s8, from origin/main daf92d35).** Step 0 answers 1–12 applied (see CLAUDE.md "S8"). Package
+**Kashier S8 — free trial (2026-12-05; MIGRATION V280; DEPLOYED + TRIAL ON 2026-12-05 — merged as 606cbeba,
+confirmed by Marawan).**
+- **Prod (2026-12-05):** V280 applied; 69 existing merchant shops claimed in `billing_trial_claims`; `billing-trial-end`
+  + `billing-trial-reminders` registered; 0 failures. Switches: `TRACED_BILLING_TRIAL_ENABLED=true` (since ~19:00
+  Cairo), `TRACED_BILLING_TRIAL_END_DRY_RUN=true`, `TRACED_BILLING_TRIAL_NOTICES_ENABLED=false`. Backfill: dry run 8
+  candidates → applied, 8 trialing rows ending 13–19 Dec 00:00 Cairo, each = Cairo signup + 14 (verified against
+  signup dates); 0 ledger rows.
+- **Follow-ups:**
+  (a) **MUST before 13 Dec 00:00 Cairo (first trial end): `TRACED_BILLING_TRIAL_END_DRY_RUN=false`.**
+  (b) `TRACED_BILLING_TRIAL_NOTICES_ENABLED=true` so the 7 / 3 / 1 reminders go out (first 7-day reminder due 6 Dec
+  10:00 Cairo).
+  (c) Check whether one backfilled tenant is the Shopify app reviewer; if so flag it as review before its trial end.
+  (d) `ShopifyNativeReturnsMirrorTest.z1` date-dependent failure on main (logged in ClickUp).
+  (e) S7b live test on the test store after launch (dry run → Shopify on).
+  (f) Next: billing end-to-end test in Kashier test mode, then S10 go-live.
+- Build notes (branch `feat/billing-s8-trial`, deleted after merge): Step 0 answers 1–12 applied (see CLAUDE.md "S8"). Package
 `billing.trial`: `BillingTrials` (start at `AuthRepository.createTenantWithOwner`, claim at
 `ShopifyOAuthService.insertStoreInCurrentTransaction`, /me `billingTrial`, GET /billing keys), `BillingTrialEndService`
 + `BillingTrialEndJob` (hourly :05 UTC end / paid-start Free row; daily 10:00 Cairo reminders),
@@ -24,8 +38,9 @@ signup so it keeps a trialing row (excluded everywhere); `PlanLimitsHttpAppUserT
 trial check uses the DB clock, not Entitlements' test clock. Full suite (mvn clean, 2026-12-05 15:31 Cairo): 5812 run, 3 red — ExchangeBackfillTest (expected), RecurringJobZonesTest (fixed: `billing-trial-reminders` added to its daily-Cairo list), ShopifyNativeReturnsMirrorTest.z1 (PRE-EXISTING: red on clean main daf92d35 too — queue empty before ingest; follow-up, not S8). Frontend 2691 tests green (two unrelated load flakes, green alone). Registry / count additions: MigrationSmokeTest 279, NotTracedBackfillTest 224, PortalOrderLeakTest + ShadowOrderLeakTest (2 endpoints), RecurringJobZonesTest. Rollout: deploy (V280 claims every existing real shop) →
 `TRACED_BILLING_TRIAL_ENABLED=true` with end dry run → check the WOULD MOVE lines → backfill dry run → apply → notices.
 
-**Kashier billing S7b — "choose what to keep" + plan hold + Shopify (2026-12-05; MIGRATION V279; BUILT, NOT MERGED —
-branch feat/billing-s7b-keep, local commit only (not pushed), stopped before merge per the spec).** Rules: CLAUDE.md "S7b".
+**Kashier billing S7b — "choose what to keep" + plan hold + Shopify (2026-12-05; MIGRATION V279; DEPLOYED 2026-12-05 —
+merged as daf92d35; prod switches: keep apply OFF, keep dry run ON, plan-hold Shopify OFF; live test on the test store
+after launch = S8 follow-up (e)).** Rules: CLAUDE.md "S7b".
 - V279 `billing_keep_plan_hold` (built as V269, renamed 2026-12-05 after admin A2a took V269–V278): `billing_keep_selections`, `billing_keep_runs`, `plan_hold_shopify_syncs` (RLS + FORCE,
   NULLIF), piece status `plan_held` (not counted toward limits), `locations.created_at`, users / locations reason 'plan'.
   V279 checked free on origin/main and every branch after a fetch (2026-12-05 03:13 Cairo); rebased onto origin/main.
