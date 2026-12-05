@@ -609,6 +609,10 @@ class PortalOrderLeakTest {
         reg("POST /api/v1/ops/review-tenant/{tenantId}/seed", skip(R_OPS));
         reg("POST /api/v1/ops/billing/renew-now",       skip(R_OPS));
         reg("POST /api/v1/ops/billing/card-expiry-backfill", skip(R_OPS));
+        reg("POST /api/v1/ops/billing/test/delete-card-token", skip(R_OPS));
+        reg("POST /api/v1/ops/billing/test/end-period-now", skip(R_OPS));
+        reg("POST /api/v1/ops/billing/test/backdate", skip(R_OPS));
+        reg("POST /api/v1/ops/billing/test/run-daily", skip(R_OPS));
         reg("POST /api/v1/ops/billing/trial-backfill",  skip(R_OPS));
         reg("POST /api/v1/ops/billing/attempts/{attemptId}/resolve", skip(R_OPS));
         reg("POST /api/v1/ops/billing/attempts/{id}/chargeback", skip(R_OPS));

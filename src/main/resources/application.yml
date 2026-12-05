@@ -206,6 +206,11 @@ traced:
     # trial backfill ops endpoint and the trial-end job (off = no trial rows; Shopify domain claims are recorded anyway).
     # end-dry-run: the hourly job only logs "trial end WOULD MOVE … to Free". notices-enabled: the 7 / 3 / 1-day reminder
     # and "trial ended" owner emails.
+    # Billing test tools (billing.testtools, /api/v1/ops/billing/test/**: delete-card-token, end-period-now, backdate,
+    # run-daily). Kashier TEST mode only, rollout tenants only, dry run unless apply. OFF whatever this says while
+    # KASHIER_MODE=live (and every call refuses unless the running mode is test). docs/runbooks/billing-test-mode-e2e.md.
+    test-tools:
+      enabled: ${TRACED_BILLING_TEST_TOOLS_ENABLED:false}
     trial:
       enabled: ${TRACED_BILLING_TRIAL_ENABLED:false}
       end-dry-run: ${TRACED_BILLING_TRIAL_END_DRY_RUN:true}

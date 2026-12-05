@@ -95,6 +95,15 @@ public class BillingTrialReminderService {
         return queued;
     }
 
+    /**
+     * Test tool X4 — the daily run's step for ONE tenant, now (caller: runAs + a transaction). Same switches, same
+     * threshold and notice key as {@link #run}.
+     */
+    public boolean remindTenant(UUID tenantId) {
+        if (!trials.settings().enabled() || !trials.settings().noticesEnabled()) return false;
+        return remind(tenantId);
+    }
+
     private boolean remind(UUID tenantId) {
         BillingTrials.Trial t = trials.barTrial(tenantId);
         if (t == null) return false;

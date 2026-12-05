@@ -4,6 +4,40 @@
 
 ## Current state
 
+**Billing E2E test tools X1–X4 (2026-12-05; NO migration; merged to main 2026-12-05, NOT deployed; branch
+`feat/billing-test-tools` deleted).** Step 0 (read-only audit) + the tools to run the billing end to end in Kashier TEST mode on prod, test
+tenants only. Runbook: `docs/runbooks/billing-test-mode-e2e.md`.
+- **Step 0 switch-scope audit (summary).** RED — reach EVERY real merchant when on: `TRACED_BILLING_ENABLED` (billing on
+  for all; never set it, use `TRACED_BILLING_TENANTS`), `TRACED_BILLING_TRIAL_ENABLED` (on in prod; trial rows only),
+  `TRACED_BILLING_TRIAL_END_DRY_RUN=false` (moves every expired trial / no-row merchant to Free — safe window before
+  2026-12-10 00:00 Cairo; must be false before 13 Dec anyway), `TRACED_BILLING_ANNOUNCEMENT_ENABLED` (on, by design).
+  GREEN — act only on `BillingRollout.on` tenants: renewals (`DUE_SQL` + `BillingRenewalService` rollout check),
+  downgrade, pay-now (`BillingEndpointsOffFilter`), notices (every caller gated), entitlements / plan-limit notices,
+  plan changes, uninstall cancel, trial notices. AMBER (indirect, through the above): keep step / plan-hold Shopify
+  (via Entitlements / keep runs), scheduled-change job (data it selects). `ops/billing/tenants/{id}/close` has no
+  rollout check (ops-only, dry run by default). `TRACED_BILLING_TENANTS` holds several comma-separated ids.
+- **Tools** (package `billing.testtools`, `/api/v1/ops/billing/test/**`, X-Ops-Secret): X1 `delete-card-token` (forces
+  the next charge to decline — the card stays active), X2 `end-period-now {inDays?}` (re-anchor the period end),
+  X3 `backdate` (`past_due_since` | `trial_ends_at` | `card_expiry`), X4 `run-daily` (`trial-reminders` |
+  `card-expiry` | `plan-usage-notices` for one tenant). Switch `TRACED_BILLING_TEST_TOOLS_ENABLED` (default false →
+  404 before the body). Live guard: KASHIER_MODE=live → off at startup (ERROR log, app still starts) AND every call 409
+  `LIVE_MODE_REFUSED` unless the running mode is test. 409 `NOT_IN_ROLLOUT` / `LIVE_SUBSCRIPTION_REFUSED` (any live
+  row of the tenant). Dry run unless apply; one `billing_events` row `test_tool_*` (actor ops). Subscription writes
+  only via `BillingSubscriptionWriter.testReanchor / testSetPastDueSince / testSetTrialEnd` (mode 'test' / trialing in
+  the WHERE). New per-tenant entry points: `BillingTrialReminderService.remindTenant`,
+  `BillingCardExpiryJob.scanTenant`.
+- **Decision (Marawan 2026-12-05): X3 `keep_due` dropped** — app_user has no UPDATE on `billing_keep_runs.due_at` (V279
+  column grant) and no migration. Keep runs after a move to Free apply at their real due time; the keep step is tested
+  at a boundary (runbook T6).
+- **Tests:** BillingTestToolsHttpAppUserTest (13, whole app as app_user), BillingTestToolsLiveGuardTest (9, no DB),
+  BillingTestToolsGuardTest (3, source scans). Revert checks: drop the live-mode refusal → l1–l4 red; drop the rollout
+  check → r1 red; drop the live-row check → r2 red. Registry: PortalOrderLeakTest / ShadowOrderLeakTest +4 each
+  (`skip(R_OPS)`, pre-approved). Full suite from `mvn clean` (2026-12-05 20:26–21:05 Cairo): 5838 tests, 2 failures,
+  both known — ExchangeBackfillTest (expected red by rule) and ShopifyNativeReturnsMirrorTest.z1 (S8 follow-up (d); also
+  red alone on clean origin/main 61c3f395).
+- **Next:** deploy → set `TRACED_BILLING_TEST_TOOLS_ENABLED=true` + the runbook's Phase 1 switches →
+  run the runbook → §5 reset (removes the switch) → PROGRESS "Billing E2E test-mode run" entry.
+
 **Super admin A2b — record detail views (2026-12-05; NO MIGRATION; DEPLOYED 2026-12-05 ~20:55 Cairo — main bf59f347;
 branch `feat/admin-a2b-detail-views` deleted after merge).**
 - **Prod (2026-12-05, verified by Marawan):** app + JobRunr healthy, webhooks flowing; AWB 445040939 → shipment view,
