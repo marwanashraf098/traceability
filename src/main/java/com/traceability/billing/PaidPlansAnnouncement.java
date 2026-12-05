@@ -147,11 +147,26 @@ public class PaidPlansAnnouncement {
             tenantId, userId, Timestamp.from(at));
     }
 
-    /** The tenant's date while the announcement is on for it today; null otherwise. */
+    /**
+     * The tenant's date while the announcement is on for it today; null otherwise. Never for a tenant that already has
+     * a subscription in state active / past_due / free (2026-12-05: paying tenants saw "paid plans start … no card
+     * needed") — the promise is only for a tenant with no plan yet (as Entitlements' "before paid start" rule).
+     * Trialing tenants are unchanged (/me shows the trial bar instead while one is running).
+     */
     private LocalDate activeDate(UUID tenantId) {
         if (!enabled || !BillingRollout.includedTenant(jdbc, tenantId)) return null;
+        if (hasPlan(tenantId)) return null;
         LocalDate date = BillingLaunch.paidStartDate(jdbc, tenantId);
         if (date == null || BillingLaunch.today(clock).isAfter(date)) return null;
         return date;
+    }
+
+    /** Runs in the caller's transaction / tenant context (RLS: own row only). */
+    private boolean hasPlan(UUID tenantId) {
+        Boolean b = jdbc.queryForObject("""
+            SELECT EXISTS (SELECT 1 FROM billing_subscriptions
+                            WHERE tenant_id = ? AND state IN ('active', 'past_due', 'free'))
+            """, Boolean.class, tenantId);
+        return Boolean.TRUE.equals(b);
     }
 }

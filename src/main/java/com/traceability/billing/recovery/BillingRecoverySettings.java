@@ -40,7 +40,7 @@ public class BillingRecoverySettings {
             @Value("${traced.billing.pay-now.daily-cap:3}") int payNowDailyCap,
             @Value("${traced.billing.downgrade.min-grace-hours:6}") long downgradeMinGraceHours,
             @Value("${traced.billing.token-delete.max-attempts:5}") int tokenDeleteMaxAttempts,
-            @Value("${traced.billing.notices.max-attempts:5}") int noticeMaxAttempts,
+            @Value("${traced.billing.notices.max-attempts:11}") int noticeMaxAttempts,
             @Value("${traced.billing.notices.stuck-after-seconds:900}") long noticeStuckSeconds,
             @Value("${traced.billing.notices.retry-after-seconds:600}") long noticeRetrySeconds,
             @Value("${traced.billing.notices.card-expiry-days:30}") int cardExpiryNoticeDays) {
@@ -82,6 +82,18 @@ public class BillingRecoverySettings {
     public Duration noticeStuckAfter() { return noticeStuckAfter; }
 
     public Duration noticeRetryAfter() { return noticeRetryAfter; }
+
+    // Owner-notice resend backoff (2026-12-05, after the Resend quota day): the wait before resend n is
+    // retry-after × 2^(attempts − 1), at most retry-cap, and at least quota-floor after a quota refusal. With the
+    // defaults (10 min, 12 h, 1 h, 11 attempts) the tries span ~57 h. Field-injected so the constructor stays as is.
+    @Value("${traced.billing.notices.retry-cap-seconds:43200}")
+    private long noticeRetryCapSeconds = 43200;
+    @Value("${traced.billing.notices.quota-retry-seconds:3600}")
+    private long noticeQuotaRetrySeconds = 3600;
+
+    public Duration noticeRetryCap() { return Duration.ofSeconds(Math.max(0, noticeRetryCapSeconds)); }
+
+    public Duration noticeQuotaRetry() { return Duration.ofSeconds(Math.max(0, noticeQuotaRetrySeconds)); }
 
     /** Tests only: flip a switch for one test (the property sets the real value). */
     void setSwitchesForTest(boolean payNow, boolean downgrade, boolean dryRun, boolean notices) {

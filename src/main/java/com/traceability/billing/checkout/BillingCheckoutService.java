@@ -177,7 +177,7 @@ public class BillingCheckoutService {
                     KashierAmount.ofMinor(plan.amountMinor(), provider.config().maxAmountMinor()), ref, customerRef,
                     null, expireAt, description(plan)));
         } catch (KashierException | IllegalArgumentException e) {
-            tx.executeWithoutResult(s -> markSessionFailed(tenantId, attemptId, userId));
+            tx.executeWithoutResult(s -> markSessionFailed(tenantId, attemptId, userId, e));
             log.warn("billing checkout: Kashier session not created tenant={} attempt={} ({})", tenantId, attemptId,
                     e instanceof KashierException ke ? ke.getMessage() : "invalid request");
             throw new BillingException(BillingException.Code.PAYMENT_PAGE_UNAVAILABLE);
@@ -193,7 +193,7 @@ public class BillingCheckoutService {
         return new CheckoutResult(attemptId, url, false);
     }
 
-    private void markSessionFailed(UUID tenantId, UUID attemptId, UUID userId) {
+    private void markSessionFailed(UUID tenantId, UUID attemptId, UUID userId, RuntimeException cause) {
         int n = jdbc.update("""
                 UPDATE billing_charge_attempts
                    SET status = 'failed', response_code = 'session_not_created', settled_at = now(), settled_by = 'system'
@@ -203,8 +203,24 @@ public class BillingCheckoutService {
             ObjectNode d = JSON.createObjectNode();
             d.put("attempt_id", attemptId.toString());
             d.put("code", "session_not_created");
+            putKashierRefusal(d, cause);
             jdbc.update("INSERT INTO billing_events (tenant_id, type, actor_type, details) "
                     + "VALUES (?, 'first_payment_failed', 'system', ?::jsonb)", tenantId, d.toString());
+        }
+    }
+
+    /**
+     * 2026-12-05: why Kashier didn't create the session, on the ledger row — its HTTP status (0 = no answer) and its
+     * safe code (KashierClient already reduced it to a token), or "invalid_request" when we refused to send.
+     * Never a body, key or token.
+     */
+    static void putKashierRefusal(ObjectNode d, RuntimeException cause) {
+        if (cause instanceof KashierException ke) {
+            d.put("http_status", ke.httpStatus());
+            d.put("kashier_outcome", ke.kind().name().toLowerCase(Locale.ROOT));
+            if (ke.kashierCode() != null) d.put("kashier_code", ke.kashierCode());
+        } else {
+            d.put("kashier_outcome", "invalid_request");
         }
     }
 
@@ -324,6 +340,7 @@ public class BillingCheckoutService {
                     ObjectNode d = JSON.createObjectNode();
                     d.put("attempt_id", attemptId.toString());
                     d.put("code", "session_not_created");
+                    putKashierRefusal(d, e);
                     jdbc.update("INSERT INTO billing_events (tenant_id, type, actor_type, details) "
                             + "VALUES (?, 'recovery_payment_failed', 'system', ?::jsonb)", tenantId, d.toString());
                 }

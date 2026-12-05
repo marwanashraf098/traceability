@@ -547,7 +547,62 @@ public class KashierClient {
                 ? KashierException.Kind.REJECTED : KashierException.Kind.AMBIGUOUS;
         String code = codeOf(body);
         logOutcome(op, kind.name(), raw.status, code);
+        // 2026-12-05 (a createSession 403 whose reason was lost): Kashier's own words, allow-listed and scrubbed.
+        log.warn("Kashier {} refused status={} reason={}", op, raw.status, refusalReason(raw.body, body));
         throw new KashierException(op, kind, raw.status, code);
+    }
+
+    private static final int REASON_MAX = 200;
+    /** Card-token / key / agreement-like strings that might sit inside a message. */
+    private static final Pattern SECRETISH = Pattern.compile(
+            "(?i)\\b(ksk_[A-Za-z0-9_\\-]+|[A-Za-z0-9_\\-]{24,})\\b");
+
+    /**
+     * What a refused call's body says, for the log only — NEVER the body itself: only the allow-listed fields
+     * ({@code status}, {@code message}, {@code code}, {@code error} (cause / message / code), {@code messages}) of the
+     * {@link KashierSanitizer}-cleaned JSON, long / key-like words replaced, at most 200 characters. A non-JSON body →
+     * its length only. Package-private for the test.
+     */
+    static String refusalReason(byte[] rawBody, JsonNode parsed) {
+        if (parsed == null || !parsed.isObject()) {
+            int n = rawBody == null ? 0 : rawBody.length;
+            return n == 0 ? "empty body" : "non-JSON body, " + n + " bytes";
+        }
+        JsonNode b = KashierSanitizer.sanitize(parsed);
+        List<String> parts = new java.util.ArrayList<>();
+        for (String k : List.of("status", "message", "code", "errorCode")) {
+            JsonNode v = b.get(k);
+            if (v != null && v.isValueNode()) parts.add(k + "=" + v.asText());
+        }
+        JsonNode err = b.get("error");
+        if (err != null && err.isValueNode()) parts.add("error=" + err.asText());
+        if (err != null && err.isObject()) {
+            for (String k : List.of("cause", "message", "code")) {
+                JsonNode v = err.get(k);
+                if (v != null && v.isValueNode()) parts.add("error." + k + "=" + v.asText());
+            }
+        }
+        JsonNode msgs = b.get("messages");
+        if (msgs != null) {
+            if (msgs.isValueNode()) parts.add("messages=" + msgs.asText());
+            else if (msgs.isArray() || msgs.isObject()) {
+                List<String> ms = new java.util.ArrayList<>();
+                msgs.elements().forEachRemaining(x -> {
+                    if (x.isValueNode()) ms.add(x.asText());
+                    else if (x.hasNonNull("message")) ms.add(x.get("message").asText());
+                    else if (x.hasNonNull("en")) ms.add(x.get("en").asText());
+                });
+                if (!ms.isEmpty()) parts.add("messages=" + String.join(" | ", ms));
+            }
+        }
+        if (parts.isEmpty()) {
+            List<String> keys = new java.util.ArrayList<>();
+            b.fieldNames().forEachRemaining(keys::add);
+            return "no message; fields=" + String.join(",", keys.subList(0, Math.min(keys.size(), 15)));
+        }
+        String out = SECRETISH.matcher(String.join("; ", parts)).replaceAll("<redacted>")
+                .replaceAll("[\\r\\n\\t]+", " ");
+        return out.length() > REASON_MAX ? out.substring(0, REASON_MAX) : out;
     }
 
     /**

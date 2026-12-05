@@ -769,6 +769,16 @@ to plans or checkout. The screen keeps it off station mode and `PAID_PLANS_EXCLU
   dry run by default): attempt stays 'succeeded' + `charged_back_at`; an active subscription → past_due (reason other,
   no Pay now). A webhook read-back naming any operation but pay / refund only alerts ops (`KashierWebhookVerifier`).
 
+**Billing mail retry (2026-12-06, no migration).** Resend is reached over SMTP: `SmtpEmailGateway` throws
+`notifications.EmailSendException` (kind QUOTA / RATE_LIMITED / CONNECTION / REFUSED / UNKNOWN; `reason()` = kind + SMTP
+code + Resend's words, never an address or key, ≤ 200) — billing rows store `EmailSendException.describe(e)`, never a
+class name alone. Notice and receipt sweeps: wait = retry-after × 2^(attempts − 1), capped `retry-cap-seconds` (12 h),
+≥ `quota-retry-seconds` (1 h) after a quota error, max attempts 11 (≥ 48 h), one alert per row after the last.
+`MailSendLimiter` (`traced.mail.billing-per-second`, 2) is taken before every billing send (notices, receipts, ops
+alerts). `BillingRenewalAlerter.quotaExceeded` = at most ONE quota alert per Cairo day; an alert's own failure is only
+logged — never another alert. Kashier non-2xx: one WARN with `KashierClient.refusalReason` (allow-listed, scrubbed,
+≤ 200), and the session-failure ledger rows carry http_status / kashier_outcome / kashier_code.
+
 **S6b (V265, 2026-12-03) — plan limits, package `billing.entitlements`. Switches off / dry run by default:**
 `TRACED_ENTITLEMENTS_ENFORCED` (false), `TRACED_ENTITLEMENTS_DRY_RUN` (true: logs `entitlement WOULD BLOCK tenant=…
 action=… dimension=… counted=… adding=… limit=…`, refuses nothing), `TRACED_ENTITLEMENTS_NOTICES_ENABLED` (false).
@@ -826,6 +836,8 @@ quotes answer, writes only log), `TRACED_BILLING_UNINSTALL_CANCEL_ENABLED` (fals
   transaction as the advance / past_due recovery) moves the subscription onto it (anchor = the boundary when the
   interval changes). A cancel is never charged: the renewal skips it, the hourly job moves it to Free once
   `current_period_end <= now()` (`endAtPeriodEnd`). Undo = `DELETE /billing/scheduled-change` (either kind).
+- **A scheduled change completes only when its renewal charges** — with `TRACED_BILLING_RENEWALS_DRY_RUN=true` the :20
+  job enqueues it and the renewal only logs; in tests run `renew-now` right after (E2E run 2026-12-05).
 - **Shopify uninstall** cancels at the period end ONLY for the OAuth app's row (`BillingLifecycle.onShopUninstalled`,
   connection_type 'oauth' read before the disconnect, own REQUIRES_NEW tx, never throws into the webhook) — called only
   on `handleAppUninstalled`'s APPLIED path, never for a late uninstall skipped by the relink guard

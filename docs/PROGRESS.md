@@ -21,9 +21,72 @@ V282, V283; BUILT on branch `admin-a3`, NOT MERGED — waiting for Marawan's rev
 - **After deploy:** runbook steps — flag The Snouts test + ignore_in_health in the UI, then `ADMIN_ALERTS_ENABLED=true`
   + recreate app. Check postgres is in pg_read_all_stats (else query ages / statements cover postgres's own sessions).
 - Gotcha: `@SpyBean` stubs reset after every test — re-stub in `@BeforeEach`, not `@BeforeAll`.
+**Billing E2E test-mode run — 2026-12-05 (part 1).** Runbook `docs/runbooks/billing-test-mode-e2e.md`, Kashier TEST
+mode on prod, test tenants only.
+- **Setup:** A 9051048a-48bc-4dc9-ba56-86bb3e89bd5d (marwan, OAuth dev store marwan-nnrumxdy), B
+  5bfa7a7f-6ece-467a-903c-16c9822c890a, C a56ccebb-7c03-498d-80f0-f736fc42a48a; `TRACED_BILLING_TENANTS` = A,B,C; test
+  tools (X1–X4) on. Switches now at **Phase 4**: keep live, plan-hold Shopify on, entitlements enforced, downgrade live,
+  `TRACED_BILLING_TRIAL_END_DRY_RUN=false`; the renewals daily job is still a dry run.
+- **Passed:** T1, T2, T3, T4 (proration 66 / 200 EGP, exact), T5, T6 (keep dry run → applied → restore; 10 pieces
+  plan_held at E2E Location, Shopify sync skipped `nothing_counted_at_main`), T8 (decline → past_due → Pay now cap 3 →
+  recovery, same anchor), T10 (user / location 409s; Finances + Bazar hidden on Plus), T11, T12 (only B touched), T13
+  (B from Free, C trial → paid), T14 (chargeback + resolve, no Pay now).
+- **Skipped:** T7 uninstall (dev-store reinstall risk); T10.1 (covered by the S6b WOULD BLOCK lines + keep dry runs).
+- **Findings → fixed** in `fix/billing-e2e-followups` (bd580939, deployed 2026-12-06 00:30 — entry below): Kashier 403
+  on the first recovery createSession (transient; a retry worked; the reason is now logged); the recovery error was
+  silent in the UI; the paid plans announcement was shown to paying tenants; Resend's free daily quota (100/day) was hit
+  at ~23:20 → retry / backoff / limiter / quota alert. Both failed rows (notice 582419cb…, receipt 41c36543…) were
+  resent at 23:40.
+- **Still to do:** T9 (X1 on A's new card → renew-now → X3 `past_due_since` → :15); T10 piece limit (150 on Free); T15
+  bars; §5 reset (A → Max to release the 10 held pieces + the Mohamed worker + E2E Location, then close A / B / C,
+  switches back to "Today", remove the test tools switch); **Resend Pro before 10 Dec**.
+- **Current test state:** A active Pro (new card 31cf5016…, old a92821cc… deleted), 5 of 6 users active (worker Mohamed
+  put aside by the plan; "mohamed ahmed" deactivated by hand), E2E Location archived by the plan. B past_due Plus after
+  the chargeback (resolved) — **moves to Free Mon 7 Dec 03:00 Cairo unless reset first**. C active Plus.
+- **Post-launch follow-ups:** non-billing mail behind the same send limiter; the "pieces held" email title when only
+  users were put aside; auto-reload on stale JS chunks after a deploy (NoResourceFoundException logged as ERROR).
+
+**Billing E2E follow-ups — Kashier refusal reason, past-due error, announcement, billing mail retry (2026-12-06; NO
+MIGRATION; MERGED to main 2026-12-06 — 4ea5ea88 + 20833d2c (fast-forward); DEPLOYED 2026-12-06 00:30 at bd580939).** Billing / notifications
+suite 381 green (51 classes), frontend billing / settings 126 green. Downgrade day pinned: downgrade_at
+2026-12-07T01:00Z → "Monday 7 December" in the chargeback + decline emails and the bar (BillingNoticeDowngradeDayTest,
+billingDowngradeDay.test.tsx). From the 2026-12-05 test-mode E2E run.
+- Kashier non-2xx: ONE WARN `Kashier <op> refused status=<n> reason=<…>` (`KashierClient.refusalReason`: sanitized,
+  allow-listed fields only — status / message / code / errorCode / error.* / messages — ksk_ and long key-like strings
+  redacted, ≤ 200 chars; non-JSON → length only). `first_payment_failed` / `recovery_payment_failed` ledger rows carry
+  `http_status`, `kashier_outcome`, `kashier_code` (`BillingCheckoutService.putKashierRefusal`).
+- Settings › Billing: Pay now / Use another card errors render INSIDE the past-due panel (`billing-past-due-error`).
+- Paid plans announcement: none for a tenant with a `billing_subscriptions` row in active / past_due / free
+  (`PaidPlansAnnouncement.hasPlan`; trialing unchanged — S8's /me rule).
+- Billing mail (Resend over SMTP): `SmtpEmailGateway` throws `EmailSendException` (QUOTA / RATE_LIMITED / CONNECTION /
+  REFUSED / UNKNOWN, reason = kind + SMTP code + Resend's words, address- and key-free, ≤ 200; notices store ≤ 100 —
+  V264 CHECK). Sweeps: wait = retry-after × 2^(attempts − 1), capped 12 h (`retry-cap-seconds`), ≥ 1 h after a quota
+  error (`quota-retry-seconds`); max attempts 5 → 11 (~57 h); one alert per row after the last. `MailSendLimiter`
+  (`traced.mail.billing-per-second`, 2) shared by notices, receipts and billing ops alerts. `BillingRenewalAlerter`
+  sends ONE "Email sending quota reached" alert per Cairo day; its own failure is only logged (no loop).
+- The two failed prod rows (notice 582419cb…, receipt 41c36543…: failed, 1 attempt) are picked up by the sweeps after
+  deploy — unless prod env overrides `TRACED_BILLING_NOTICES_MAX_ATTEMPTS` / receipts max-attempts to ≤ 1.
+- Runbook `billing-test-mode-e2e.md` corrected (T6 renew-now, T8.4 403, T10.1 skipped, T11 rule, P6 Resend paid plan);
+  S10 go-live list gains "Resend on a paid plan".
+- Follow-up: non-billing mail (magic links, reset codes, digests, welcome) does not take a limiter slot yet — should it
+  share the account-wide Resend rate, move `limiter.acquire()` into `SmtpEmailGateway`.
+
 **Returns portal — editable title, returns off (exchange-only), block cheaper exchanges (ClickUp 123ru7v3z61;
-2026-12-05; MIGRATION V281; MERGED to main 2026-12-05, NOT DEPLOYED — branch `feat/portal-title-refunds-off-block-cheaper`,
-rebased on f202fad9; V281 free on main and prod (prod highest V280, checked before merge)).**
+2026-12-05; MIGRATION V281; DEPLOYED + LIVE-CHECKED 2026-12-05 — main 7e72dbb9 (fast-forward from f202fad9); V281
+applied on prod 23:36 Cairo (flyway success); ClickUp ticket closed).**
+- **Live check (2026-12-05, test20, portal slug marwan-test) — passed:** Settings: returns-off notes, exchanges switch
+  locked while returns are off, return fee greyed, refund-methods note, auto-approve note, EN / AR titles saved through
+  the save bar. Portal: custom title as heading and tab title in EN and AR (RTL OK); no Return / Exchange choice;
+  "Contact {store}" for orders that can't be exchanged, EN and AR. Block cheaper: catalogue for #1019 Oxygen (paid
+  1025) ON → no products, OFF → Liquid 749.95 / Compare 785.95 / Complete 699.95; Liquid line (paid 749.95) ON →
+  Compare only; lookup `exchangePricing.blockCheaper` present only when on. Backend: refund quote → 400
+  REFUNDS_NOT_OFFERED; lookup fees.refund=false. Not tested live: an exchange SUBMIT with block cheaper on (no item at
+  or above 1025 in test20's catalogue) — covered by PortalExchangeBlockCheaperTest.
+- **Open follow-ups (ClickUp Bugs; not fixed here):** 123ru7v46c8 — ShopifyNativeReturnsMirrorTest.z1 red on main
+  (pre-dates this ticket) — KNOWN RED until fixed, alongside ExchangeBackfillTest. 123ru7v46c9 — the shared Settings
+  toggle looks the same on and off in AR / RTL. 123ru7v46jy — with returns off the policy summary still says "start a
+  return", and REFUNDS_NOT_OFFERED shows generic copy. 123ru7v46jz — The 3p Fulfilled Snowboard is never in the exchange
+  catalogue on test20 (an older rule, not this ticket); Step 0 to decide whether it's intended.
 Commits: 0baa9ba6 (V281: `portal_title_en / _ar` ≤ 60, `portal_refunds_enabled` default true,
 `portal_exchange_block_cheaper` default false; MigrationSmokeTest / NotTracedBackfillTest bumps), 08c191dc (title),
 3b00c043 (returns off), 30a1e4d4 (block cheaper), 38e5c772 (settings GET keys only when not the default).
@@ -46,8 +109,8 @@ Commits: 0baa9ba6 (V281: `portal_title_en / _ar` ≤ 60, `portal_refunds_enabled
   base 606cbeba — pre-existing, not this branch).
 - Gaps: no store-contact field exists on tenants — the contact screen names the store only. The portal doesn't
   pre-hide cheaper same-product options (the quote blocks them with the reason).
-- Next: live check at The Snouts, then deploy (backend change → --no-cache). Prod fees rollout is env config
-  (`grep PORTAL_FEES ~/traceability/.env`) — block cheaper is visible only for those stores.
+- Prod fees rollout is env config (`grep PORTAL_FEES ~/traceability/.env`) — block cheaper is visible only for those
+  stores.
 
 **Billing E2E test tools X1–X4 (2026-12-05; NO migration; merged to main 2026-12-05, NOT deployed; branch
 `feat/billing-test-tools` deleted).** Step 0 (read-only audit) + the tools to run the billing end to end in Kashier TEST mode on prod, test
@@ -305,7 +368,9 @@ fix 94e0248e (Maven snapshot ranges → pins + enforcer), 443 block 9e72d537. ad
 - (a) **S10 switch-on list:** `TRACED_BILLING_RENEWALS_DRY_RUN=false`, `TRACED_BILLING_DOWNGRADE_DRY_RUN=false`,
   `TRACED_BILLING_PAY_NOW_ENABLED=true`, `TRACED_BILLING_NOTICES_ENABLED=true`, `TRACED_ENTITLEMENTS_ENFORCED=true` +
   `TRACED_ENTITLEMENTS_DRY_RUN=false` (only after reading the prod WOULD BLOCK lines per tenant),
-  `TRACED_ENTITLEMENTS_NOTICES_ENABLED=true`, BillingRollout on for all tenants.
+  `TRACED_ENTITLEMENTS_NOTICES_ENABLED=true`, BillingRollout on for all tenants. **Resend on a paid plan** (added
+  2026-12-05: the free plan's 100 emails / day ran out during the test-mode E2E run; at go-live every owner notice,
+  receipt and ops alert shares that quota).
 - (b) **Live decline test at S10:** Kashier has NO declining test card — delete the saved test token at Kashier, then
   renew → invalid card → declined → past_due → the 03:00 downgrade path.
 - (c) **BazarOnlineStockTest m1–m3** should wait for the async Shopify push (`TransferShopifySync.push` after

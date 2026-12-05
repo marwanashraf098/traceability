@@ -2,6 +2,8 @@ package com.traceability.billing.receipt;
 
 import com.traceability.billing.renewal.BillingRenewalAlerter;
 import com.traceability.notifications.EmailGateway;
+import com.traceability.notifications.EmailSendException;
+import com.traceability.notifications.MailSendLimiter;
 import com.traceability.tenancy.TenantContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,7 +28,9 @@ import java.util.UUID;
  *       between the claim and the result leaves 'sending' → the sweep marks it 'unknown' and alerts; it is NEVER
  *       re-sent (one email at most).</li>
  * </ol>
- * The log carries ids, the receipt number and the error class — never the body.
+ * The log carries ids, the receipt number and the error ({@link EmailSendException#describe}: the SMTP reply code +
+ * Resend's words, sanitized, ≤ 200 characters) — never the body. Every send takes a {@link MailSendLimiter} slot; a
+ * quota refusal also tells {@link BillingRenewalAlerter#quotaExceeded} (at most one ops alert a day).
  */
 @Component
 public class BillingReceiptSender {
@@ -40,9 +44,12 @@ public class BillingReceiptSender {
     private final EmailGateway email;
     private final BillingReceiptSettings settings;
     private final BillingRenewalAlerter alerter;
+    private final MailSendLimiter limiter;
 
     public BillingReceiptSender(JdbcTemplate jdbc, PlatformTransactionManager txm, EmailGateway email,
-                                BillingReceiptSettings settings, BillingRenewalAlerter alerter) {
+                                BillingReceiptSettings settings, BillingRenewalAlerter alerter,
+                                MailSendLimiter limiter) {
+        this.limiter = limiter;
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(txm);
         this.email = email;
@@ -59,9 +66,14 @@ public class BillingReceiptSender {
         try {
             BillingReceiptEmail.Rendered m = BillingReceiptEmail.render(c.receipt(), settings.vatNoteEn(),
                     settings.vatNoteAr());
+            limiter.acquire();
             email.send(c.to(), m.subject(), m.html());
         } catch (RuntimeException e) {
-            return failed(c, e.getClass().getSimpleName());
+            Outcome o = failed(c, EmailSendException.describe(e));
+            if (EmailSendException.isQuota(e)) {
+                alerter.quotaExceeded("tenant " + tenantId + ", receipt " + c.receipt().receiptNumber());
+            }
+            return o;
         }
         TenantContext.runAs(tenantId, () -> tx.execute(s -> jdbc.update("""
                 UPDATE billing_receipts SET send_status = 'sent', sent_at = now(), last_send_error = NULL
