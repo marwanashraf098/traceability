@@ -54,6 +54,26 @@ export interface RecordResponse {
   type: string; id: string; tenantId: string; tenantName: string | null; view: Record<string, unknown>
 }
 
+// A3a — Merchants
+export interface TenantFlags { isTest: boolean; ignoreInHealth: boolean; note?: string; updatedAt?: string }
+export interface Hint { kind: string; label: string; match?: string; otherTenantId?: string }
+export interface MerchantRow {
+  tenantId: string; name: string; createdAt: string; flags: TenantFlags; hints: Hint[]; unavailable?: boolean
+  status?: string; statusLabel?: string; couriers?: string[]
+  shopify?: { state: 'none' | 'connected' | 'disconnected'; shopDomains?: string[]; disconnectedAt?: string;
+    disconnectReason?: string; storeStatus?: string }
+  pieces?: number; barcodedPct?: number; shippedLast30Days?: number; packedInTracedPct?: number
+  openPortalRequests?: number; lastActivityAt?: string
+}
+export interface MerchantsList { asOf: string; statuses: { key: string; label: string }[]; rows: MerchantRow[] }
+export interface SignupRow {
+  tenantId: string; name: string; createdAt: string; unavailable?: boolean; status?: string; statusLabel?: string
+  ownerUserId?: string; ownerEmail?: string; ownerPhone?: string; shopDomains?: string[]; hints: Hint[]
+}
+export interface DemoLead {
+  id: string; name?: string; email?: string; phone?: string; source: string; consented: boolean; createdAt: string
+}
+
 export const adminApi = {
   session: () => call<SessionInfo>('GET', '/auth/session'),
   loginPassword: (email: string, password: string) =>
@@ -78,6 +98,14 @@ export const adminApi = {
   search: (q: string) => call<SearchResult>('GET', `/search?q=${encodeURIComponent(q)}`),
   reveal: (tenantId: string, entityType: string, entityId: string, field: string) =>
     call<{ value: string }>('POST', '/reveal', { tenantId, entityType, entityId, field }),
+  merchants: () => call<MerchantsList>('GET', '/merchants'),
+  signups: () => call<{ asOf: string; rows: SignupRow[] }>('GET', '/merchants/signups'),
+  demoLeads: () => call<{ rows: DemoLead[]; limit: number }>('GET', '/merchants/demo-leads'),
+  revealDemoLead: (id: string, field: string) =>
+    call<{ value: string }>('POST', `/merchants/demo-leads/${encodeURIComponent(id)}/reveal`, { field }),
+  tenantFlags: (tenantId: string) => call<TenantFlags>('GET', `/merchants/${encodeURIComponent(tenantId)}/flags`),
+  updateTenantFlags: (tenantId: string, change: { isTest?: boolean; ignoreInHealth?: boolean; note?: string }) =>
+    call<TenantFlags>('PUT', `/merchants/${encodeURIComponent(tenantId)}/flags`, change),
   record: (type: string, tenantId: string, id: string) =>
     call<RecordResponse>('GET',
       `/records/${encodeURIComponent(type)}/${encodeURIComponent(tenantId)}/${encodeURIComponent(id)}`),

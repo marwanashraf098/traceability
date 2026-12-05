@@ -61,7 +61,7 @@ describe('admin app', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Sign-in failed. Check your details and try again.')
   })
 
-  test('signed in → the shell: every section, all but Search, Audit log and Security marked Soon', async () => {
+  test('signed in → the shell: every section, the slices not built yet marked Soon', async () => {
     stubApi({
       'GET /auth/session': () => ({ status: 200, body: { email: 'a@founders.test', stage: 'full', steppedUp: false } }),
       'GET /audit/mine': () => ({
@@ -76,10 +76,10 @@ describe('admin app', () => {
     for (const label of ['Search', 'Merchants', 'Health', 'Stock sync', 'Actions', 'Approvals', 'Support', 'Subscriptions']) {
       expect(nav).toHaveTextContent(label)
     }
-    expect(screen.getAllByText('Soon')).toHaveLength(7)
+    expect(screen.getAllByText('Soon')).toHaveLength(6)
     expect(await screen.findByText('Signed in')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('link', { name: /Merchants/ }))
-    expect(screen.getByRole('heading', { name: 'Merchants is coming soon' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('link', { name: /Actions/ }))
+    expect(screen.getByRole('heading', { name: 'Actions is coming soon' })).toBeInTheDocument()
   })
 
   test('Security lists passkeys and sessions; remove is off at two passkeys; revoke calls the API', async () => {

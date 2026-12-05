@@ -2,17 +2,18 @@ import { useCallback, useEffect, useState } from 'react'
 import { adminApi, AdminApiError, type AdminSession, type AuditEvent, type Passkey } from './api'
 import { RegisterPasskey } from './auth'
 import { passkeyErrorMessage } from './webauthn'
-import { RecordView } from './records'
+import { Merchants } from './merchants'
+import { RecordView, recordTitle } from './records'
 import { Search } from './search'
 import { forgetSearch } from './searchMemory'
 import { withStepUp } from './stepUp'
 
 export interface NavItem { path: string; label: string; ready: boolean }
 
-/** The sidebar. Everything but Search, Audit log and Security is a later slice. */
+/** The sidebar. Items not ready are a later slice. */
 export const NAV: NavItem[] = [
   { path: '/search', label: 'Search', ready: true },
-  { path: '/merchants', label: 'Merchants', ready: false },
+  { path: '/merchants', label: 'Merchants', ready: true },
   { path: '/health', label: 'Health', ready: false },
   { path: '/stock-sync', label: 'Stock sync', ready: false },
   { path: '/actions', label: 'Actions', ready: false },
@@ -71,7 +72,7 @@ export function Shell({ email, path, navigate, onSignedOut }: {
       </nav>
       <div className="adm-main">
         <header className="adm-top">
-          <h1>{current.label}</h1>
+          <h1>{isRecord ? recordTitle(path) : current.label}</h1>
           <div className="adm-row">
             <span className="adm-muted">{email}</span>
             <button className="adm-btn" onClick={logout}>Log out</button>
@@ -80,6 +81,7 @@ export function Shell({ email, path, navigate, onSignedOut }: {
         <div className="adm-page">
           {isRecord ? <RecordView path={path} navigate={navigate} />
             : current.path === '/search' ? <Search navigate={navigate} />
+            : current.path === '/merchants' ? <Merchants navigate={navigate} />
             : current.path === '/audit' ? <AuditLog />
             : current.path === '/security' ? <Security onSignedOut={onSignedOut} />
             : <ComingSoon label={current.label} />}
@@ -121,6 +123,11 @@ const ACTION_LABELS: Record<string, string> = {
   cli_reset_passkeys: 'Passkeys reset from the CLI',
   search: 'Searched',
   reveal: 'Revealed a customer field',
+  view: 'Opened a record',
+  merchants_list: 'Opened a merchants list',
+  tenant_flags_changed: 'Changed merchant flags',
+  health_view: 'Opened platform health',
+  stock_sync_view: 'Opened stock sync',
 }
 
 export function AuditLog() {
