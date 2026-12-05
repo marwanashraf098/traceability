@@ -50,6 +50,10 @@ export interface SearchResult {
   groups: { entityType: string; matches: SearchMatch[] }[]
 }
 
+export interface RecordResponse {
+  type: string; id: string; tenantId: string; tenantName: string | null; view: Record<string, unknown>
+}
+
 export const adminApi = {
   session: () => call<SessionInfo>('GET', '/auth/session'),
   loginPassword: (email: string, password: string) =>
@@ -74,4 +78,7 @@ export const adminApi = {
   search: (q: string) => call<SearchResult>('GET', `/search?q=${encodeURIComponent(q)}`),
   reveal: (tenantId: string, entityType: string, entityId: string, field: string) =>
     call<{ value: string }>('POST', '/reveal', { tenantId, entityType, entityId, field }),
+  record: (type: string, tenantId: string, id: string) =>
+    call<RecordResponse>('GET',
+      `/records/${encodeURIComponent(type)}/${encodeURIComponent(tenantId)}/${encodeURIComponent(id)}`),
 }

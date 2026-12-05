@@ -4,8 +4,8 @@
 // every search and every reveal.
 import { useState, type FormEvent } from 'react'
 import { adminApi, AdminApiError, type SearchMatch, type SearchResult } from './api'
-import { withStepUp } from './stepUp'
-import { passkeyErrorMessage } from './webauthn'
+import { recordPath, RevealFields } from './records'
+import { lastSearch, rememberSearch } from './searchMemory'
 
 const GROUP_LABELS: Record<string, string> = {
   order: 'Orders',
@@ -16,16 +16,6 @@ const GROUP_LABELS: Record<string, string> = {
   exchange: 'Exchanges',
   tenant: 'Merchants',
   user: 'Team members',
-}
-
-const FIELD_LABELS: Record<string, string> = {
-  customer_name: 'name',
-  customer_phone: 'phone',
-  address: 'address',
-  customer_email: 'email',
-  name: 'name',
-  email: 'email',
-  phone: 'phone',
 }
 
 type State =
@@ -96,46 +86,39 @@ function summaryLine(m: SearchMatch): string[] {
 
 function Reveal({ m }: { m: SearchMatch }) {
   const fields = Array.isArray(m.summary?.revealable) ? (m.summary!.revealable as string[]) : []
-  const [shown, setShown] = useState<Record<string, string>>({})
-  const [error, setError] = useState<string | null>(null)
-  if (fields.length === 0) return null
-  async function reveal(field: string) {
-    setError(null)
-    try {
-      const r = await withStepUp(() => adminApi.reveal(m.tenantId, m.entityType, m.entityId, field))
-      setShown((s) => ({ ...s, [field]: r.value }))
-    } catch (e) {
-      setError(e instanceof AdminApiError ? e.message : passkeyErrorMessage(e))
-    }
-  }
-  return (
-    <div className="adm-reveal">
-      {fields.map((f) => shown[f] !== undefined
-        ? <span key={f} className="adm-revealed"><span className="adm-muted-inline">{FIELD_LABELS[f] ?? f}:</span> {shown[f]}</span>
-        : <button key={f} className="adm-link" onClick={() => reveal(f)}>Reveal {FIELD_LABELS[f] ?? f}</button>)}
-      {error && <span className="adm-error" role="alert">{error}</span>}
-    </div>
-  )
+  return <RevealFields tenantId={m.tenantId} entityType={m.entityType} entityId={m.entityId} fields={fields} />
+}
+
+/** The record view a result opens: a merchant hit is its 360; every other type its own view (or the one it belongs to). */
+export function resultPath(m: SearchMatch): string {
+  return m.entityType === 'tenant' ? recordPath('merchant', m.tenantId, m.tenantId) : recordPath(m.entityType, m.tenantId, m.entityId)
 }
 
 export function Search({ navigate }: { navigate: (path: string) => void }) {
-  const [q, setQ] = useState('')
-  const [state, setState] = useState<State>({ kind: 'idle' })
+  const remembered = lastSearch()
+  const [q, setQ] = useState(remembered?.q ?? '')
+  const [state, setState] = useState<State>(remembered?.result ? { kind: 'done', result: remembered.result } : { kind: 'idle' })
 
   async function submit(e: FormEvent) {
     e.preventDefault()
     if (!q.trim()) return
     setState({ kind: 'loading' })
     try {
-      setState({ kind: 'done', result: await adminApi.search(q) })
+      const result = await adminApi.search(q)
+      rememberSearch(q, result)
+      setState({ kind: 'done', result })
     } catch (err) {
+      rememberSearch(q, null)
       setState(errorState(err))
     }
   }
 
   function open(m: SearchMatch) {
-    const p = new URLSearchParams({ type: m.entityType, id: m.entityId, tenant: m.tenantId })
-    navigate(`/record?${p.toString()}`)
+    navigate(resultPath(m))
+  }
+
+  function openMerchant(m: SearchMatch) {
+    navigate(recordPath('merchant', m.tenantId, m.tenantId))
   }
 
   return (
@@ -163,12 +146,14 @@ export function Search({ navigate }: { navigate: (path: string) => void }) {
           <p className="adm-muted">{state.message}</p>
         </div>
       )}
-      {state.kind === 'done' && <Results result={state.result} open={open} />}
+      {state.kind === 'done' && <Results result={state.result} open={open} openMerchant={openMerchant} />}
     </div>
   )
 }
 
-function Results({ result, open }: { result: SearchResult; open: (m: SearchMatch) => void }) {
+function Results({ result, open, openMerchant }: {
+  result: SearchResult; open: (m: SearchMatch) => void; openMerchant: (m: SearchMatch) => void
+}) {
   return (
     <section aria-label="Results">
       <div className="adm-row adm-wrap">
@@ -194,8 +179,9 @@ function Results({ result, open }: { result: SearchResult; open: (m: SearchMatch
           <ul className="adm-results">
             {g.matches.map((m) => (
               <li key={`${m.entityType}:${m.entityId}`} className="adm-result">
+                <button className="adm-link adm-result-merchant" onClick={() => openMerchant(m)}
+                        aria-label={`Merchant ${m.tenantName}`}>{m.tenantName}</button>
                 <button className="adm-result-main" onClick={() => open(m)}>
-                  <span className="adm-result-merchant">{m.tenantName}</span>
                   <span className="adm-result-label">{m.label}</span>
                   <span className="adm-result-summary">
                     {m.summary ? summaryLine(m).join(' · ') : 'No summary for this record yet'}
@@ -208,17 +194,5 @@ function Results({ result, open }: { result: SearchResult; open: (m: SearchMatch
         </div>
       ))}
     </section>
-  )
-}
-
-/** A2a placeholder — A2b builds the detail views. */
-export function RecordPlaceholder({ navigate }: { navigate: (path: string) => void }) {
-  const p = new URLSearchParams(window.location.search)
-  return (
-    <div className="adm-empty">
-      <h2>Record details arrive in the next slice</h2>
-      <p className="adm-muted">{GROUP_LABELS[p.get('type') ?? ''] ?? 'Record'} · {p.get('id')}</p>
-      <button className="adm-btn" onClick={() => navigate('/search')}>Back to search</button>
-    </div>
   )
 }

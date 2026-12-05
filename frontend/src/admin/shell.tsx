@@ -2,7 +2,9 @@ import { useCallback, useEffect, useState } from 'react'
 import { adminApi, AdminApiError, type AdminSession, type AuditEvent, type Passkey } from './api'
 import { RegisterPasskey } from './auth'
 import { passkeyErrorMessage } from './webauthn'
-import { RecordPlaceholder, Search } from './search'
+import { RecordView } from './records'
+import { Search } from './search'
+import { forgetSearch } from './searchMemory'
 import { withStepUp } from './stepUp'
 
 export interface NavItem { path: string; label: string; ready: boolean }
@@ -37,13 +39,15 @@ export function Shell({ email, path, navigate, onSignedOut }: {
   navigate: (path: string) => void
   onSignedOut: () => void
 }) {
-  // /record (a search result, A2b's detail views) sits under Search.
+  // /record/… (A2b's detail views, opened from Search) sits under Search.
   const current = NAV.find((n) => n.path === path) ?? NAV[0]
+  const isRecord = path.startsWith('/record/')
 
   async function logout() {
     try {
       await adminApi.logout()
     } finally {
+      forgetSearch()
       onSignedOut()
     }
   }
@@ -74,7 +78,7 @@ export function Shell({ email, path, navigate, onSignedOut }: {
           </div>
         </header>
         <div className="adm-page">
-          {path === '/record' ? <RecordPlaceholder navigate={navigate} />
+          {isRecord ? <RecordView path={path} navigate={navigate} />
             : current.path === '/search' ? <Search navigate={navigate} />
             : current.path === '/audit' ? <AuditLog />
             : current.path === '/security' ? <Security onSignedOut={onSignedOut} />

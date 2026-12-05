@@ -35,7 +35,7 @@ export default function AdminApp() {
       .then((s) => {
         const v = viewFor(s)
         setView(v)
-        const known = NAV.some((n) => n.path === window.location.pathname) || window.location.pathname === '/record'
+        const known = NAV.some((n) => n.path === window.location.pathname) || window.location.pathname.startsWith('/record/')
         if (v.kind === 'shell' && !known) navigate('/audit')
       })
       .catch((e) => {
