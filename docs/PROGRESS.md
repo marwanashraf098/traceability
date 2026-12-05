@@ -4,6 +4,32 @@
 
 ## Current state
 
+**Stock take — why a piece is "Out of scope" (ClickUp 123ru7v3w65, S1): BUILT, branch
+`fix/stocktake-out-of-scope-reasons`, NOT merged / NOT deployed (2026-12-04).** No migration. Read-only: no ledger write,
+no Shopify write.
+- Backend: `inventory.StockTakeOutOfScope` (one class) is the ONE rule for "on a transfer coming INTO / going OUT of a
+  location" (inbound = a bring-back to it, any open status, or a send-out-and-back that left it and is sent /
+  reconciling; outbound = a transfer still preparing whose piece left from it) and the reason lookup. Called only on
+  `classify()`'s out_of_scope fall-through: the scan adds `reason` (ON_TRANSFER_INBOUND / ON_TRANSFER_OUTBOUND /
+  LEFT_CUSTODY / WRITTEN_OFF / MOVED_AWAY / OTHER_LOCATION / OTHER_VARIANT, that precedence; absent when nothing fits)
+  + `transfer` {id, mode, status, from, to, canReceivePiece = reconciling} / `pieceStatus` / `locationName`.
+  Classification values unchanged. Review rows: the same lookup as `outOfScopeReason` (the review's `reason` key was
+  taken). Open-time warning: `GET /api/v1/stock-takes/open-transfers[?variantIds=]` + `openTransfers` on the open
+  response and the open session's detail (present only when non-empty), grouped per transfer, newest first. Never
+  blocks opening.
+- Frontend: the scan line shows the reason (EN + AR, statuses via `lookup.pieceStatus.*`) + "Open transfer" for
+  ON_TRANSFER_*; a re-scan whose classification changed moves the piece between tally buckets (per-piece map, no
+  double count — fixes the Allshades cancel-and-reopen); recent scans show one line per piece; open-transfers banner
+  (`OpenTransfersNotice`) on the New Stock Take form and the scan screen. useScanner / SAFETY-CRITICAL handlers untouched.
+- Tests (new): StockTakeScanTest ss14–ss23, StockTakeMovedDuringCountTest r4 / r5 / x1 (app_user, cross-tenant), vitest
+  stocktakeScan oos1–oos6, stocktakeOpenTransfers otw1–otw3, RlsCoverageTest
+  stockTakeOpenTransfers_crossTenantIsolated_withSameTenantPositiveControl (HTTP + app_user + the query's own tenant
+  filter on the BYPASSRLS pool). Existing tests touched (approved): one registration each in PortalOrderLeakTest,
+  ShadowOrderLeakTest, RlsCoverageTest.
+- Next: S2 (receive a piece from the scan while `canReceivePiece`). Separate follow-up from Step 0: the one-way move
+  6e5969e3's Shopify claim was skipped `main_level_inactive`, so its bring-back correctly adds no +1 — check Allshades'
+  Main level for that variant.
+
 **Super admin A2a — global search: MERGED + DEPLOYED (2026-12-05 ~03:00 Cairo), main d7647dca.**
 - Migrations V269 (hatch #18 `admin_resolve` / `admin_tenant_list`, EXECUTE traced_admin only) + V270–V278 (nine
   `CREATE INDEX CONCURRENTLY`, one per file with `.conf`). Prod sizing (orders ~52 k rows / 35 MB) → all went with the

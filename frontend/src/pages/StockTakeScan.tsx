@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { useParams, useNavigate, Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import type { LucideIcon } from 'lucide-react'
 import { CheckCircle2, AlertTriangle, RotateCcw, CircleSlash, XCircle, Undo2, MapPin } from 'lucide-react'
@@ -16,6 +16,8 @@ import {
 } from '../api'
 import { placePath } from './putaway/placePath'
 import { UntaggedCountsPanel } from './stocktake/UntaggedCounts'
+import { OpenTransfersNotice } from './stocktake/OpenTransfersNotice'
+import { outOfScopeText } from './stocktake/outOfScopeReason'
 import { PageTour, TourHelpButton } from '../tours/TourCard'
 
 // FR-21 Step 6.3, screen 3 — blind full-screen scan. NOT Layout-wrapped, matching
@@ -34,6 +36,8 @@ interface ScanData {
   classification: StockTakeClassification
   /** Q1b: as recorded server-side ('phone' only for a verified phone scan). */
   scanDevice?: ScanDevice
+  /** 123ru7v3w65: an out_of_scope piece on a transfer — the scan line links to it. */
+  transferId?: string
 }
 
 function isCounted(cls: StockTakeClassification): boolean {
@@ -87,6 +91,9 @@ export default function StockTakeScan() {
   const [abandonError, setAbandonError] = useState<string | null>(null)
   // S5 — the place being counted (a place sticker set it; pieces scanned now are put there). Places only.
   const [countingPlace, setCountingPlace] = useState<PlaceRef | null>(null)
+  // 123ru7v3w65: each piece's classification as tallied on this screen — a re-scan whose classification changed (e.g. an
+  // out_of_scope piece received since) moves the piece to its new bucket; never counted twice.
+  const tallied = useRef(new Map<string, StockTakeClassification>())
 
   useEffect(() => {
     if (!id) return
@@ -135,18 +142,31 @@ export default function StockTakeScan() {
       const success = isCounted(cls)
       const bucket = bucketOf(cls)
 
-      if (!result.alreadyScanned) {
+      const before = result.pieceId ? tallied.current.get(result.pieceId) : undefined
+      if (before !== undefined && result.pieceId) {
+        // Already tallied here: move it when its classification changed, else nothing.
+        if (before !== cls) {
+          const from = bucketOf(before)
+          setTally(prev => ({ ...prev, [from]: Math.max(0, prev[from] - 1), [bucket]: prev[bucket] + 1 }))
+          if (isCounted(before) !== success) setCounted(c => Math.max(0, c + (success ? 1 : -1)))
+          tallied.current.set(result.pieceId, cls)
+        }
+      } else if (!result.alreadyScanned) {
         setTally(prev => ({ ...prev, [bucket]: prev[bucket] + 1 }))
         if (success) setCounted(c => c + 1)
+        if (result.pieceId) tallied.current.set(result.pieceId, cls)
       }
 
-      const data: ScanData = { pieceId: result.pieceId, classification: cls, scanDevice: result.scanDevice }
+      const data: ScanData = {
+        pieceId: result.pieceId, classification: cls, scanDevice: result.scanDevice, transferId: result.transfer?.id,
+      }
       const placed = result.placed
         ? ' · ' + t(`stocktake.scan.place.${result.placed.outcome}`, { code: result.placed.place.code })
         : ''
+      const words = (cls === 'out_of_scope' ? outOfScopeText(result, t) : null) ?? t(`stocktake.scan.feedback.${bucket}`)
       return {
         success,
-        label: t(`stocktake.scan.feedback.${bucket}`) + placed,
+        label: words + placed,
         data,
       }
     }),
@@ -155,11 +175,26 @@ export default function StockTakeScan() {
   async function handleUnscan(key: string, data: ScanData | undefined) {
     if (!id || !data?.pieceId) { scanner.removeRecentScan(key); return }
     await unscanStockTakePiece(id, data.pieceId)
-    scanner.removeRecentScan(key)
-    const bucket = bucketOf(data.classification)
+    // The piece's line is shown once (see recentByPiece) — drop every older line of it too.
+    for (const entry of scanner.recentScans) {
+      if (entry.key === key || (entry.data as ScanData | undefined)?.pieceId === data.pieceId) scanner.removeRecentScan(entry.key)
+    }
+    const cls = tallied.current.get(data.pieceId) ?? data.classification
+    tallied.current.delete(data.pieceId)
+    const bucket = bucketOf(cls)
     setTally(prev => ({ ...prev, [bucket]: Math.max(0, prev[bucket] - 1) }))
-    if (isCounted(data.classification)) setCounted(c => Math.max(0, c - 1))
+    if (isCounted(cls)) setCounted(c => Math.max(0, c - 1))
   }
+
+  // 123ru7v3w65: one line per piece — the newest scan of it (a re-scan replaces its earlier line).
+  const seenPieces = new Set<string>()
+  const recentByPiece = scanner.recentScans.filter(entry => {
+    const pieceId = (entry.data as ScanData | undefined)?.pieceId
+    if (!pieceId) return true
+    if (seenPieces.has(pieceId)) return false
+    seenPieces.add(pieceId)
+    return true
+  })
 
   async function reloadUntagged() {
     if (!id) return
@@ -249,6 +284,13 @@ export default function StockTakeScan() {
         </div>
       </div>
 
+      {/* 123ru7v3w65: pieces of this count on open transfers — information only, links to each transfer. */}
+      {session.openTransfers && session.openTransfers.length > 0 && (
+        <div className="px-6 pt-4">
+          <OpenTransfersNotice transfers={session.openTransfers} />
+        </div>
+      )}
+
       {/* Scan input + flash overlay — all mechanics live in useScanner/ScanShell */}
       <div className="bg-panel border-b border-line px-6 py-4" data-tour-anchor="stocktake-scan">
         <ScanShell scanner={scanner} placeholder={t('stocktake.scan.placeholder')} />
@@ -265,6 +307,12 @@ export default function StockTakeScan() {
               <span className="font-mono">{scanner.recentScans[0].barcode}</span>
               <span>—</span>
               <span>{scanner.recentScans[0].label}</span>
+              {data?.transferId && (
+                <Link to={`/transfers/${data.transferId}`} data-testid="last-scan-open-transfer"
+                  className="ms-auto font-semibold text-trace-blue hover:underline whitespace-nowrap">
+                  {t('stocktake.outOfScope.openTransfer')}
+                </Link>
+              )}
             </div>
           )
         })()}
@@ -314,11 +362,11 @@ export default function StockTakeScan() {
 
         <div className="space-y-2">
           <h2 className="text-caption text-muted uppercase tracking-widest">{t('stocktake.scan.recent')}</h2>
-          {scanner.recentScans.length === 0 ? (
+          {recentByPiece.length === 0 ? (
             <p className="text-small text-muted">{t('stocktake.scan.noScansYet')}</p>
           ) : (
             <div className="space-y-2">
-              {scanner.recentScans.map(entry => {
+              {recentByPiece.map(entry => {
                 const data = entry.data as ScanData | undefined
                 const style = styleOf(data?.classification)
                 const Icon = style.icon

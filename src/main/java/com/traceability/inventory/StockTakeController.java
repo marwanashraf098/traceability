@@ -47,6 +47,18 @@ public class StockTakeController {
         return ResponseEntity.status(HttpStatus.CREATED).body(result);
     }
 
+    /**
+     * 123ru7v3w65: before opening — open transfers into / out of the location with pieces in the chosen scope.
+     * Information only (the open itself never checks it). {@code variantIds} comma-separated, absent = every variant.
+     */
+    @GetMapping("/open-transfers")
+    @PreAuthorize("hasAnyRole('OWNER','MANAGER')")
+    public Map<String, Object> previewOpenTransfers(
+            @RequestParam(value = "variantIds", required = false) List<UUID> variantIds,
+            @RequestParam(value = "locationId", required = false) UUID locationId) {
+        return stockTake.previewOpenTransfers(variantIds, locationId);
+    }
+
     @GetMapping("/sessions")
     @PreAuthorize("hasAnyRole('OWNER','MANAGER')")
     public List<Map<String, Object>> listSessions() {

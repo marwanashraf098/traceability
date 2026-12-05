@@ -1,9 +1,14 @@
-import { test, expect, describe, vi, beforeEach } from 'vitest'
-import { Routes, Route } from 'react-router-dom'
+import { test, expect, describe, vi, beforeEach, afterEach } from 'vitest'
+import { Routes, Route, MemoryRouter } from 'react-router-dom'
+import { render } from '@testing-library/react'
+import { I18nextProvider } from 'react-i18next'
+import { ToastProvider } from '../components/ui'
+import { StationProvider } from '../components/StationProvider'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders, screen, waitFor } from './renderWithProviders'
 import * as api from '../api'
 import StockTakeScan from '../pages/StockTakeScan'
+import i18n from '../i18n'
 
 // ── Mock ─────────────────────────────────────────────────────────────────────
 
@@ -204,5 +209,160 @@ describe('FR-21 Step 6.3 — Stock Take Scan screen', () => {
 
     await waitFor(() => expect(api.scanStockTakePiece).toHaveBeenCalled())
     expect(screen.getByTestId('counted-display')).toHaveTextContent('0')
+  })
+})
+
+// ── 123ru7v3w65 — why a piece is "Out of scope", and re-scans that move it ──────
+
+describe('123ru7v3w65 — out-of-scope reasons on the scan screen', () => {
+  const INBOUND: api.StockTakeScanResult['transfer'] = {
+    id: '572a4af9-bb2d-4a7b-8bf2-368a26ec3aa8', mode: 'relocate_return', status: 'preparing',
+    from: 'Lokaminia', to: 'Main Warehouse', canReceivePiece: false,
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(api.getStockTakeSession).mockResolvedValue(makeSessionDetail())
+  })
+  afterEach(async () => { await i18n.changeLanguage('en') })
+
+  /** The real i18n instance (EN + AR) — renderWithProviders' test instance carries English only. */
+  function renderScanI18n() {
+    return render(
+      <StationProvider>
+        <MemoryRouter initialEntries={[`/stock-take/${SESSION_ID}/scan`]}>
+          <I18nextProvider i18n={i18n}>
+            <ToastProvider>
+              <Routes><Route path="/stock-take/:id/scan" element={<StockTakeScan />} /></Routes>
+            </ToastProvider>
+          </I18nextProvider>
+        </MemoryRouter>
+      </StationProvider>,
+    )
+  }
+
+  async function scanCode(code: string) {
+    const input = await screen.findByPlaceholderText(i18n.t('stocktake.scan.placeholder'))
+    await userEvent.clear(input)
+    await userEvent.type(input, code)
+    await userEvent.keyboard('{Enter}')
+  }
+
+  test('oos1 — on an unreceived bring-back: the reason names where it comes from, with an Open transfer link', async () => {
+    vi.mocked(api.scanStockTakePiece).mockResolvedValue(makeScanResult({
+      barcode: 'P002243', pieceId: 'piece-2243', classification: 'out_of_scope',
+      reason: 'ON_TRANSFER_INBOUND', transfer: INBOUND,
+    }))
+    renderScan()
+    await scanCode('P002243')
+
+    const line = await screen.findByTestId('last-scan-feedback')
+    await waitFor(() => expect(line).toHaveTextContent(
+      "On a transfer from Lokaminia that hasn't been received yet. Receive the transfer, then scan again."))
+    expect(screen.getByTestId('last-scan-open-transfer')).toHaveAttribute('href', `/transfers/${INBOUND!.id}`)
+    expect(screen.getByTestId('tally-outOfScope')).toHaveTextContent('1')
+  })
+
+  test('oos2 — every reason has its words in EN and AR, statuses through the piece-status labels', async () => {
+    const cases: [Partial<api.StockTakeScanResult>, string, string][] = [
+      [{ reason: 'ON_TRANSFER_OUTBOUND', transfer: { ...INBOUND!, mode: 'round_trip', from: 'Main Warehouse', to: 'Showroom' } },
+        "On a transfer to Showroom that hasn't been sent yet — not counted here.",
+        'على عملية نقل إلى Showroom لم تُرسل بعد — لا تُحتسب هنا.'],
+      [{ reason: 'LEFT_CUSTODY', pieceStatus: 'sold' },
+        'Recorded as Sold (Off-book) — not expected on the shelf.', 'مسجّلة كـ '],
+      [{ reason: 'WRITTEN_OFF', pieceStatus: 'destroyed' }, 'Recorded as Destroyed.', 'مسجّلة كـ '],
+      [{ reason: 'MOVED_AWAY', locationName: 'Lokaminia' }, 'Moved to Lokaminia.', 'نُقلت إلى Lokaminia.'],
+      [{ reason: 'OTHER_LOCATION', locationName: 'Showroom' }, 'Recorded at Showroom, not here.', 'مسجّلة في Showroom وليس هنا.'],
+      [{ reason: 'OTHER_VARIANT' }, 'Not one of the products in this count.', 'ليست من المنتجات ضمن هذا الجرد.'],
+    ]
+    for (const lang of ['en', 'ar'] as const) {
+      await i18n.changeLanguage(lang)
+      for (const [i, [extra, en, ar]] of cases.entries()) {
+        vi.mocked(api.scanStockTakePiece).mockResolvedValueOnce(makeScanResult({
+          barcode: `P00440${i}`, pieceId: `piece-${lang}-${i}`, classification: 'out_of_scope', ...extra,
+        }))
+        const r = renderScanI18n()
+        await scanCode(`P00440${i}`)
+        const line = await screen.findByTestId('last-scan-feedback')
+        await waitFor(() => expect(line).toHaveTextContent(lang === 'en' ? en : ar))
+        expect(line.textContent).not.toMatch(/sold|destroyed|_/)   // never a raw status value
+        r.unmount()
+      }
+    }
+    expect(document.documentElement.dir).toBe('rtl')
+  })
+
+  test('oos3 — no reason from the server: today\'s "Out of scope" (EN + AR)', async () => {
+    vi.mocked(api.scanStockTakePiece).mockResolvedValue(makeScanResult({
+      barcode: 'P004999', pieceId: 'piece-4999', classification: 'out_of_scope',
+    }))
+    const r = renderScanI18n()
+    await scanCode('P004999')
+    await waitFor(() => expect(screen.getByTestId('last-scan-feedback')).toHaveTextContent('Out of scope'))
+    expect(screen.queryByTestId('last-scan-open-transfer')).not.toBeInTheDocument()
+    r.unmount()
+
+    await i18n.changeLanguage('ar')
+    renderScanI18n()
+    await scanCode('P004999')
+    await waitFor(() => expect(screen.getByTestId('last-scan-feedback')).toHaveTextContent('خارج النطاق'))
+  })
+
+  test('oos4 — re-scan after the transfer was received: moves the piece from Out of scope to Match, one line, no double count', async () => {
+    vi.mocked(api.scanStockTakePiece)
+      .mockResolvedValueOnce(makeScanResult({ barcode: 'P002243', pieceId: 'piece-2243', classification: 'out_of_scope',
+        reason: 'ON_TRANSFER_INBOUND', transfer: INBOUND }))
+      .mockResolvedValueOnce(makeScanResult({ barcode: 'P002243', pieceId: 'piece-2243', classification: 'match',
+        alreadyScanned: true }))
+      .mockResolvedValueOnce(makeScanResult({ barcode: 'P002243', pieceId: 'piece-2243', classification: 'match',
+        alreadyScanned: true }))
+    renderScan()
+
+    await scanCode('P002243')
+    await waitFor(() => expect(screen.getByTestId('tally-outOfScope')).toHaveTextContent('1'))
+    expect(screen.getByTestId('counted-display')).toHaveTextContent('0')
+
+    await scanCode('P002243')
+    await waitFor(() => expect(screen.getByTestId('tally-matched')).toHaveTextContent('1'))
+    expect(screen.getByTestId('tally-outOfScope')).toHaveTextContent('0')
+    expect(screen.getByTestId('counted-display')).toHaveTextContent('1')
+    expect(screen.getByTestId('last-scan-feedback')).toHaveTextContent('Match')
+    expect(screen.getAllByTitle('Unscan')).toHaveLength(1)   // one line for the piece
+
+    await scanCode('P002243')                                  // the same answer again: nothing moves
+    await waitFor(() => expect(api.scanStockTakePiece).toHaveBeenCalledTimes(3))
+    expect(screen.getByTestId('tally-matched')).toHaveTextContent('1')
+    expect(screen.getByTestId('counted-display')).toHaveTextContent('1')
+
+    vi.mocked(api.unscanStockTakePiece).mockResolvedValue(undefined)
+    await userEvent.click(screen.getByTitle('Unscan'))        // unscan takes it out of the bucket it is in NOW
+    await waitFor(() => expect(screen.getByTestId('tally-matched')).toHaveTextContent('0'))
+    expect(screen.getByTestId('tally-outOfScope')).toHaveTextContent('0')
+    expect(screen.getByTestId('counted-display')).toHaveTextContent('0')
+  })
+
+  test('oos5 — the scan screen shows the open-transfers banner with links (information only)', async () => {
+    vi.mocked(api.getStockTakeSession).mockResolvedValue({ ...makeSessionDetail(), openTransfers: [
+      { id: INBOUND!.id, mode: 'relocate_return', status: 'preparing', direction: 'inbound',
+        from: 'Lokaminia', to: 'Main Warehouse', pieceCount: 30 },
+    ] })
+    renderScan()
+    const banner = await screen.findByTestId('stocktake-open-transfers')
+    expect(banner).toHaveTextContent('Coming from Lokaminia — not received yet · Pieces: 30')
+    expect(banner.querySelector('a')).toHaveAttribute('href', `/transfers/${INBOUND!.id}`)
+    expect(await screen.findByPlaceholderText('Scan barcode…')).toBeInTheDocument()
+  })
+
+  test('oos6 — the recent-scans line carries the reason too (it is the label describe() sends to the phone)', async () => {
+    // describe() for a not-counted scan is the label itself; the label is what the line shows.
+    vi.mocked(api.scanStockTakePiece).mockResolvedValue(makeScanResult({
+      barcode: 'P002238', pieceId: 'piece-2238', classification: 'out_of_scope', reason: 'OTHER_LOCATION',
+      locationName: 'Lokaminia',
+    }))
+    renderScan()
+    await scanCode('P002238')
+    await waitFor(() => expect(screen.getByTestId('last-scan-feedback')).toHaveTextContent('Recorded at Lokaminia, not here.'))
+    const recent = screen.getAllByTitle('Unscan')[0].parentElement!
+    expect(recent).toHaveTextContent('Recorded at Lokaminia, not here.')
   })
 })

@@ -516,6 +516,7 @@ class PortalOrderLeakTest {
                 "POST /api/v1/stock-takes/sessions/{sessionId}/sync/repush",
                 "DELETE /api/v1/stock-takes/sessions/{sessionId}/scan/{pieceId}",
                 "GET /api/v1/stock-takes/sessions/{sessionId}/untagged-counts",
+                "GET /api/v1/stock-takes/open-transfers",
                 "PUT /api/v1/stock-takes/sessions/{sessionId}/untagged-counts/{variantId}",
                 "GET /api/v1/transfers/{transferId}", "POST /api/v1/transfers",
                 "POST /api/v1/transfers/{transferId}/begin-reconcile", "POST /api/v1/transfers/{transferId}/cancel",
