@@ -176,3 +176,4 @@ h2 { font-size: 1rem; }
 .adm-split { display: flex; flex-wrap: wrap; gap: 1rem; align-items: flex-start; }
 .adm-split > * { flex: 1 1 26rem; min-width: 0; }
 .adm-row-selected { background: var(--adm-bg); }
+.adm-drift { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; }

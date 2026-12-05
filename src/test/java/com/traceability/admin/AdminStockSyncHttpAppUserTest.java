@@ -65,6 +65,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *      error cut to 160 chars; "held" (store needs a reconnect) red with hold NEEDS_REAUTH; "inactive" (main warehouse
  *      linked to a deactivated Shopify location) red with LOCATION_INACTIVE + a location problem; "off" (no store) off;
  *      a legacy failure is never counted; one stock_sync_view audit row (counts only).
+ *      Drift carries the sweep's completed time and stale (the sync tenant's 1 h old sweep: false; held's 2 days old: true).
  *   s2 GET /admin-api/stock/{tenant}: failing SKUs (per-unit claims + the transfer push's variants, ambiguous first),
  *      failing batch pushes, locations (main linked; a second location not linked is not a problem), drift rows from
  *      the latest completed sweep only (an older sweep and a later variant run are ignored) with Traced vs Shopify;
@@ -75,7 +76,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  *      call (ShopifyGateway mock untouched).
  *
  * Revert checks (2026-12-05): ADJ_AMBIGUOUS without the failure_class branch → s1 red; NOT sia.legacy dropped → s1 red;
- * LATEST_SWEEP_SQL without status = 'completed' / kind = 'sweep' → s2 red; the held check dropped from level() → s1 red.
+ * LATEST_SWEEP_SQL without status = 'completed' / kind = 'sweep' → s2 red; the held check dropped from level() → s1 red;
+ * the stale comparison inverted (isAfter) → s1 red.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -192,6 +194,7 @@ class AdminStockSyncHttpAppUserTest {
         UUID variantRun = run("sync", "variant", "completed", "now() - interval '5 minutes'", 1, 1, 1);
         diff("sync", variantRun, "SKU-D", "confirmed", 1, 50, 49);
         UUID running = run("sync", "sweep", "running", "now() - interval '1 minute'", 0, 0, 0);
+        run("held", "sweep", "completed", "now() - interval '2 days'", 3, 0, 0);   // a stale sweep (> 24 h)
         diff("sync", running, "SKU-D", "unconfirmed", 1, 70, 69);
     }
 
@@ -273,10 +276,14 @@ class AdminStockSyncHttpAppUserTest {
         assertThat(sync.get("lastError").get("source").asText()).isEqualTo("transfer");
         assertThat(sync.get("drift").get("confirmed").asInt()).isEqualTo(2);
         assertThat(sync.get("drift").get("variantsChecked").asInt()).isEqualTo(4);
+        assertThat(sync.get("drift").get("stale").asBoolean()).isFalse();
+        assertThat(java.time.Instant.parse(sync.get("drift").get("at").asText()))
+                .isBetween(java.time.Instant.now().minusSeconds(3700), java.time.Instant.now().minusSeconds(3500));
 
         JsonNode held = row(b, "held");
         assertThat(held.get("level").asText()).isEqualTo("red");
         assertThat(held.get("hold").asText()).isEqualTo("NEEDS_REAUTH");
+        assertThat(held.get("drift").get("stale").asBoolean()).isTrue();
 
         JsonNode inactive = row(b, "inactive");
         assertThat(inactive.get("level").asText()).isEqualTo("red");

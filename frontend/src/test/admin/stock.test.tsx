@@ -25,9 +25,12 @@ const LIST = { asOf: now, merchants: [
   { tenantId: A, name: 'Nile Threads', level: 'red', syncEnabled: true, storeStatus: 'connected', hold: null, failing: 3, ambiguous: 2,
     gaveUp: 0, waiting: 1, oldestFailingAt: now, mainLinked: true, locationProblems: 0,
     lastError: { source: 'transfer', at: now, errorClass: 'failed_ambiguous', message: 'connection reset' },
-    drift: { at: now, mode: 'report_only', variantsChecked: 4, differences: 3, confirmed: 2 } },
+    drift: { at: now, mode: 'report_only', variantsChecked: 4, differences: 3, confirmed: 2, stale: false } },
   { tenantId: B, name: 'Held Co', level: 'red', syncEnabled: true, storeStatus: 'needs_reauth', hold: 'NEEDS_REAUTH', failing: 0,
     ambiguous: 0, gaveUp: 0, waiting: 4, mainLinked: true, locationProblems: 0, drift: null },
+  { tenantId: 'd4d4d4d4-0000-4000-8000-0000000000d4', name: 'Old Sweep Co', level: 'green', syncEnabled: true,
+    storeStatus: 'connected', hold: null, failing: 0, ambiguous: 0, gaveUp: 0, waiting: 0, mainLinked: true,
+    locationProblems: 0, drift: { at: '2026-11-01T08:30:00Z', mode: 'write', variantsChecked: 9, differences: 0, confirmed: 0, stale: true } },
   { tenantId: C, name: 'Quiet Co', level: 'off', syncEnabled: false, storeStatus: null, failing: 0, ambiguous: 0, gaveUp: 0,
     waiting: 0, mainLinked: false, locationProblems: 0, drift: null },
 ] }
@@ -62,11 +65,16 @@ describe('Stock sync', () => {
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Stock sync')
     const rows = within(table).getAllByRole('row')
     expect(rows[1]).toHaveTextContent('Nile Threads')
-    expect(rows[1]).toHaveTextContent('2 SKU(s)')
+    expect(rows[1]).toHaveTextContent('Drift as of')
+    expect(rows[1]).toHaveTextContent('2 SKU(s) differ')
+    expect(within(rows[1]).queryByText('stale')).toBeNull()
     expect(rows[1]).toHaveTextContent('transfer: connection reset')
     expect(rows[2]).toHaveTextContent('Held — store needs a reconnect')
-    expect(rows[3]).toHaveTextContent('Sync off')
-    expect(rows[3]).toHaveTextContent('No connected store')
+    expect(rows[3]).toHaveTextContent('Old Sweep Co')
+    expect(rows[3]).toHaveTextContent(`Drift as of ${new Date('2026-11-01T08:30:00Z').toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`)
+    expect(within(rows[3]).getByText('stale')).toHaveClass('adm-chip-warn')
+    expect(rows[4]).toHaveTextContent('Sync off')
+    expect(rows[4]).toHaveTextContent('No connected store')
 
     fireEvent.click(screen.getByRole('button', { name: /Sync off/ }))
     expect(within(table).getAllByRole('row')).toHaveLength(2)

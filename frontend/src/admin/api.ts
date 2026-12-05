@@ -104,7 +104,7 @@ export interface HealthPage {
 
 // A3c — Shopify stock sync (read-only)
 export type StockLevel = 'red' | 'amber' | 'green' | 'grey' | 'off'
-export interface StockDrift { at: string; mode: string; variantsChecked: number; differences: number; confirmed: number }
+export interface StockDrift { at: string; mode: string; variantsChecked: number; differences: number; confirmed: number; stale: boolean }
 export interface StockLastError { source: string; at: string; errorClass?: string; message?: string }
 export interface StockRow {
   tenantId: string; name: string; level: StockLevel; unavailable?: boolean

@@ -54,7 +54,11 @@ public class StockSyncFacts {
 
     public record LastError(String source, Instant at, String errorClass, String message) {}
 
-    public record Drift(Instant at, String mode, long variantsChecked, long differences, long confirmed) {}
+    /** A sweep older than this is shown as stale (the drift may no longer be true). */
+    public static final java.time.Duration DRIFT_STALE_AFTER = java.time.Duration.ofHours(24);
+
+    /** at = when the sweep completed (finished_at, else started_at); stale = older than {@link #DRIFT_STALE_AFTER}. */
+    public record Drift(Instant at, String mode, long variantsChecked, long differences, long confirmed, boolean stale) {}
 
     public record Summary(boolean storeConnected, String storeStatus, boolean syncEnabled, String hold, String setup,
                           Map<String, Bucket> adjustments, Map<String, Map<String, Bucket>> batches,
@@ -281,8 +285,12 @@ public class StockSyncFacts {
              ORDER BY started_at DESC, id DESC LIMIT 1""";
 
     Drift drift(UUID tenantId) {
-        List<Drift> d = jdbc.query(LATEST_SWEEP_SQL, (rs, i) -> new Drift(ts(rs.getObject("at")), rs.getString("mode"),
-                rs.getLong("variants_checked"), rs.getLong("differences"), rs.getLong("confirmed")), tenantId);
+        Instant staleBefore = Instant.now().minus(DRIFT_STALE_AFTER);
+        List<Drift> d = jdbc.query(LATEST_SWEEP_SQL, (rs, i) -> {
+            Instant at = ts(rs.getObject("at"));
+            return new Drift(at, rs.getString("mode"), rs.getLong("variants_checked"), rs.getLong("differences"),
+                    rs.getLong("confirmed"), at != null && at.isBefore(staleBefore));
+        }, tenantId);
         return d.isEmpty() ? null : d.get(0);
     }
 

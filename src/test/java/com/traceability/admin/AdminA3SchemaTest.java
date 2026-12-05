@@ -29,7 +29,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *      never a write; the only policy for it is FOR SELECT; app_user keeps its INSERT-only shape.
  *
  * Revert checks (2026-12-05): FORCE dropped on admin_tenant_flags → x1 red; GRANT DELETE added → x3 red; ip added to
- * the demo_leads column grant → x4 red.
+ * the demo_leads column grant → x4 red; admin_read TO traced_admin, app_user → x4 red; admin_read FOR ALL → x4 red.
  */
 @Testcontainers
 @TestMethodOrder(MethodOrderer.MethodName.class)
@@ -107,5 +107,12 @@ class AdminA3SchemaTest {
                  WHERE p.polrelid = 'demo_leads'::regclass AND r = 'traced_admin'::regrole""");
         assertThat(pol).hasSize(1);
         assertThat(pol.get(0).get("polcmd").toString()).isEqualTo("r");
+        // admin_read is FOR SELECT TO traced_admin ONLY — no other role (PUBLIC included) and no other policy here
+        // names traced_admin's table read.
+        assertThat(pg.queryForObject("""
+                SELECT p.polcmd::text || ':' || array_to_string(ARRAY(
+                         SELECT CASE r WHEN 0 THEN 'PUBLIC' ELSE r::regrole::text END FROM unnest(p.polroles) r ORDER BY 1), ',')
+                  FROM pg_policy p WHERE p.polrelid = 'demo_leads'::regclass AND p.polname = 'admin_read'""", String.class))
+                .isEqualTo("r:traced_admin");
     }
 }

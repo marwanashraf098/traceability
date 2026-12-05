@@ -38,9 +38,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *      cut, heartbeat age — correct from a Cairo session (JobRunr stores UTC wall time); a job's arguments never come
  *      out (jobAsJson unread).
  *   h5 traced_admin (LOGIN given as ops does) can call it.
+ *   h7 with the JobRunr tables present the "jobrunr" part is non-null — empty: servers 0, no states; with 2 servers and
+ *      jobs in 3 states: the server count and every state's count.
  *
  * Revert checks (2026-12-05): GRANT EXECUTE … TO app_user added → h2 red; split_part on '(' removed → h4 red; the
- * to_regclass guard removed → h3 red (error instead of null); now() instead of now() AT TIME ZONE 'UTC' → h4 red; a 'query_text' key of pg_stat_activity added → h3 red.
+ * to_regclass guard removed → h3 red (error instead of null); now() instead of now() AT TIME ZONE 'UTC' → h4 red; a 'query_text' key of pg_stat_activity added → h3 red; the JobRunr part's guard
+ * turned off (IF false — the part always null) → h7 red; jobs_by_state grouped wrongly (count(DISTINCT state)) → h7 red;
+ * servers capped at 1 → h7 red.
  */
 @Testcontainers
 @TestMethodOrder(MethodOrderer.MethodName.class)
@@ -189,6 +193,45 @@ class AdminPlatformHealthHatchTest {
             JsonNode r = JSON.readTree(rs.getString(1));
             onlyAllowedKeys(r, TOP, "as traced_admin");
             assertThat(r.get("connections_by_state").size()).isPositive();
+        }
+    }
+
+    @Test
+    void h7_jobrunrTablesPresent_partIsNonNull_withServerAndStateCounts() throws Exception {
+        // The JobRunr tables exist here (V18). Empty: the part is still an object (not null) with zero counts.
+        assertThat(pg.queryForObject("SELECT to_regclass('public.jobrunr_jobs') IS NOT NULL "
+                + "AND to_regclass('public.jobrunr_backgroundjobservers') IS NOT NULL", Boolean.class)).isTrue();
+        JsonNode empty = call().get("jobrunr");
+        assertThat(empty).isNotNull();
+        assertThat(empty.isObject()).as("jobrunr part with the tables present").isTrue();
+        assertThat(empty.get("servers").asInt()).isZero();
+        assertThat(empty.get("jobs_by_state").isObject()).isTrue();
+        assertThat(empty.get("jobs_by_state").size()).isZero();
+
+        try {
+            pg.update("""
+                    INSERT INTO jobrunr_backgroundjobservers (id, workerPoolSize, pollIntervalInSeconds, firstHeartbeat,
+                        lastHeartbeat, running, systemTotalMemory, systemFreeMemory, systemCpuLoad, processMaxMemory,
+                        processFreeMemory, processAllocatedMemory, processCpuLoad)
+                    VALUES ('srv-a', 4, 15, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC', 1, 1, 1, 0.1, 1, 1, 1, 0.1),
+                           ('srv-b', 4, 15, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC', 1, 1, 1, 0.1, 1, 1, 1, 0.1)""");
+            String ins = "INSERT INTO jobrunr_jobs (id, version, jobAsJson, jobSignature, state, createdAt, updatedAt) "
+                    + "VALUES (gen_random_uuid()::text, 1, '{}', 'com.x.Job.run()', ?, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC')";
+            for (String state : List.of("ENQUEUED", "ENQUEUED", "PROCESSING", "SUCCEEDED", "SUCCEEDED", "SUCCEEDED")) {
+                pg.update(ins, state);
+            }
+            JsonNode j = call().get("jobrunr");
+            assertThat(j.isObject()).isTrue();
+            assertThat(j.get("servers").asInt()).isEqualTo(2);
+            JsonNode byState = j.get("jobs_by_state");
+            assertThat(byState.get("ENQUEUED").asInt()).isEqualTo(2);
+            assertThat(byState.get("PROCESSING").asInt()).isEqualTo(1);
+            assertThat(byState.get("SUCCEEDED").asInt()).isEqualTo(3);
+            assertThat(byState.size()).isEqualTo(3);
+            assertThat(j.get("newest_heartbeat_age_seconds").isNumber()).isTrue();
+        } finally {
+            pg.update("DELETE FROM jobrunr_jobs");
+            pg.update("DELETE FROM jobrunr_backgroundjobservers");
         }
     }
 

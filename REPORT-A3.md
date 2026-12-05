@@ -279,3 +279,34 @@ guard test are green.
   hatch owner, the post-deploy checks, flagging The Snouts in the UI, then `ADMIN_ALERTS_ENABLED=true` + recreate.
 - Not attempted (out of scope / A4): a retry button on Stock sync, live Shopify reads, card / chart views beyond the
   artboards' tables.
+
+---
+
+## Review round (2026-12-05, after approval)
+
+1. **Merged origin/main** (V281 returns portal + billing test tools) into admin-a3. No renumber: A3 keeps V282 / V283.
+   The only conflicts were the migration counts (resolved to MigrationSmokeTest 282 files, NotTracedBackfillTest 227)
+   and the two new top entries of `docs/PROGRESS.md` (both kept). MigrationVersionGuardTest is green.
+2. **JobRunr-present test** `AdminPlatformHealthHatchTest.h7`: with the V18 JobRunr tables present, `jobrunr` is a
+   non-null object even when they are empty (servers 0, no states). With 2 servers and jobs in 3 states, the server
+   count and each state's count are exact.
+   - Revert checks: the part's guard forced off (`IF false`, always null) → h7 (+ h4) red; states counted with
+     `count(DISTINCT state)` → h7 (+ h4) red; servers capped at 1 → h7 red.
+3. **Stock page drift as-of + stale.**
+   - Each merchant row, the drill-down facts and the Drift section now show "Drift as of <sweep completed time>". That
+     time is `finished_at`, else `started_at`, of the latest completed sweep.
+   - An amber "stale" chip (`adm-chip-warn`) appears when the sweep is older than 24 h. The server decides it
+     (`StockSyncFacts.DRIFT_STALE_AFTER`, `drift.stale`); the merchant's level is unchanged.
+   - Tests: `AdminStockSyncHttpAppUserTest.s1` checks a 1 h old sweep → stale false with its time, and a 2 day old
+     sweep → stale true (revert: comparison inverted → s1 red). `stock.test.tsx` checks "Drift as of …" and the stale
+     chip only on the old sweep.
+4. **The demo_leads policy** (V282, line 41), verbatim:
+
+   ```sql
+   CREATE POLICY admin_read ON demo_leads FOR SELECT TO traced_admin USING (true);
+   ```
+
+   - It is FOR SELECT, TO traced_admin only. `AdminA3SchemaTest.x4` now pins its command and role list exactly
+     (`r:traced_admin`).
+   - Revert checks: `TO traced_admin, app_user` → x4 red (before this round it stayed green, so the assertion was
+     tightened); `FOR ALL` → x4 red.

@@ -2,7 +2,7 @@
 // main warehouse link, last error, drift from the latest Main reconcile sweep) and a drill-down to the failing SKUs,
 // failing batch pushes, locations and drift rows. No retry button (A4). Never calls Shopify.
 import { useCallback, useEffect, useState } from 'react'
-import { adminApi, AdminApiError, type StockDetail, type StockLevel, type StockRow } from './api'
+import { adminApi, AdminApiError, type StockDetail, type StockDrift, type StockLevel, type StockRow } from './api'
 import { ago } from './merchants'
 
 const LEVEL: Record<StockLevel, { text: string; cls: string }> = {
@@ -44,9 +44,23 @@ function state(r: StockRow): string {
   return ''
 }
 
-function driftText(d?: { confirmed: number; variantsChecked: number; at: string } | null): string {
-  if (!d) return 'not available'
-  return d.confirmed === 0 ? `none (${d.variantsChecked} checked)` : `${d.confirmed} SKU(s) · ${ago(d.at)}`
+function asOf(iso: string): string {
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? iso
+    : d.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+}
+
+// "Drift as of <sweep completed time>" + what it found; an amber "stale" badge when the sweep is over 24 h old
+// (decided by the server: StockSyncFacts.DRIFT_STALE_AFTER).
+function DriftCell({ d }: { d?: StockDrift | null }) {
+  if (!d) return <span className="adm-muted-inline">not available</span>
+  return (
+    <span className="adm-drift">
+      <span>Drift as of {asOf(d.at)}</span>
+      {d.stale && <span className="adm-chip adm-chip-warn" title="The last completed sweep is more than 24 h old">stale</span>}
+      <span className="adm-muted-inline">{d.confirmed === 0 ? `none (${d.variantsChecked} checked)` : `${d.confirmed} SKU(s) differ`}</span>
+    </span>
+  )
 }
 
 function Detail({ tenantId, onBack }: { tenantId: string; onBack: () => void }) {
@@ -72,7 +86,7 @@ function Detail({ tenantId, onBack }: { tenantId: string; onBack: () => void }) 
         <div><dt>Per-unit updates</dt><dd>{s.adjustments.failed.count} failed · {s.adjustments.ambiguous.count} unconfirmed ·{' '}
           {s.adjustments.waiting.count} waiting · {s.adjustments.gaveUp.count} gave up</dd></div>
         <div><dt>Last error</dt><dd>{s.lastError ? `${s.lastError.source} · ${ago(s.lastError.at)} · ${s.lastError.message ?? s.lastError.errorClass}` : 'none'}</dd></div>
-        <div><dt>Drift</dt><dd>{driftText(s.drift)}</dd></div>
+        <div><dt>Drift</dt><dd><DriftCell d={s.drift} /></dd></div>
       </dl>
 
       <section className="adm-section" aria-label="Failing SKUs">
@@ -126,6 +140,7 @@ function Detail({ tenantId, onBack }: { tenantId: string; onBack: () => void }) 
 
       <section className="adm-section" aria-label="Drift">
         <h3>Drift (latest Main reconcile sweep)</h3>
+        {s.drift && <p><DriftCell d={s.drift} /></p>}
         {!s.drift ? <p className="adm-muted">Drift not available — no completed Main reconcile sweep is stored for this merchant.</p>
           : d.driftRows.length === 0 ? <p className="adm-muted">No differences in the sweep of {ago(s.drift.at)}.</p> : (
             <div className="adm-scroll"><table className="adm-table adm-table-wide">
@@ -194,7 +209,7 @@ export function Stock() {
                 <td>{r.waiting}</td>
                 <td>{r.oldestFailingAt ? ago(r.oldestFailingAt) : '—'}</td>
                 <td>{r.mainLinked ? 'linked' : 'not linked'}{r.locationProblems ? ` · ${r.locationProblems} problem(s)` : ''}</td>
-                <td>{driftText(r.drift)}</td>
+                <td><DriftCell d={r.drift} /></td>
                 <td className="adm-muted-inline">{r.lastError ? `${r.lastError.source}: ${r.lastError.message ?? r.lastError.errorClass}` : ''}</td>
               </>}
             </tr>))}
