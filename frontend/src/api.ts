@@ -1369,6 +1369,27 @@ export interface Me {
   planFeatures?: PlanFeatures
   /** Kashier S6b — the owner's plan-limit bar (restricted, or 80 % / 100 %); absent otherwise. */
   planLimitNotice?: PlanLimitNotice
+  /** Kashier S8 — the free trial bar (owner / manager while the trial runs); absent otherwise. While present, the
+   *  paid plans announcement is absent for everyone in the store (one bar). */
+  billingTrial?: BillingTrial
+}
+
+/** Kashier S8: the running free Max trial. Dates are YYYY-MM-DD (Cairo). */
+export interface BillingTrial {
+  trialEndsAt: string
+  /** The first day on Free (= BillingLaunch.paidStartDate). */
+  paidStartDate: string
+  /** The last trial day (paidStartDate − 1). */
+  lastDay: string
+  daysLeft: number
+  showBar: boolean
+  /** Owner only: "Choose a plan" on the bar. */
+  canChoosePlan: boolean
+}
+
+/** Kashier S8: the signed-in user's dismiss of the trial bar. Returns the fresh /me value. */
+export function recordBillingTrialBarDismissed() {
+  return request<BillingTrial>('/me/billing-trial', { method: 'POST', body: JSON.stringify({ action: 'bar_dismissed' }) })
 }
 
 /** S6b: the plan's features — a `false` hides the feature (Analytics nav, "New bazar"). */
@@ -5679,6 +5700,14 @@ export interface BillingOverview {
   pastDue?: BillingPastDue
   /** S6b — usage against the effective plan (limit null = unlimited). */
   usage?: BillingUsage
+  /** S8 — present only while the free trial runs. */
+  trial?: { trialEndsAt: string; paidStartDate: string; lastDay: string; daysLeft: number }
+  /** S8 — the store's Shopify shop already had a trial: no trial for this account. */
+  noTrial?: 'shop_already_claimed'
+  /** S8 — the trial's end passed (the store is on Free; the row moves within the hour). */
+  trialEnded?: boolean
+  /** S8 — a store from before the trial (no subscription yet): unlimited until this date, then Free. */
+  beforePaidStart?: { paidStartDate: string }
 }
 
 export interface BillingUsage {
@@ -5841,7 +5870,7 @@ async function billingJson<T>(path: string, method: string, body?: unknown): Pro
 
 /** Kashier S7b — "choose what to keep" before a plan boundary. */
 export interface KeepView {
-  boundary: null | { trigger: 'scheduled_change' | 'cancel' | 'past_due_free'; key: string; at: string; planCode: string }
+  boundary: null | { trigger: 'scheduled_change' | 'cancel' | 'past_due_free' | 'trial_end'; key: string; at: string; planCode: string }
   applies?: boolean
   limits?: { pieces: number | null; users: number | null; locations: number | null }
   chosen?: boolean

@@ -28,9 +28,14 @@ import java.util.UUID;
  *   <li>{@link BillingRollout#on} false for the tenant → unlimited ({@code billing_off});</li>
  *   <li>subscription {@code active} / {@code past_due} → that subscription's own (plan_code, interval, plan_version)
  *       row ({@code subscription}) — limits follow the version, like the price;</li>
- *   <li>{@code trialing} → the latest active {@code max} ({@code trial});</li>
- *   <li>Cairo today before {@link BillingLaunch#paidStartDate} → unlimited ({@code before_paid_start});</li>
- *   <li>otherwise (state {@code free}, or no subscription row) → the latest active {@code free} ({@code free}).</li>
+ *   <li>{@code trialing} AND the database's now() before {@code trial_ends_at} → the latest active {@code max}
+ *       ({@code trial}) — a trial past its end is Free at once, even before the trial-end job moved the row (Kashier
+ *       S8; the same clock as BillingSubscriptionWriter.endTrial's guard);</li>
+ *   <li>NO subscription row AND Cairo today before {@link BillingLaunch#paidStartDate} → unlimited
+ *       ({@code before_paid_start}) — the legacy promise only (S8 decision 2): since S8 every new tenant has a row
+ *       from signup (trialing, or Free when its shop already had a trial), so a row never gets it;</li>
+ *   <li>otherwise (state {@code free}, a trial past its end, or no row after the date) → the latest active
+ *       {@code free} ({@code free}).</li>
  * </ol>
  * Runs in the caller's transaction and tenant context (RLS), inside a NESTED transaction (a savepoint) so that any
  * error fails OPEN ({@code error}, unlimited, WARN) without spoiling the caller's transaction.
@@ -129,14 +134,14 @@ public class Entitlements {
     /**
      * Kashier S7b — the limits a tenant WILL have on a given plan (the keep step's picker shows them before the
      * boundary): the same exemptions as {@link #effective} (not included / billing off → unlimited; Free before the paid
-     * start date → unlimited), then that plan's row — {@code version} null = its latest active version. Never throws.
+     * start date → unlimited, only for a tenant with no subscription row — S8), then that plan's row — {@code version} null = its latest active version. Never throws.
      */
     public Effective forPlan(UUID tenantId, String code, String interval, Integer version) {
         try {
             Effective e = nested.execute(s -> {
                 if (!BillingRollout.includedTenant(jdbc, tenantId)) return Effective.unlimited(SOURCE_EXEMPT);
                 if (!rollout.on(tenantId)) return Effective.unlimited(SOURCE_BILLING_OFF);
-                if ("free".equals(code)) {
+                if ("free".equals(code) && !hasSubscription(tenantId)) {   // S8: the legacy promise only
                     LocalDate start = BillingLaunch.paidStartDate(jdbc, tenantId);
                     if (start == null) return Effective.unlimited(SOURCE_ERROR);
                     if (BillingLaunch.today(clock).isBefore(start)) return Effective.unlimited(SOURCE_BEFORE_PAID_START);
@@ -165,7 +170,8 @@ public class Entitlements {
         if (!BillingRollout.includedTenant(jdbc, tenantId)) return Effective.unlimited(SOURCE_EXEMPT);
         if (!rollout.on(tenantId)) return Effective.unlimited(SOURCE_BILLING_OFF);
         List<Map<String, Object>> subs = jdbc.queryForList(
-            "SELECT state, plan_code, interval, plan_version FROM billing_subscriptions WHERE tenant_id = ?", tenantId);
+            "SELECT state, plan_code, interval, plan_version, (trial_ends_at > now()) AS trial_running "
+            + "FROM billing_subscriptions WHERE tenant_id = ?", tenantId);
         String state = subs.isEmpty() ? null : (String) subs.get(0).get("state");
         if ("active".equals(state) || "past_due".equals(state)) {
             Map<String, Object> s = subs.get(0);
@@ -174,12 +180,13 @@ public class Entitlements {
                      WHERE code = ? AND interval = ? AND version = ?
                     """, s.get("plan_code"), s.get("interval"), s.get("plan_version"));
         }
-        if ("trialing".equals(state)) {
+        if ("trialing".equals(state) && Boolean.TRUE.equals(subs.get(0).get("trial_running"))) {
             return plan(SOURCE_TRIAL, """
                     SELECT code, limits::text AS limits, features::text AS features FROM billing_plans
                      WHERE code = 'max' AND active ORDER BY version DESC, interval LIMIT 1
                     """);
         }
+        if (!subs.isEmpty()) return freePlan();   // S8: a row never gets the before-paid-start promise
         LocalDate start = BillingLaunch.paidStartDate(jdbc, tenantId);
         if (start == null) return Effective.unlimited(SOURCE_ERROR);
         if (BillingLaunch.today(clock).isBefore(start)) return Effective.unlimited(SOURCE_BEFORE_PAID_START);
@@ -187,6 +194,19 @@ public class Entitlements {
                 SELECT code, limits::text AS limits, features::text AS features FROM billing_plans
                  WHERE code = 'free' AND active ORDER BY version DESC, interval LIMIT 1
                 """);
+    }
+
+    private Effective freePlan() {
+        return plan(SOURCE_FREE, """
+                SELECT code, limits::text AS limits, features::text AS features FROM billing_plans
+                 WHERE code = 'free' AND active ORDER BY version DESC, interval LIMIT 1
+                """);
+    }
+
+    private boolean hasSubscription(UUID tenantId) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM billing_subscriptions WHERE tenant_id = ?", Integer.class,
+            tenantId);
+        return n != null && n > 0;
     }
 
     private Effective plan(String source, String sql, Object... args) {

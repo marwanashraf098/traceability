@@ -580,6 +580,7 @@ class ShadowOrderLeakTest {
         reg("GET /api/v1/onboarding/receiving-suggestion", skip("no order is read — the store's variants by Shopify stock (read only) mapped to its own catalog; returns one variant id"));
         reg("POST /api/v1/me/ui-state",                  skip(R_CONFIG));
         reg("POST /api/v1/me/paid-plans-announcement",   skip(R_CONFIG));
+        reg("POST /api/v1/me/billing-trial",             skip(R_CONFIG));
         reg("GET /api/v1/setup/address",                 list());
         reg("PUT /api/v1/setup/address",                 skip(R_CONFIG));
         reg("GET /api/v1/setup/address/shopify-locations", skip("the store's own Shopify location addresses (read only) to pre-fill the warehouse address — no order is read"));
@@ -610,6 +611,7 @@ class ShadowOrderLeakTest {
         reg("POST /api/v1/ops/review-tenant/{tenantId}/seed", skip(R_OPS));
         reg("POST /api/v1/ops/billing/renew-now",       skip(R_OPS));
         reg("POST /api/v1/ops/billing/card-expiry-backfill", skip(R_OPS));
+        reg("POST /api/v1/ops/billing/trial-backfill",  skip(R_OPS));
         reg("POST /api/v1/ops/billing/attempts/{attemptId}/resolve", skip(R_OPS));
         reg("POST /api/v1/ops/billing/attempts/{id}/chargeback", skip(R_OPS));
         reg("POST /api/v1/ops/billing/attempts/{id}/chargeback/resolve", skip(R_OPS));

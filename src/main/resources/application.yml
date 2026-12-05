@@ -201,6 +201,15 @@ traced:
       apply-enabled: ${TRACED_BILLING_KEEP_APPLY_ENABLED:false}
       dry-run: ${TRACED_BILLING_KEEP_DRY_RUN:true}
       plan-hold-shopify-enabled: ${TRACED_BILLING_PLAN_HOLD_SHOPIFY_ENABLED:false}
+    # Free trial (S8, BillingTrialSettings). Every switch defaults off / dry run. enabled: a new tenant gets a 2-week Max
+    # trial ending at BillingLaunch.trialEndsAt (= the paid start date, 00:00 Cairo), the owner / manager trial bar, the
+    # trial backfill ops endpoint and the trial-end job (off = no trial rows; Shopify domain claims are recorded anyway).
+    # end-dry-run: the hourly job only logs "trial end WOULD MOVE … to Free". notices-enabled: the 7 / 3 / 1-day reminder
+    # and "trial ended" owner emails.
+    trial:
+      enabled: ${TRACED_BILLING_TRIAL_ENABLED:false}
+      end-dry-run: ${TRACED_BILLING_TRIAL_END_DRY_RUN:true}
+      notices-enabled: ${TRACED_BILLING_TRIAL_NOTICES_ENABLED:false}
   # Returns portal fees per-store rollout (PortalFeesRollout): comma-separated tenant ids that get fees while
   # traced.portal-fees.settings-enabled stays false. Empty = no store (today's behaviour).
   portal-fees:

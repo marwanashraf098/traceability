@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { BillingOverview, BillingPlan, BillingUsage, PlanChangeStatus, ServerMessageError, getBillingOverview,
   getPlanChangeStatus, isKashierPaymentUrl, payNowAnotherCard, payNowSavedCard, startCheckout } from '../../api'
 import { downgradeTimeText } from '../../components/BillingPastDueBar'
+import { formatPaidDate } from '../../components/PaidPlansAnnouncement'
 import { Button, Skeleton, cn } from '../../components/ui'
 import PaymentHistory from './PaymentHistory'
 import PlanChangePanel from './PlanChangePanel'
@@ -89,6 +90,7 @@ export default function BillingTab() {
   }
 
   const sub = data?.subscription
+  const lang = i18n.language === 'ar' ? 'ar' : 'en'
   const paid = sub?.state === 'active' || sub?.state === 'past_due'
   const plans = (data?.plans ?? []).filter(p => p.interval === interval && PAID.includes(p.code))
     .sort((a, b) => PAID.indexOf(a.code) - PAID.indexOf(b.code))
@@ -123,6 +125,27 @@ export default function BillingTab() {
               </p>
             )}
           </div>
+
+          {/* Kashier S8 — the free trial / no trial / before paid start (absent while the trial switch is off). */}
+          {data.trial && (
+            <div className="rounded-2xl border border-trace-blue/25 bg-trace-blue/[0.06] px-4 py-3" data-testid="billing-trial">
+              <p className="text-small text-primary">
+                {t('billingTrial.panel.runs', { date: formatPaidDate(data.trial.lastDay, lang) })}{' '}
+                {t('billingTrial.panel.then', { date: formatPaidDate(data.trial.paidStartDate, lang) })}
+              </p>
+              <p className="text-caption text-muted mt-1">
+                {t('billingTrial.panel.payNow', { count: data.trial.daysLeft })}
+              </p>
+            </div>
+          )}
+          {data.noTrial === 'shop_already_claimed' && (
+            <p className="text-small text-muted" data-testid="billing-no-trial">{t('billingTrial.panel.noTrial')}</p>
+          )}
+          {data.beforePaidStart && (
+            <p className="text-small text-muted" data-testid="billing-before-paid-start">
+              {t('billingTrial.panel.beforePaidStart', { date: formatPaidDate(data.beforePaidStart.paidStartDate, lang) })}
+            </p>
+          )}
 
           {data.usage && <UsageBars usage={data.usage} />}
 
@@ -186,6 +209,11 @@ export default function BillingTab() {
 
           {!paid && (
             <>
+              {data.trial && (
+                <p className="text-small text-muted" data-testid="billing-trial-checkout-note">
+                  {t('billingTrial.panel.checkoutNote', { count: data.trial.daysLeft })}
+                </p>
+              )}
               <div role="radiogroup" aria-label={t('settings.billing.intervalLabel')} className="inline-flex rounded-lg border border-line p-0.5">
                 {(['month', 'year'] as const).map(iv => (
                   <button key={iv} type="button" role="radio" aria-checked={interval === iv} onClick={() => setBillingInterval(iv)}

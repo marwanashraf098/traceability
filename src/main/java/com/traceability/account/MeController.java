@@ -36,6 +36,14 @@ public class MeController {
         this.paidPlans     = paidPlans;
     }
 
+    /** Kashier S8 — the trial bar's dismiss. Optional (a hand-built controller / slice test has none → 404). */
+    private com.traceability.billing.trial.BillingTrials billingTrials;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setBillingTrials(com.traceability.billing.trial.BillingTrials billingTrials) {
+        this.billingTrials = billingTrials;
+    }
+
     @GetMapping
     @PreAuthorize("isAuthenticated()")
     public Map<String, Object> me(@AuthenticationPrincipal CustomUserDetails principal) {
@@ -70,5 +78,18 @@ public class MeController {
     public Map<String, Object> recordPaidPlansAnnouncement(@RequestBody(required = false) Map<String, Object> body,
                                                            @AuthenticationPrincipal CustomUserDetails principal) {
         return paidPlans.record(principal.userId(), principal.role(), body);
+    }
+
+    /**
+     * POST /api/v1/me/billing-trial {action: bar_dismissed} — Kashier S8: the caller's own dismiss of the trial bar
+     * (user id from the JWT). 404 while the tenant has no trial bar; 403 for a worker. Returns the fresh /me value
+     * ({@code billingTrial}).
+     */
+    @PostMapping("/billing-trial")
+    @PreAuthorize("isAuthenticated()")
+    public Map<String, Object> recordBillingTrial(@RequestBody(required = false) Map<String, Object> body,
+                                                  @AuthenticationPrincipal CustomUserDetails principal) {
+        if (billingTrials == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        return billingTrials.recordBarDismissed(principal.userId(), principal.role(), body);
     }
 }

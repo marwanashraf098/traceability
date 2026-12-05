@@ -403,6 +403,14 @@ public class BillingCheckoutService {
 
     // ── reads ───────────────────────────────────────────────────────────────────
 
+    /** Kashier S8 — the Billing page's trial keys. Optional (a hand-built service has none). */
+    private com.traceability.billing.trial.BillingTrials billingTrials;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setBillingTrials(com.traceability.billing.trial.BillingTrials billingTrials) {
+        this.billingTrials = billingTrials;
+    }
+
     /** The Billing page: current plan, the plans on sale, an open checkout. */
     public Map<String, Object> overview() {
         UUID tenantId = TenantContext.require();
@@ -425,6 +433,8 @@ public class BillingCheckoutService {
                 if (r.get("trial_ends_at") != null) sub.put("trialEndsAt", r.get("trial_ends_at").toString());
             }
             out.put("subscription", sub);
+            // Kashier S8 — trial / no-trial / before-paid-start keys (absent while the trial switch is off).
+            if (billingTrials != null && billingTrials.settings().enabled()) out.putAll(billingTrials.overview(tenantId));
             // S6b: the catalog's limits / features are read through Entitlements (the one reader of those columns).
             out.put("plans", com.traceability.billing.entitlements.Entitlements.catalog(jdbc).stream()
                     .map(BillingCheckoutService::planView).toList());

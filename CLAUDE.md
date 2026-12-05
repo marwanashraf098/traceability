@@ -878,6 +878,42 @@ locations=…`), `TRACED_BILLING_PLAN_HOLD_SHOPIFY_ENABLED` (false → the hold'
 - **Notices** (`BillingNotices`, behind `TRACED_BILLING_NOTICES_ENABLED`): `keep_reminder` (3 days before the boundary,
   7 for yearly, and on the day — only when something would be put aside), `pieces_held`, `plan_restored`.
 
+**S8 (V280, 2026-12-05) — the free trial, package `billing.trial`. Switches off / dry run by default:**
+`TRACED_BILLING_TRIAL_ENABLED` (false → no trial rows, no bar, no end job, backfill 409 TRIAL_OFF),
+`TRACED_BILLING_TRIAL_END_DRY_RUN` (true: the hourly job logs `trial end WOULD MOVE tenant=… to Free`),
+`TRACED_BILLING_TRIAL_NOTICES_ENABLED` (false: no reminder / "trial ended" emails).
+- **The trial's end has ONE function, `BillingLaunch.trialEndsAt`** = `paidStartDate` at 00:00 Cairo — the date the
+  announcement promised. Never compute it another way (signup + 14 days is NOT it).
+- **Start:** `AuthRepository.createTenantWithOwner` → `BillingTrials.onTenantCreated` (every signup path: web, embedded,
+  bazar, review endpoint), under a savepoint (never fails a signup): `trialing` on the latest Max monthly version,
+  `trial_started_at`. No ledger row (review-tenant reset must stay possible). Demo / simulated-courier tenants never
+  (a review tenant is flagged AFTER its signup, so it keeps that row — excluded everywhere by `includedTenant`).
+- **One trial per Shopify shop:** `ShopifyOAuthService.insertStoreInCurrentTransaction` (embedded signup + pending link)
+  → `BillingTrials.claimShop` — recorded WHATEVER the switches say (V280 claimed every existing real merchant's shop);
+  another tenant's claim → the trial ends now (`trial_end_reason 'shop_already_claimed'`, ledger `trial_forfeited`);
+  your own claim → nothing. Claims are kept forever (account deletion is a future design). Never for demo / review.
+- **Entitlements:** `trialing` is Max only while the DB's `now() < trial_ends_at` (Free right at the end, before the
+  job); the "unlimited before the paid start date" promise is ONLY for a tenant with NO subscription row (rule 5
+  narrowed — `forPlan` too).
+- **End (`BillingTrialEndService`, hourly :05 UTC):** trialing past its end → Free (`BillingSubscriptionWriter.endTrial`,
+  guarded on that end), ledger `trial_ended`, keep step due end + 7 days (`billing_keep_runs` trigger `trial_end`, the
+  existing keep switches decide), the owners' "trial ended" email only while BillingRollout is on (moved even when
+  off). A real merchant with NO row past its paid start → a `free` row (`startFreeAtPaidStart`), ledger
+  `moved_to_free_at_paid_start`, the same keep step, no email. Demo / review never moved. Writer history columns:
+  `trial_started_at / trial_ended_at / trial_end_reason` (expired | paid | shop_already_claimed | closed).
+- **Reminders (`BillingTrialReminderService`, 10:00 Cairo):** the smallest of 7 / 3 / 1 ≥ days left (never a late
+  "7"), once per (tenant, threshold, paid start date) — notice key `T<n>:<date>`; only a running trial with billing on.
+- **/me `billingTrial`** (`BillingTrials.forMe`): owner (`canChoosePlan`) and managers; workers nothing; while the tenant
+  has a bar trial `paidPlansAnnouncement` is left out of /me for EVERY role. Dismiss: `POST /me/billing-trial
+  {action: bar_dismissed}` (`paid_plans_announcement_state.trial_bar_dismissed_at`, still written only by
+  PaidPlansAnnouncement); back 7 / 3 / 1 days before the date. Frontend: ONE billing bar (`billingBarFor`): failed
+  payment > plan limit > trial > announcement.
+- **GET /billing** adds `trial` / `trialEnded` / `noTrial` / `beforePaidStart` only while the switch is on.
+- **Backfill (decision 3):** `POST /api/v1/ops/billing/trial-backfill {apply}` (X-Ops-Secret, dry run by default):
+  real merchants with no row, paid start after 10 Dec (signed up on/after 27 Nov Cairo) and still ahead → a trial ending
+  at their own `trialEndsAt`. Earlier tenants: nothing (unlimited until 10 Dec, then the job's Free row).
+- Tests: BillingTrialHttpAppUserTest, BillingTrialDatesTest, frontend billingS8Trial.test.tsx.
+
 ## Pre-merge checklist
 
 - **New dependencies (or a version bump) must pass a no-cache Docker build with an empty Maven cache before merge**

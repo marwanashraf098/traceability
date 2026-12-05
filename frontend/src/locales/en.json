@@ -8304,7 +8304,8 @@
       "intro": {
         "scheduled_change": "Your {{plan}} plan starts on {{when}} and has lower limits. Choose what to keep — the rest is put aside, never deleted.",
         "cancel": "Your account moves to the {{plan}} plan on {{when}}. Choose what to keep — the rest is put aside, never deleted.",
-        "past_due_free": "If the payment isn't made, the {{plan}} plan's limits apply from {{when}}. Choose what to keep — the rest is put aside, never deleted."
+        "past_due_free": "If the payment isn't made, the {{plan}} plan's limits apply from {{when}}. Choose what to keep — the rest is put aside, never deleted.",
+        "trial_end": "Your free trial ends and the {{plan}} plan's limits apply. Anything over them is put aside on {{when}} unless you choose a plan. Choose what to keep — the rest is put aside, never deleted."
       },
       "defaultRule": "If you don't choose, we keep the owner, your main warehouse and your oldest pieces (first in, first out). Upgrading brings everything back.",
       "notApplied": "Nothing is put aside yet — this is a preview.",
@@ -8342,6 +8343,25 @@
         "notHoldable_one": "{{count}} piece that isn't sellable stock (reserved, packed, damaged, lost …) stays and counts.",
         "notHoldable_other": "{{count}} pieces that aren't sellable stock (reserved, packed, damaged, lost …) stay and count."
       }
+    }
+  },
+  "billingTrial": {
+    "bar": {
+      "lead": "Your free Max trial runs until the end of {{date}}.",
+      "rest": "From {{date}} you'll be on Free unless you choose a plan.",
+      "choose": "Choose a plan",
+      "dismiss": "Dismiss"
+    },
+    "panel": {
+      "runs": "Your free Max trial runs until the end of {{date}}.",
+      "then": "From {{date}} you'll be on Free unless you choose a plan.",
+      "payNow_zero": "This is the last day of your trial.",
+      "payNow_one": "{{count}} day left in your trial.",
+      "payNow_other": "{{count}} days left in your trial.",
+      "checkoutNote_one": "Paying now starts your plan today. Your Max trial ends now — the {{count}} day left isn't added to your plan.",
+      "checkoutNote_other": "Paying now starts your plan today. Your Max trial ends now — the {{count}} days left aren't added to your plan.",
+      "noTrial": "This Shopify store already had its free trial, so there's no trial on this account. Choose a plan any time.",
+      "beforePaidStart": "Everything keeps working as today until {{date}}. From then you'll be on Free unless you choose a plan."
     }
   },
   "paidPlans": {

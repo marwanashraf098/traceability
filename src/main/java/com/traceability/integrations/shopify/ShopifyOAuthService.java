@@ -569,12 +569,23 @@ public class ShopifyOAuthService {
      */
     public UUID insertStoreInCurrentTransaction(UUID tenantId, String shop, ShopifyGateway.TokenResponse tokens) {
         ShopifyStoredToken t = ShopifyStoredToken.of(shop, tokens, encryptionService);   // refuses a non-expiring token
-        return jdbc.query(INSERT_STORE,
+        UUID id = jdbc.query(INSERT_STORE,
             rs -> rs.next() ? rs.getObject("id", UUID.class) : null,
             tenantId, shop,
             t.accessTokenEncrypted(), t.accessTokenExpiresAt(),
             t.refreshTokenEncrypted(), t.refreshTokenExpiresAt(),
             t.scopes());
+        // Kashier S8: the shop's first link claims its trial (savepoint inside; never fails the link).
+        if (id != null && billingTrials != null) billingTrials.claimShop(tenantId, shop);
+        return id;
+    }
+
+    /** Kashier S8 — optional (a hand-built service has none → no claim). */
+    private com.traceability.billing.trial.BillingTrials billingTrials;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setBillingTrials(com.traceability.billing.trial.BillingTrials billingTrials) {
+        this.billingTrials = billingTrials;
     }
 
     /** After the signup transaction committed: first import + webhook registration. */

@@ -46,7 +46,12 @@ public final class BillingSubscriptionWriter {
                        current_period_end = EXCLUDED.current_period_end, anchor_at = EXCLUDED.anchor_at,
                        trial_ends_at = NULL, cancel_at_period_end = false, scheduled_plan_code = NULL,
                        scheduled_interval = NULL, scheduled_plan_version = NULL, scheduled_at = NULL,
-                       scheduled_by = NULL, past_due_since = NULL, updated_at = now()
+                       scheduled_by = NULL, past_due_since = NULL,
+                       trial_ended_at = CASE WHEN billing_subscriptions.state = 'trialing' THEN now()
+                                             ELSE billing_subscriptions.trial_ended_at END,
+                       trial_end_reason = CASE WHEN billing_subscriptions.state = 'trialing' THEN 'paid'
+                                               ELSE billing_subscriptions.trial_end_reason END,
+                       updated_at = now()
                  WHERE billing_subscriptions.state IN ('free', 'trialing')
                 RETURNING id
                 """, UUID.class, tenantId, plan.code(), plan.interval(), plan.version(), mode, periodStart, periodEnd,
@@ -270,6 +275,8 @@ public final class BillingSubscriptionWriter {
                        cancel_at_period_end = false, cancel_requested_at = NULL, cancel_requested_by = NULL,
                        cancel_source = NULL, scheduled_plan_code = NULL, scheduled_interval = NULL,
                        scheduled_plan_version = NULL, scheduled_at = NULL, scheduled_by = NULL, past_due_since = NULL,
+                       trial_ended_at = CASE WHEN state = 'trialing' THEN now() ELSE trial_ended_at END,
+                       trial_end_reason = CASE WHEN state = 'trialing' THEN 'closed' ELSE trial_end_reason END,
                        downgraded_at = now(), updated_at = now()
                  WHERE id = ? AND tenant_id = ? AND state IN ('trialing', 'active', 'past_due')
                 """, subscriptionId, tenantId) == 1;
@@ -294,5 +301,85 @@ public final class BillingSubscriptionWriter {
                        past_due_since = NULL, downgraded_at = now(), updated_at = now()
                  WHERE id = ? AND tenant_id = ? AND state = 'past_due' AND past_due_since = ?
                 """, subscriptionId, tenantId, expectedPastDueSince) == 1;
+    }
+
+    // ── S8 — the free trial ────────────────────────────────────────────────────
+
+    /**
+     * S8 — a new tenant's trial: {@code trialing} on the latest active Max (monthly) version, ending at
+     * {@code trialEndsAt} ({@link BillingLaunch#trialEndsAt} — the caller never computes it another way). Only when
+     * the tenant has no subscription row yet (a second call, or a tenant that already has a row, changes nothing).
+     *
+     * @return the subscription id, or null when nothing was written.
+     */
+    public UUID startTrial(UUID tenantId, java.time.Instant trialEndsAt) {
+        List<UUID> ids = jdbc.queryForList("""
+                INSERT INTO billing_subscriptions (tenant_id, state, plan_code, interval, plan_version, trial_started_at,
+                                                   trial_ends_at)
+                SELECT ?, 'trialing', 'max', 'month', max(version), now(), ?
+                  FROM billing_plans WHERE code = 'max' AND interval = 'month' AND active
+                HAVING max(version) IS NOT NULL
+                ON CONFLICT (tenant_id) DO NOTHING
+                RETURNING id
+                """, UUID.class, tenantId, java.sql.Timestamp.from(trialEndsAt));
+        return ids.isEmpty() ? null : ids.get(0);
+    }
+
+    /**
+     * S8 — the trial reached its end without a payment: {@code trialing} → Free (latest free version). Guarded on the
+     * end the job decided on and on that end having passed (never early). {@code trial_end_reason = 'expired'}.
+     *
+     * @return true when the row moved.
+     */
+    public boolean endTrial(UUID tenantId, UUID subscriptionId, java.time.Instant expectedTrialEndsAt) {
+        return jdbc.update("""
+                UPDATE billing_subscriptions
+                   SET state = 'free', plan_code = 'free', interval = 'month',
+                       plan_version = (SELECT max(version) FROM billing_plans WHERE code = 'free' AND interval = 'month'),
+                       mode = NULL, current_period_start = NULL, current_period_end = NULL, trial_ends_at = NULL,
+                       trial_ended_at = now(), trial_end_reason = 'expired',
+                       cancel_at_period_end = false, scheduled_plan_code = NULL, scheduled_interval = NULL,
+                       scheduled_plan_version = NULL, scheduled_at = NULL, scheduled_by = NULL,
+                       downgraded_at = now(), updated_at = now()
+                 WHERE id = ? AND tenant_id = ? AND state = 'trialing' AND trial_ends_at = ? AND trial_ends_at <= now()
+                """, subscriptionId, tenantId, java.sql.Timestamp.from(expectedTrialEndsAt)) == 1;
+    }
+
+    /**
+     * S8 — the tenant's Shopify shop already had a trial (another tenant's claim): {@code trialing} → Free NOW,
+     * {@code trial_end_reason = 'shop_already_claimed'}.
+     *
+     * @return true when the row moved.
+     */
+    public boolean forfeitTrial(UUID tenantId) {
+        return jdbc.update("""
+                UPDATE billing_subscriptions
+                   SET state = 'free', plan_code = 'free', interval = 'month',
+                       plan_version = (SELECT max(version) FROM billing_plans WHERE code = 'free' AND interval = 'month'),
+                       mode = NULL, current_period_start = NULL, current_period_end = NULL, trial_ends_at = NULL,
+                       trial_ended_at = now(), trial_end_reason = 'shop_already_claimed',
+                       cancel_at_period_end = false, scheduled_plan_code = NULL, scheduled_interval = NULL,
+                       scheduled_plan_version = NULL, scheduled_at = NULL, scheduled_by = NULL,
+                       downgraded_at = now(), updated_at = now()
+                 WHERE tenant_id = ? AND state = 'trialing'
+                """, tenantId) == 1;
+    }
+
+    /**
+     * S8 (decision 5) — a tenant with NO subscription row reached its paid start date: a {@code free} row (latest free
+     * version) so it is on Free like a tenant whose trial ended. Only when there is no row.
+     *
+     * @return the new subscription id, or null when the tenant already has a row.
+     */
+    public UUID startFreeAtPaidStart(UUID tenantId) {
+        List<UUID> ids = jdbc.queryForList("""
+                INSERT INTO billing_subscriptions (tenant_id, state, plan_code, interval, plan_version, downgraded_at)
+                SELECT ?, 'free', 'free', 'month', max(version), now()
+                  FROM billing_plans WHERE code = 'free' AND interval = 'month'
+                HAVING max(version) IS NOT NULL
+                ON CONFLICT (tenant_id) DO NOTHING
+                RETURNING id
+                """, UUID.class, tenantId);
+        return ids.isEmpty() ? null : ids.get(0);
     }
 }

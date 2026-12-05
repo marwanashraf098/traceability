@@ -19,6 +19,7 @@ import WarehouseAddressBanner from './WarehouseAddressBanner'
 import { PaidPlansBar, PaidPlansPopup, hidesPaidPlansAnnouncement } from './PaidPlansAnnouncement'
 import BillingPastDueBar from './BillingPastDueBar'
 import PlanLimitBar from './PlanLimitBar'
+import BillingTrialBar, { billingBarFor } from './BillingTrialBar'
 import { stationDeviceId } from '../phone/PhoneScanProvider'
 
 // In-shell screens that run a live scan loop (useScanner): the app-wide upgrade notice stays off them.
@@ -155,6 +156,9 @@ export default function Layout({ children }: { children: ReactNode }) {
   const paidPlansHere = !stationMode && !hidesPaidPlansAnnouncement(pathname)
   const onPaidPlansUpdate = (next: NonNullable<Me['paidPlansAnnouncement']>) =>
     setMe(m => (m ? { ...m, paidPlansAnnouncement: next } : m))
+  const onBillingTrialUpdate = (next: NonNullable<Me['billingTrial']>) =>
+    setMe(m => (m ? { ...m, billingTrial: next } : m))
+  const billingBar = billingBarFor(me)
 
   const notOpened = ownerOrManager && setupShown && me?.uiState
     ? (key: string) => key !== pageKey && !me.uiState!.pagesSeen.includes(key) && !sentThisLoad(key)
@@ -281,10 +285,13 @@ export default function Layout({ children }: { children: ReactNode }) {
 
         {/* Paid plans announcement bar — right below the top bar on a phone; lifted above it on desktop (CSS order). */}
         {/* Kashier S6a — the owner's renewal-failed bar (same routes as the paid plans bar). */}
-        {paidPlansHere && <BillingPastDueBar me={me} />}
+        {/* Kashier S8 — ONE billing bar at a time: failed payment > plan limit > trial > announcement (billingBarFor). */}
+        {paidPlansHere && billingBar === 'pastDue' && <BillingPastDueBar me={me} />}
         {/* Kashier S6b — the owner's plan-limit bar (restricted / 80 % / 100 %), same routes. */}
-        {paidPlansHere && <PlanLimitBar me={me} />}
-        {paidPlansHere && <PaidPlansBar me={me} onUpdate={onPaidPlansUpdate} />}
+        {paidPlansHere && billingBar === 'planLimit' && <PlanLimitBar me={me} />}
+        {/* Kashier S8 — the free trial bar (owner with "Choose a plan", managers without). */}
+        {paidPlansHere && billingBar === 'trial' && <BillingTrialBar me={me} onUpdate={onBillingTrialUpdate} />}
+        {paidPlansHere && billingBar === 'announcement' && <PaidPlansBar me={me} onUpdate={onPaidPlansUpdate} />}
 
         {/* App-wide Shopify upgrade notice (/me's shopifyUpgradeStage) — never on in-shell scan loops */}
         {!hidesUpgradeNotice(pathname) && (

@@ -62,6 +62,16 @@ public class PlanKeepHook {
         }
     }
 
+    /** Kashier S8 — a trial ended / a no-row tenant moved to Free at its paid start date: keep step 7 days later. */
+    public void trialEnded(UUID tenantId, Instant trialEnd) {
+        try {
+            nested.executeWithoutResult(s -> keep.scheduleAfterTrialEnd(tenantId, trialEnd));
+        } catch (RuntimeException e) {
+            log.warn("plan keep: could not schedule the trial-end keep step tenant={} error={}", tenantId,
+                e.getClass().getSimpleName());
+        }
+    }
+
     private void run(UUID tenantId, String trigger, String key, Runnable r) {
         try {
             nested.executeWithoutResult(s -> r.run());

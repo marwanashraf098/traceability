@@ -12,6 +12,7 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -125,6 +126,25 @@ public class PaidPlansAnnouncement {
             "ON CONFLICT (tenant_id, user_id) DO UPDATE SET " + col + " = EXCLUDED." + col + ", updated_at = now()",
             tenantId, userId, Timestamp.from(clock.instant()));   // the same clock as "today", never the DB's
         return forMe(tenantId, userId, role);
+    }
+
+    // ── Kashier S8 — the trial bar's per-user dismiss (this class stays the one writer of the table) ─────────────
+
+    /** When this user last dismissed the trial bar; null = never. Caller's transaction + tenant context. */
+    public java.time.Instant trialBarDismissedAt(UUID tenantId, UUID userId) {
+        List<Timestamp> rows = jdbc.queryForList(
+            "SELECT trial_bar_dismissed_at FROM paid_plans_announcement_state WHERE tenant_id = ? AND user_id = ?",
+            Timestamp.class, tenantId, userId);
+        return rows.isEmpty() || rows.get(0) == null ? null : rows.get(0).toInstant();
+    }
+
+    /** Records the trial bar's dismiss for this user (the caller decided it may — BillingTrials). */
+    public void recordTrialBarDismissed(UUID tenantId, UUID userId, java.time.Instant at) {
+        jdbc.update(
+            "INSERT INTO paid_plans_announcement_state (tenant_id, user_id, trial_bar_dismissed_at) VALUES (?, ?, ?) " +
+            "ON CONFLICT (tenant_id, user_id) DO UPDATE SET trial_bar_dismissed_at = EXCLUDED.trial_bar_dismissed_at, " +
+            "updated_at = now()",
+            tenantId, userId, Timestamp.from(at));
     }
 
     /** The tenant's date while the announcement is on for it today; null otherwise. */

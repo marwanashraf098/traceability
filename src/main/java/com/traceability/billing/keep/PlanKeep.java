@@ -74,6 +74,10 @@ public class PlanKeep {
     public static final String TRIGGER_CANCEL = "cancel";
     public static final String TRIGGER_PAST_DUE_FREE = "past_due_free";
     public static final String TRIGGER_UPGRADE = "upgrade";
+    /** Kashier S8 — a trial ended (or a no-row tenant reached its paid start date): the keep step 7 days later. */
+    public static final String TRIGGER_TRIAL_END = "trial_end";
+    /** Kashier S8 — the keep step after a trial end is due this long after the trial's end. */
+    public static final Duration TRIAL_END_KEEP_DELAY = Duration.ofDays(7);
     public static final Duration PAST_DUE_KEEP_DELAY = Duration.ofDays(7);
 
     private final JdbcTemplate jdbc;
@@ -243,6 +247,27 @@ public class PlanKeep {
             version == null ? 1 : version);
         log.info("plan keep scheduled tenant={} due={} limits={}", tenantId, movedAt.plus(PAST_DUE_KEEP_DELAY),
             free.limits());
+    }
+
+    /**
+     * Kashier S8 (decision 4) — a trial ended (or a no-row tenant reached its paid start date) and the tenant is on Free:
+     * the keep step is due {@link #TRIAL_END_KEEP_DELAY} after {@code trialEnd} (restricted until then). Caller's tx.
+     */
+    public void scheduleAfterTrialEnd(UUID tenantId, Instant trialEnd) {
+        Integer version = jdbc.queryForObject(
+            "SELECT max(version) FROM billing_plans WHERE code = 'free' AND interval = 'month'", Integer.class);
+        Instant due = trialEnd.plus(TRIAL_END_KEEP_DELAY);
+        jdbc.update("""
+                INSERT INTO billing_keep_runs (tenant_id, trigger, boundary_key, due_at, plan_code, plan_interval,
+                                               plan_version, status)
+                VALUES (?, 'trial_end', ?, ?, 'free', 'month', ?, 'pending')
+                ON CONFLICT (tenant_id, boundary_key) DO NOTHING
+                """, tenantId, trialEndKey(trialEnd), Timestamp.from(due), version == null ? 1 : version);
+        log.info("plan keep scheduled after trial end tenant={} due={}", tenantId, due);
+    }
+
+    public static String trialEndKey(Instant trialEnd) {
+        return TRIGGER_TRIAL_END + ":" + trialEnd.getEpochSecond();
     }
 
     /** A timestamptz as read through JDBC (queryForList gives java.sql.Timestamp; a typed read OffsetDateTime). */

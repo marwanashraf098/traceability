@@ -72,6 +72,14 @@ public class UserService {
         this.paidPlansAnnouncement = paidPlansAnnouncement;
     }
 
+    /** Kashier S8 — /me's {@code billingTrial} key. Optional like billingRollout. */
+    private com.traceability.billing.trial.BillingTrials billingTrials;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setBillingTrials(com.traceability.billing.trial.BillingTrials billingTrials) {
+        this.billingTrials = billingTrials;
+    }
+
     // ── List ──────────────────────────────────────────────────────────────────
 
     @Transactional(readOnly = true)
@@ -191,9 +199,18 @@ public class UserService {
                 if (notice != null) self.put(com.traceability.billing.recovery.BillingPastDueNotice.ME_KEY, notice);
             }
         }
+        // Kashier S8 — the trial bar ({trialEndsAt, paidStartDate, lastDay, daysLeft, showBar, canChoosePlan}) for the
+        // owner / a manager while the tenant's trial runs (BillingTrials is the one rule). While the tenant has such a
+        // trial, the paid plans announcement is left out of /me for every role: one bar, never two.
+        boolean trialBar = false;
+        if (billingTrials != null) {
+            trialBar = billingTrials.barTrial(tenantId) != null;
+            Map<String, Object> trial = trialBar ? billingTrials.forMe(tenantId, userId, (String) self.get("role")) : null;
+            if (trial != null) self.put(com.traceability.billing.trial.BillingTrials.ME_KEY, trial);
+        }
         // Paid plans announcement — {paidStartDate, showBar, showPopup, supportContact?} or absent (off, demo / review,
         // date passed): every other /me is unchanged. PaidPlansAnnouncement is the one rule.
-        if (paidPlansAnnouncement != null) {
+        if (paidPlansAnnouncement != null && !trialBar) {
             Map<String, Object> ann = paidPlansAnnouncement.forMe(tenantId, userId, (String) self.get("role"));
             if (ann != null) self.put(com.traceability.billing.PaidPlansAnnouncement.ME_KEY, ann);
         }

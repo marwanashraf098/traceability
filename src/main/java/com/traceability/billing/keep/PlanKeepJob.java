@@ -107,9 +107,9 @@ public class PlanKeepJob {
                 log.warn("plan keep reminder failed tenant={} error={}", tenantId, e.getClass().getSimpleName());
             }
         }
-        // The past-due Free keep step.
+        // The past-due Free keep step (and, Kashier S8, the trial-end one).
         List<Map<String, Object>> pending = ownerJdbc.queryForList(
-            "SELECT tenant_id FROM billing_keep_runs WHERE status = 'pending' AND trigger = 'past_due_free' "
+            "SELECT tenant_id FROM billing_keep_runs WHERE status = 'pending' AND trigger IN ('past_due_free', 'trial_end') "
             + "AND due_at > ? AND due_at <= ?", java.sql.Timestamp.from(now), java.sql.Timestamp.from(now.plus(Duration.ofDays(4))));
         for (Map<String, Object> r : pending) {
             UUID tenantId = (UUID) r.get("tenant_id");
@@ -145,7 +145,8 @@ public class PlanKeepJob {
 
     private boolean remindPastDue(UUID tenantId, Instant now) {
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT boundary_key, due_at FROM billing_keep_runs "
-            + "WHERE tenant_id = ? AND status = 'pending' AND trigger = 'past_due_free' ORDER BY due_at LIMIT 1", tenantId);
+            + "WHERE tenant_id = ? AND status = 'pending' AND trigger IN ('past_due_free', 'trial_end') ORDER BY due_at "
+            + "LIMIT 1", tenantId);
         if (rows.isEmpty()) return false;
         Instant due = PlanKeep.instant(rows.get(0).get("due_at"));
         String which = which(now, due, 3);

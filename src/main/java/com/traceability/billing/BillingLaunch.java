@@ -40,6 +40,22 @@ public final class BillingLaunch {
         return paidStartDate(rows.get(0).toInstant());
     }
 
+    /**
+     * Kashier S8 — the instant a tenant's trial ends: the START (00:00 Cairo) of its {@link #paidStartDate}, so the
+     * date the announcement promised is the first day without the trial. Built from {@code paidStartDate} only — never a
+     * second calculation. On a day whose midnight Egypt skips (DST starts at local midnight) the start is the first
+     * instant that exists that day (java.time resolves the gap forward).
+     */
+    public static Instant trialEndsAt(Instant signedUpAt) {
+        return paidStartDate(signedUpAt).atStartOfDay(CAIRO).toInstant();
+    }
+
+    /** {@link #trialEndsAt} from the tenant's own row (caller's transaction + tenant context); null when not visible. */
+    public static Instant trialEndsAt(JdbcTemplate jdbc, UUID tenantId) {
+        LocalDate date = paidStartDate(jdbc, tenantId);
+        return date == null ? null : date.atStartOfDay(CAIRO).toInstant();
+    }
+
     /** Today's calendar date in Cairo, whatever zone the clock carries. */
     public static LocalDate today(Clock clock) {
         return clock.instant().atZone(CAIRO).toLocalDate();

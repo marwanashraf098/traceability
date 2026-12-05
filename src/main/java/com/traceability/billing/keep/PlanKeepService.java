@@ -49,7 +49,7 @@ public class PlanKeepService {
     public Boundary upcoming(UUID tenantId) {
         List<Map<String, Object>> subs = jdbc.queryForList("""
                 SELECT state, current_period_end, cancel_at_period_end, scheduled_plan_code, scheduled_interval,
-                       scheduled_plan_version, past_due_since
+                       scheduled_plan_version, past_due_since, trial_ends_at
                   FROM billing_subscriptions WHERE tenant_id = ?
                 """, tenantId);
         if (!subs.isEmpty()) {
@@ -72,11 +72,17 @@ public class PlanKeepService {
                 return new Boundary(PlanKeep.TRIGGER_PAST_DUE_FREE, PlanKeep.pastDueKey(since), at, "free", "month", null);
             }
         }
+        if (!subs.isEmpty() && "trialing".equals(subs.get(0).get("state")) && subs.get(0).get("trial_ends_at") != null) {
+            // Kashier S8: a trial ends on Free; the keep step is due 7 days after the trial end.
+            Instant end = PlanKeep.instant(subs.get(0).get("trial_ends_at"));
+            return new Boundary(PlanKeep.TRIGGER_TRIAL_END, PlanKeep.trialEndKey(end),
+                end.plus(PlanKeep.TRIAL_END_KEEP_DELAY), "free", "month", null);
+        }
         List<Map<String, Object>> pending = jdbc.queryForList(
-            "SELECT boundary_key, due_at FROM billing_keep_runs WHERE tenant_id = ? AND status = 'pending' "
-            + "AND trigger = 'past_due_free' ORDER BY due_at LIMIT 1", tenantId);
+            "SELECT trigger, boundary_key, due_at FROM billing_keep_runs WHERE tenant_id = ? AND status = 'pending' "
+            + "AND trigger IN ('past_due_free', 'trial_end') ORDER BY due_at LIMIT 1", tenantId);
         if (!pending.isEmpty()) {
-            return new Boundary(PlanKeep.TRIGGER_PAST_DUE_FREE, (String) pending.get(0).get("boundary_key"),
+            return new Boundary((String) pending.get(0).get("trigger"), (String) pending.get(0).get("boundary_key"),
                 PlanKeep.instant(pending.get(0).get("due_at")), "free", "month", null);
         }
         return null;

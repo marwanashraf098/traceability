@@ -88,7 +88,17 @@ public class AuthRepository {
                 "VALUES (gen_random_uuid(), ?, 'Main Warehouse', 'warehouse', true, true)",
                 tenantId);
         if (attribution != null) insertAttribution(tenantId, attribution);
+        // Kashier S8: the free trial starts with the tenant, on every signup path (savepoint inside; never fails it).
+        if (billingTrials != null) billingTrials.onTenantCreated(tenantId);
         return userId;
+    }
+
+    /** Kashier S8 — optional (a hand-built repository has none → no trial row). */
+    private com.traceability.billing.trial.BillingTrials billingTrials;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setBillingTrials(com.traceability.billing.trial.BillingTrials billingTrials) {
+        this.billingTrials = billingTrials;
     }
 
     /**

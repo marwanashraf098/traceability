@@ -29,9 +29,12 @@ public class BillingNotices {
     private static final Logger log = LoggerFactory.getLogger(BillingNotices.class);
 
     public static final Set<String> KINDS = Set.of("payment_failed", "downgraded", "card_expiring", "limit_80",
-            "limit_100", "downgrade_scheduled", "cancel_scheduled", "keep_reminder", "pieces_held", "plan_restored");
+            "limit_100", "downgrade_scheduled", "cancel_scheduled", "keep_reminder", "pieces_held", "plan_restored",
+            "trial_reminder", "trial_ended");
     /** Kashier S6b — the plan-limit emails: switched by {@code TRACED_ENTITLEMENTS_NOTICES_ENABLED}, not the billing one. */
     public static final Set<String> LIMIT_KINDS = Set.of("limit_80", "limit_100");
+    /** Kashier S8 — the trial emails: switched by {@code TRACED_BILLING_TRIAL_NOTICES_ENABLED}, not the billing one. */
+    public static final Set<String> TRIAL_KINDS = Set.of("trial_reminder", "trial_ended");
 
     private final JdbcTemplate jdbc;
     private final JobScheduler jobs;
@@ -45,6 +48,14 @@ public class BillingNotices {
         this.entitlementSettings = entitlementSettings;
     }
 
+    /** Kashier S8 — the switch for the trial kinds. Optional: a hand-built BillingNotices has none → trial kinds off. */
+    private com.traceability.billing.trial.BillingTrialSettings trialSettings;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setTrialSettings(com.traceability.billing.trial.BillingTrialSettings trialSettings) {
+        this.trialSettings = trialSettings;
+    }
+
     public BillingNotices(JdbcTemplate jdbc, JobScheduler jobs, BillingRecoverySettings settings) {
         this.jdbc = jdbc;
         this.jobs = jobs;
@@ -55,12 +66,17 @@ public class BillingNotices {
     public UUID queue(UUID tenantId, String kind, String key, String mode, ObjectNode payload) {
         if (!KINDS.contains(kind)) throw new IllegalArgumentException("unknown notice kind");
         boolean limit = LIMIT_KINDS.contains(kind);
+        boolean trial = TRIAL_KINDS.contains(kind);
         boolean enabled = limit
                 ? entitlementSettings != null && entitlementSettings.noticesEnabled()
+                : trial
+                ? trialSettings != null && trialSettings.noticesEnabled()
                 : settings.noticesEnabled();
         if (!enabled) {
             log.info("billing notice not queued ({} off) tenant={} kind={}",
-                    limit ? "TRACED_ENTITLEMENTS_NOTICES_ENABLED" : "TRACED_BILLING_NOTICES_ENABLED", tenantId, kind);
+                    limit ? "TRACED_ENTITLEMENTS_NOTICES_ENABLED"
+                            : trial ? "TRACED_BILLING_TRIAL_NOTICES_ENABLED" : "TRACED_BILLING_NOTICES_ENABLED",
+                    tenantId, kind);
             return null;
         }
         List<UUID> ids = jdbc.queryForList("""

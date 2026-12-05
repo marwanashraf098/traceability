@@ -47,6 +47,8 @@ public final class BillingNoticeEmail {
             case "keep_reminder" -> keepReminder(prefix, payload, test, billingUrl);
             case "pieces_held" -> piecesHeld(prefix, payload, test, billingUrl);
             case "plan_restored" -> planRestored(prefix, payload, test, billingUrl);
+            case "trial_reminder" -> trialReminder(prefix, payload, test, billingUrl);
+            case "trial_ended" -> trialEnded(prefix, payload, test, billingUrl);
             default -> throw new IllegalArgumentException("unknown notice kind");
         };
     }
@@ -333,6 +335,68 @@ public final class BillingNoticeEmail {
                 "Your new plan covers what was held, so we brought it back.",
                 "Restored pieces can be sold again, and users can sign in again.", en,
                 "الفوترة", "Billing", url));
+    }
+
+    // ── S8: the free trial ───────────────────────────────────────────────────────
+
+    /** 7 / 3 / 1 days before the trial ends (payload: paid_start_date, last_day — YYYY-MM-DD —, days_left). */
+    private static Rendered trialReminder(String prefix, JsonNode p, boolean test, String url) {
+        LocalDate from = date(p, "paid_start_date");
+        LocalDate last = date(p, "last_day");
+        int days = p.path("days_left").asInt(0);
+        String subject = prefix + "تجربتك المجانية لباقة Max قربت تخلص / Your free Max trial is ending soon";
+        List<String[]> ar = new ArrayList<>();
+        List<String[]> en = new ArrayList<>();
+        ar.add(row("الباقة", "Traced Max (تجربة مجانية)"));
+        en.add(row("Plan", "Traced Max (free trial)"));
+        if (last != null) { ar.add(row("آخر يوم في التجربة", ReceiptFormat.dateAr(last))); en.add(row("Last trial day", ReceiptFormat.dateEn(last))); }
+        if (days > 0) {
+            ar.add(row("الأيام الفاضلة", String.valueOf(days)));
+            en.add(row("Days left", String.valueOf(days)));
+        }
+        String introAr = last == null ? "تجربتك المجانية لباقة Max قربت تخلص."
+                : "تجربتك المجانية لباقة Max شغالة لحد آخر يوم " + ReceiptFormat.dateAr(last) + ".";
+        String introEn = last == null ? "Your free Max trial is ending soon."
+                : "Your free Max trial runs until the end of " + ReceiptFormat.dateEn(last) + ".";
+        String nextAr = (from == null ? "بعدها" : "من " + ReceiptFormat.dateAr(from))
+                + " هتتحول للباقة المجانية إلا لو اخترت باقة. اختار باقتك من الإعدادات ← الفوترة. مفيش حاجة هتتمسح.";
+        String nextEn = (from == null ? "After that" : "From " + ReceiptFormat.dateEn(from))
+                + " you'll be on Free unless you choose a plan. Choose one from Settings → Billing. Nothing is deleted.";
+        return new Rendered(subject, page(subject, test,
+                "تجربتك المجانية قربت تخلص", introAr, nextAr, ar,
+                "Your free trial is ending soon", introEn, nextEn, en,
+                "اختار باقة", "Choose a plan", url));
+    }
+
+    /** The trial ended without a plan (payload: paid_start_date). */
+    private static Rendered trialEnded(String prefix, JsonNode p, boolean test, String url) {
+        String subject = prefix + "تجربتك المجانية خلصت — حسابك دلوقتي على الباقة المجانية / "
+                + "Your trial ended — you're on Free now";
+        List<String[]> ar = new ArrayList<>();
+        List<String[]> en = new ArrayList<>();
+        ar.add(row("الباقة السابقة", "Traced Max (تجربة مجانية)"));
+        en.add(row("Previous plan", "Traced Max (free trial)"));
+        ar.add(row("الباقة الحالية", "Traced Free"));
+        en.add(row("Current plan", "Traced Free"));
+        return new Rendered(subject, page(subject, test,
+                "تجربتك المجانية خلصت",
+                "تجربتك المجانية لباقة Max خلصت، وحسابك دلوقتي على الباقة المجانية.",
+                "مفيش حاجة اتمسحت — كل بياناتك ومخزونك زي ما هي. تقدر تختار باقة في أي وقت من الإعدادات ← الفوترة.", ar,
+                "Your free trial has ended",
+                "Your free Max trial has ended, and your account is now on the Free plan.",
+                "Nothing was deleted — your data and stock are all still there. Choose a plan any time from "
+                        + "Settings → Billing.", en,
+                "اختار باقة", "Choose a plan", url));
+    }
+
+    private static LocalDate date(JsonNode p, String key) {
+        String v = text(p, key);
+        if (v.isEmpty()) return null;
+        try {
+            return LocalDate.parse(v);
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     private static void addCounts(JsonNode p, String pieces, String users, String locations, List<String[]> ar,
