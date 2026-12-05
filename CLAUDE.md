@@ -769,6 +769,16 @@ to plans or checkout. The screen keeps it off station mode and `PAID_PLANS_EXCLU
   dry run by default): attempt stays 'succeeded' + `charged_back_at`; an active subscription → past_due (reason other,
   no Pay now). A webhook read-back naming any operation but pay / refund only alerts ops (`KashierWebhookVerifier`).
 
+**Billing mail retry (2026-12-06, no migration).** Resend is reached over SMTP: `SmtpEmailGateway` throws
+`notifications.EmailSendException` (kind QUOTA / RATE_LIMITED / CONNECTION / REFUSED / UNKNOWN; `reason()` = kind + SMTP
+code + Resend's words, never an address or key, ≤ 200) — billing rows store `EmailSendException.describe(e)`, never a
+class name alone. Notice and receipt sweeps: wait = retry-after × 2^(attempts − 1), capped `retry-cap-seconds` (12 h),
+≥ `quota-retry-seconds` (1 h) after a quota error, max attempts 11 (≥ 48 h), one alert per row after the last.
+`MailSendLimiter` (`traced.mail.billing-per-second`, 2) is taken before every billing send (notices, receipts, ops
+alerts). `BillingRenewalAlerter.quotaExceeded` = at most ONE quota alert per Cairo day; an alert's own failure is only
+logged — never another alert. Kashier non-2xx: one WARN with `KashierClient.refusalReason` (allow-listed, scrubbed,
+≤ 200), and the session-failure ledger rows carry http_status / kashier_outcome / kashier_code.
+
 **S6b (V265, 2026-12-03) — plan limits, package `billing.entitlements`. Switches off / dry run by default:**
 `TRACED_ENTITLEMENTS_ENFORCED` (false), `TRACED_ENTITLEMENTS_DRY_RUN` (true: logs `entitlement WOULD BLOCK tenant=…
 action=… dimension=… counted=… adding=… limit=…`, refuses nothing), `TRACED_ENTITLEMENTS_NOTICES_ENABLED` (false).

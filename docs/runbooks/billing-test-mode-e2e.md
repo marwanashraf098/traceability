@@ -67,6 +67,10 @@ SELECT 'sub' t, count(*) FROM billing_subscriptions WHERE mode = 'live'
 UNION ALL SELECT 'pm', count(*) FROM billing_payment_methods WHERE mode = 'live';
 -- P4: A's Shopify store — plan-hold Shopify (T6) runs ONLY if this is a test store
 SELECT shop_domain, status, connection_type FROM stores WHERE tenant_id = '<A>';
+-- P6 (not SQL): Resend is on a PAID plan. The free plan's 100 emails / day runs out during a full run (2026-12-05:
+--     quota reached at ~23:20 Cairo; every later billing email failed). Since 2026-12-05 the sweeps resend failed
+--     emails (backoff ≥ 1 h after a quota error, 11 tries over ~57 h) and ops get ONE quota alert a day — but on the
+--     free plan the run's email checks (V-NOTICE / V-RECEIPT "sent") fail until the quota resets (midnight UTC).
 -- P5: A's usage (pieces counted toward the limit / active users / live locations)
 SELECT (SELECT count(*) FROM pieces WHERE tenant_id = '<A>'
           AND status IN ('available','reserved','packed','awaiting_pickup','return_pending_inspection','damaged',
@@ -279,10 +283,13 @@ Leak check after each test (Marawan runs it on the server). Expect **0**:
 ### T6 — Choose what to keep + plan hold at the boundary (A: Pro → Plus) [needs X2]
 A runs over Plus's limits. Plus allows 2 users and 1 location; A has P5 (5 users and 8 locations last time).
 - **6.1 dry run (Phase 1, keep dry run on):** Settings › Billing › "Choose what to keep". Pick 2 users and the main
-  location. Save. Then X2 → apply. Wait for :20 (the scheduled change enqueues the renewal at the frozen Plus version).
+  location. Save. Then X2 → apply. **Then run `renew-now` for A at once** (2026-12-05 run): a scheduled change completes
+  only when its renewal charges. The :20 job enqueues the renewal at the frozen Plus version, but with
+  `TRACED_BILLING_RENEWALS_DRY_RUN=true` the renewal only logs `DRY RUN would charge` and nothing switches.
   - **Expect:** the renewal at 999 succeeds, plan → Plus. Keep run `dry_run`, log line
     `plan keep DRY RUN … WOULD DEACTIVATE users=3 WOULD ARCHIVE locations=7 …`. Nothing moved.
-- **6.2 apply (Phase 2):** needs a fresh boundary. Upgrade back to Pro (T4), schedule Plus again, X2, wait for :20.
+- **6.2 apply (Phase 2):** needs a fresh boundary. Upgrade back to Pro (T4), schedule Plus again, X2, then
+  `renew-now` right away (as 6.1 — not the :20 job while renewals are a dry run).
   - **Expect:** keep run `applied`. Users not chosen → `deactivated_reason = 'plan'` and signed out. Locations not
   chosen → `archive_reason = 'plan'`. Their sellable pieces → `plan_held`. With hold-Shopify on: one
   `plan_hold_shopify_syncs` row `pushed`, −N per variant at Main only. A `pieces_held` email.
@@ -322,6 +329,11 @@ SELECT trigger_type, status, skip_reason, count(*) FROM shopify_inventory_adjust
   - **Expect:** declined again (`invalid_card`), still past_due. After 3 such tries in one Cairo day, Pay now is
     refused (daily cap).
 - **8.4** Pay now › Use another card. Kashier hosted page, enter the second test card.
+  - **If it fails with "The payment page couldn't be opened"** (2026-12-05: Kashier answered createSession with HTTP
+    403 three times; a retry 40 min later worked, and the same request sent by hand from a laptop was accepted): wait
+    and retry. Kashier's reason is now logged — `grep "Kashier createSession refused"` in the app logs — and the
+    `recovery_payment_failed` ledger row carries `http_status` / `kashier_code`. The error shows inside the past-due
+    panel.
   - **Expect:** attempt kind `recovery` succeeds through `BillingActivationService`. Subscription `active`, **same
     anchor**, period paid. The new card `active`, the old one replaced or deleted. A receipt.
   - The old token's deletion runs after commit. **Expect it to fail** (X1 already deleted it at Kashier):
@@ -347,7 +359,9 @@ SELECT trigger_type, status, skip_reason, count(*) FROM shopify_inventory_adjust
 
 ### T10 — Plan limits: dry run, then enforced
 Enforcement covers only the three tenants. Use A on Free (after T9) and B on Free (after T12).
-- **10.1 dry run (Phase 1):** As A's owner: add a user, add a location, finalize a receiving session.
+- **10.1 dry run (Phase 1) — skipped in practice (2026-12-05 run):** covered by the S6b `entitlement WOULD BLOCK`
+  lines already in the logs and by the keep dry runs (T6.1). Do it only if those lines are missing.
+  As A's owner: add a user, add a location, finalize a receiving session.
   - **Expect:** all succeed. Log lines `entitlement WOULD BLOCK tenant=<A> action=… dimension=users|locations …`.
 - **10.2 enforced (Phase 3):**
   - B on Free (150 pieces): receive 140 pieces → OK. Then a receipt of 20 → **409 `PIECE_LIMIT_REACHED`**,
@@ -374,9 +388,12 @@ SELECT count(*) FROM pieces WHERE tenant_id = '<B>' AND status IN ('available','
 ### T11 — Trial bar + reminders (B) [needs X3, X4]
 - **Do:** X3 `{"tenantId":"<B>","what":"trial_ends_at","days":3}` → apply. Then X4 `trial-reminders`. Repeat with
   `days` 1. Then try `days` 7 again.
-- **Expect:** `trial_reminder` T3 sent, then T1. A late "7" is never sent (the smallest threshold ≥ days left; one
-  per threshold + paid start). The bar reads "3 days left" and then "1 day left". Owner and manager can dismiss it
-  (`POST /me/billing-trial`), and it comes back at the next threshold.
+- **Expect:** `trial_reminder` T3 sent, then T1. The bar reads "3 days left" and then "1 day left". Owner and manager
+  can dismiss it (`POST /me/billing-trial`), and it comes back at the next threshold.
+  - **"days 7 again" sends a fresh T7 — that is correct** (2026-12-05 run): moving `trial_ends_at` moves the date, and
+    the notice key is `T<n>:<date>`, so it is a new reminder, not a repeat. The rule to check is: **no earlier
+    threshold is sent together with a later one** — each X4 run sends at most ONE reminder, the smallest threshold
+    ≥ days left (never a T7 alongside a T3), and the same key is never sent twice.
 - **Verify:** V-NOTICE (keys `T3:<date>`, `T1:<date>`), `paid_plans_announcement_state.trial_bar_dismissed_at`.
 - **Undo:** T12 ends the trial.
 

@@ -51,7 +51,11 @@ public class SmtpEmailGateway implements EmailGateway {
             mailSender.send(message);
             log.info("SMTP send to={} from={} subject={}", to, fromAddress, subject);
         } catch (Exception e) {
-            throw new RuntimeException("Failed to send email to " + to, e);
+            // Classified (quota / rate limited / connection / refused) with Resend's SMTP reply, sanitized — never the
+            // recipient address or a key. Still a RuntimeException for every existing caller.
+            EmailSendException failure = EmailSendException.classify(e);
+            log.warn("SMTP send failed: {}", failure.reason());
+            throw failure;
         }
     }
 }

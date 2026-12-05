@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.traceability.billing.renewal.BillingRenewalAlerter;
 import com.traceability.notifications.EmailGateway;
+import com.traceability.notifications.EmailSendException;
+import com.traceability.notifications.MailSendLimiter;
 import com.traceability.tenancy.TenantContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,6 +32,9 @@ import java.util.UUID;
  *       most {@code max-attempts} times (the last alerts operators). A crash between the claim and the result leaves
  *       'sending' → the sweep marks it 'unknown' and alerts; it is NEVER re-sent.</li>
  * </ol>
+ * {@code last_send_error} = {@link EmailSendException#describe} (the SMTP reply code + Resend's words, sanitized, cut to the
+ * column's 100 characters). Every send takes a {@link MailSendLimiter} slot; a quota refusal also tells
+ * {@link BillingRenewalAlerter#quotaExceeded} (at most one ops alert a day).
  */
 @Component
 public class BillingNoticeSender {
@@ -44,12 +49,14 @@ public class BillingNoticeSender {
     private final EmailGateway email;
     private final BillingRecoverySettings settings;
     private final BillingRenewalAlerter alerter;
+    private final MailSendLimiter limiter;
     private final String billingUrl;
     private Clock clock = Clock.systemUTC();
 
     public BillingNoticeSender(JdbcTemplate jdbc, PlatformTransactionManager txm, EmailGateway email,
                                BillingRecoverySettings settings, BillingRenewalAlerter alerter,
-                               @Value("${shopify.app-url:}") String appUrl) {
+                               MailSendLimiter limiter, @Value("${shopify.app-url:}") String appUrl) {
+        this.limiter = limiter;
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(txm);
         this.email = email;
@@ -78,15 +85,22 @@ public class BillingNoticeSender {
         }
         int sent = 0;
         String lastError = null;
+        boolean quota = false;
         for (String to : c.to()) {
             try {
+                limiter.acquire();
                 email.send(to, m.subject(), m.html());
                 sent++;
             } catch (RuntimeException e) {
-                lastError = e.getClass().getSimpleName();
+                lastError = EmailSendException.describe(e);
+                quota |= EmailSendException.isQuota(e);
             }
         }
-        if (sent == 0) return failed(c, lastError);
+        if (sent == 0) {
+            Outcome o = failed(c, lastError);
+            if (quota) alerter.quotaExceeded("tenant " + tenantId + ", notice " + noticeId + " (" + c.kind() + ")");
+            return o;
+        }
         int recipients = sent;
         TenantContext.runAs(tenantId, () -> tx.execute(s -> jdbc.update("""
                 UPDATE billing_notices SET send_status = 'sent', sent_at = now(), recipients = ?, last_send_error = NULL
@@ -120,7 +134,8 @@ public class BillingNoticeSender {
     }
 
     private Outcome failed(Claimed c, String error) {
-        String e = error == null ? "unknown" : (error.length() > 100 ? error.substring(0, 100) : error);
+        int max = 100;   // billing_notices.last_send_error CHECK (≤ 100, V264); receipts allow 200
+        String e = error == null ? "unknown" : (error.length() > max ? error.substring(0, max) : error);
         TenantContext.runAs(c.tenantId(), () -> tx.execute(s -> jdbc.update("""
                 UPDATE billing_notices SET send_status = 'failed', last_send_error = ?
                  WHERE id = ? AND send_status = 'sending'

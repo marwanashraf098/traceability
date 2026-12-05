@@ -28,6 +28,9 @@ export default function BillingTab() {
   const [interval, setBillingInterval] = useState<'month' | 'year'>('month')
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Pay now / Use another card errors show inside the past-due panel, next to their buttons (2026-12-05: a failed
+  // "Use another card" showed at the bottom of the tab and went unseen); every other error stays at the bottom.
+  const [errorInPastDue, setErrorInPastDue] = useState(false)
 
   // S7a — null while plan changes are off (404) or not loaded.
   const [planChange, setPlanChange] = useState<PlanChangeStatus | null>(null)
@@ -55,6 +58,7 @@ export default function BillingTab() {
       reload()
     } catch (e) {
       setError(e instanceof ServerMessageError ? e.messageFor(i18n.language) : t('billing.pastDue.payError'))
+      setErrorInPastDue(true)
       reload()
     } finally {
       setBusy(null)
@@ -72,6 +76,7 @@ export default function BillingTab() {
       window.location.assign(r.redirectUrl)
     } catch (e) {
       setError(e instanceof ServerMessageError ? e.messageFor(i18n.language) : t('settings.billing.startError'))
+      setErrorInPastDue(true)
       setBusy(null)
     }
   }
@@ -79,6 +84,7 @@ export default function BillingTab() {
   async function subscribe(code: string) {
     setBusy(code)
     setError(null)
+    setErrorInPastDue(false)
     try {
       const r = await startCheckout(code, interval)
       if (!isKashierPaymentUrl(r.redirectUrl)) throw new Error('bad_redirect')
@@ -186,6 +192,9 @@ export default function BillingTab() {
                   </span>
                 </div>
               )}
+              {error && errorInPastDue && (
+                <p className="text-small text-danger font-medium" data-testid="billing-past-due-error">{error}</p>
+              )}
               {data.pastDue.canPay && !data.pastDue.processing && data.pastDue.card && data.pastDue.savedCardTriesLeft === 0 && (
                 <p className="text-caption text-muted">{t('billing.pastDue.panel.limit')}</p>
               )}
@@ -249,7 +258,7 @@ export default function BillingTab() {
             </>
           )}
 
-          {error && (
+          {error && !(errorInPastDue && data.pastDue) && (
             <div role="alert" className="text-small text-danger bg-danger/10 border border-danger/25 rounded px-3 py-2">
               {error}
             </div>

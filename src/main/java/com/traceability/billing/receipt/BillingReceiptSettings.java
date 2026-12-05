@@ -32,7 +32,7 @@ public class BillingReceiptSettings {
     public BillingReceiptSettings(
             @Value("${traced.billing.receipts.vat-note-en:incl. VAT}") String vatNoteEn,
             @Value("${traced.billing.receipts.vat-note-ar:شاملة ضريبة القيمة المضافة}") String vatNoteAr,
-            @Value("${traced.billing.receipts.max-attempts:5}") int maxAttempts,
+            @Value("${traced.billing.receipts.max-attempts:11}") int maxAttempts,
             @Value("${traced.billing.receipts.retry-after-seconds:600}") long retryAfterSeconds,
             @Value("${traced.billing.receipts.stuck-after-seconds:900}") long stuckAfterSeconds,
             @Value("${traced.billing.receipts.queued-after-seconds:120}") long queuedAfterSeconds,
@@ -74,5 +74,21 @@ public class BillingReceiptSettings {
 
     public Duration missingAfter() {
         return missingAfter;
+    }
+
+    // Resend backoff (2026-12-05): the wait before resend n is retry-after × 2^(attempts − 1), at most retry-cap, and
+    // at least quota-retry after a quota refusal. Defaults (10 min, 12 h, 1 h, 11 attempts) span ~57 h.
+    // Field-injected so the constructor (used directly by tests) stays as is.
+    @Value("${traced.billing.receipts.retry-cap-seconds:43200}")
+    private long retryCapSeconds = 43200;
+    @Value("${traced.billing.receipts.quota-retry-seconds:3600}")
+    private long quotaRetrySeconds = 3600;
+
+    public Duration retryCap() {
+        return Duration.ofSeconds(Math.max(0, retryCapSeconds));
+    }
+
+    public Duration quotaRetry() {
+        return Duration.ofSeconds(Math.max(0, quotaRetrySeconds));
     }
 }

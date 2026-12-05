@@ -24,8 +24,10 @@ import java.util.UUID;
  * <ol>
  *   <li><b>Old card tokens</b> still not deleted at Kashier (a failed or never-run delete after "Use another card"),
  *       with tries left and {@code retry-after × tries} since the last one → {@link BillingTokenDeleteJob} again.</li>
- *   <li><b>Unsent notices</b>: 'queued' for {@code retry-after} (a lost enqueue) or 'failed' with tries left →
- *       {@link BillingNoticeEmailJob} again (its claim keeps it to one send).</li>
+ *   <li><b>Unsent notices</b>: 'queued' for {@code retry-after} (a lost enqueue) or 'failed' with tries left and
+ *       its backoff passed (retry-after × 2^(attempts − 1), at most retry-cap, at least quota-retry after a quota
+ *       refusal) → {@link BillingNoticeEmailJob} again (its claim keeps it to one send). The last failed try alerts
+ *       operators once (BillingNoticeSender).</li>
  *   <li><b>Stuck notices</b>: 'sending' for {@code stuck-after} → 'unknown', never re-sent, operators alerted once.</li>
  * </ol>
  * Tenant ids come from the owner pool (ids only); every row is read and written per tenant under runAs + RLS.
@@ -50,7 +52,10 @@ public class BillingRecoverySweepJob {
     static final String UNSENT_SQL = """
             ((send_status = 'queued' AND created_at < now() - make_interval(secs => ?))
              OR (send_status = 'failed' AND send_attempts < ?
-                 AND send_started_at < now() - make_interval(secs => ?) * send_attempts))
+                 AND send_started_at < now() - GREATEST(
+                     LEAST(make_interval(secs => ?) * power(2, GREATEST(send_attempts, 1) - 1),
+                           make_interval(secs => ?)),
+                     CASE WHEN last_send_error LIKE 'quota%' THEN make_interval(secs => ?) ELSE interval '0' END)))
             """;
 
     static final String STUCK_SQL = "send_status = 'sending' AND send_started_at < now() - make_interval(secs => ?)";
@@ -111,7 +116,8 @@ public class BillingRecoverySweepJob {
 
     int resendNotices() {
         long retry = settings.noticeRetryAfter().toSeconds();
-        Object[] p = {retry, settings.noticeMaxAttempts(), retry};
+        Object[] p = {retry, settings.noticeMaxAttempts(), retry, settings.noticeRetryCap().toSeconds(),
+                settings.noticeQuotaRetry().toSeconds()};
         List<UUID> tenants = ownerJdbc.queryForList(
                 "SELECT DISTINCT tenant_id FROM billing_notices WHERE " + UNSENT_SQL, UUID.class, p);
         int total = 0;
@@ -120,7 +126,8 @@ public class BillingRecoverySweepJob {
             int limit = BATCH - total;
             List<UUID> ids = TenantContext.runAs(tenantId, () -> tx.execute(s -> jdbc.queryForList(
                     "SELECT id FROM billing_notices WHERE tenant_id = ? AND " + UNSENT_SQL
-                            + " ORDER BY created_at, id LIMIT ?", UUID.class, tenantId, p[0], p[1], p[2], limit)));
+                            + " ORDER BY created_at, id LIMIT ?", UUID.class, tenantId, p[0], p[1], p[2], p[3], p[4],
+                    limit)));
             for (UUID id : ids) BillingNoticeEmailJob.enqueue(jobs, tenantId, id);
             total += ids.size();
         }

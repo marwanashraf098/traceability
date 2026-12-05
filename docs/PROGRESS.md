@@ -4,6 +4,28 @@
 
 ## Current state
 
+**Billing E2E follow-ups — Kashier refusal reason, past-due error, announcement, billing mail retry (2026-12-06; NO
+MIGRATION; branch `fix/billing-e2e-followups`, NOT MERGED, NOT DEPLOYED).** From the 2026-12-05 test-mode E2E run.
+- Kashier non-2xx: ONE WARN `Kashier <op> refused status=<n> reason=<…>` (`KashierClient.refusalReason`: sanitized,
+  allow-listed fields only — status / message / code / errorCode / error.* / messages — ksk_ and long key-like strings
+  redacted, ≤ 200 chars; non-JSON → length only). `first_payment_failed` / `recovery_payment_failed` ledger rows carry
+  `http_status`, `kashier_outcome`, `kashier_code` (`BillingCheckoutService.putKashierRefusal`).
+- Settings › Billing: Pay now / Use another card errors render INSIDE the past-due panel (`billing-past-due-error`).
+- Paid plans announcement: none for a tenant with a `billing_subscriptions` row in active / past_due / free
+  (`PaidPlansAnnouncement.hasPlan`; trialing unchanged — S8's /me rule).
+- Billing mail (Resend over SMTP): `SmtpEmailGateway` throws `EmailSendException` (QUOTA / RATE_LIMITED / CONNECTION /
+  REFUSED / UNKNOWN, reason = kind + SMTP code + Resend's words, address- and key-free, ≤ 200; notices store ≤ 100 —
+  V264 CHECK). Sweeps: wait = retry-after × 2^(attempts − 1), capped 12 h (`retry-cap-seconds`), ≥ 1 h after a quota
+  error (`quota-retry-seconds`); max attempts 5 → 11 (~57 h); one alert per row after the last. `MailSendLimiter`
+  (`traced.mail.billing-per-second`, 2) shared by notices, receipts and billing ops alerts. `BillingRenewalAlerter`
+  sends ONE "Email sending quota reached" alert per Cairo day; its own failure is only logged (no loop).
+- The two failed prod rows (notice 582419cb…, receipt 41c36543…: failed, 1 attempt) are picked up by the sweeps after
+  deploy — unless prod env overrides `TRACED_BILLING_NOTICES_MAX_ATTEMPTS` / receipts max-attempts to ≤ 1.
+- Runbook `billing-test-mode-e2e.md` corrected (T6 renew-now, T8.4 403, T10.1 skipped, T11 rule, P6 Resend paid plan);
+  S10 go-live list gains "Resend on a paid plan".
+- Follow-up: non-billing mail (magic links, reset codes, digests, welcome) does not take a limiter slot yet — should it
+  share the account-wide Resend rate, move `limiter.acquire()` into `SmtpEmailGateway`.
+
 **Returns portal — editable title, returns off (exchange-only), block cheaper exchanges (ClickUp 123ru7v3z61;
 2026-12-05; MIGRATION V281; DEPLOYED + LIVE-CHECKED 2026-12-05 — main 7e72dbb9 (fast-forward from f202fad9); V281
 applied on prod 23:36 Cairo (flyway success); ClickUp ticket closed).**
@@ -301,7 +323,9 @@ fix 94e0248e (Maven snapshot ranges → pins + enforcer), 443 block 9e72d537. ad
 - (a) **S10 switch-on list:** `TRACED_BILLING_RENEWALS_DRY_RUN=false`, `TRACED_BILLING_DOWNGRADE_DRY_RUN=false`,
   `TRACED_BILLING_PAY_NOW_ENABLED=true`, `TRACED_BILLING_NOTICES_ENABLED=true`, `TRACED_ENTITLEMENTS_ENFORCED=true` +
   `TRACED_ENTITLEMENTS_DRY_RUN=false` (only after reading the prod WOULD BLOCK lines per tenant),
-  `TRACED_ENTITLEMENTS_NOTICES_ENABLED=true`, BillingRollout on for all tenants.
+  `TRACED_ENTITLEMENTS_NOTICES_ENABLED=true`, BillingRollout on for all tenants. **Resend on a paid plan** (added
+  2026-12-05: the free plan's 100 emails / day ran out during the test-mode E2E run; at go-live every owner notice,
+  receipt and ops alert shares that quota).
 - (b) **Live decline test at S10:** Kashier has NO declining test card — delete the saved test token at Kashier, then
   renew → invalid card → declined → past_due → the 03:00 downgrade path.
 - (c) **BazarOnlineStockTest m1–m3** should wait for the async Shopify push (`TransferShopifySync.push` after

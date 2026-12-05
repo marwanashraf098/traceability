@@ -27,9 +27,9 @@ import java.util.UUID;
  *       (flyway_schema_history: the {@code billing_receipts} script's installed_on — past charges never get one) and at
  *       least {@code missing-after} ago, with no receipt → issued now ({@link BillingReceipts#issueLate}; its number may
  *       be out of payment order — accepted) and its email enqueued.</li>
- *   <li><b>Unsent</b>: 'queued' for {@code queued-after} (a lost enqueue) or 'failed' with attempts left and
- *       {@code retry-after × attempts} since the last try → the email job is enqueued again (its claim keeps it to
- *       one send).</li>
+ *   <li><b>Unsent</b>: 'queued' for {@code queued-after} (a lost enqueue) or 'failed' with attempts left and its
+ *       backoff passed since the last try (retry-after × 2^(attempts − 1), at most retry-cap, at least quota-retry
+ *       after a quota refusal) → the email job is enqueued again (its claim keeps it to one send).</li>
  *   <li><b>Stuck</b>: 'sending' for {@code stuck-after} (a crash mid-send) → 'unknown', never re-sent, operators
  *       alerted once.</li>
  * </ol>
@@ -63,7 +63,10 @@ public class BillingReceiptSweepJob {
     static final String UNSENT_SQL = """
             ((send_status = 'queued' AND issued_at < now() - make_interval(secs => ?))
              OR (send_status = 'failed' AND send_attempts < ?
-                 AND send_started_at < now() - make_interval(secs => ?) * send_attempts))
+                 AND send_started_at < now() - GREATEST(
+                     LEAST(make_interval(secs => ?) * power(2, GREATEST(send_attempts, 1) - 1),
+                           make_interval(secs => ?)),
+                     CASE WHEN last_send_error LIKE 'quota%' THEN make_interval(secs => ?) ELSE interval '0' END)))
             """;
 
     static final String STUCK_SQL = "send_status = 'sending' AND send_started_at < now() - make_interval(secs => ?)";
@@ -131,7 +134,8 @@ public class BillingReceiptSweepJob {
     }
 
     int resendUnsent() {
-        Object[] p = {settings.queuedAfter().toSeconds(), settings.maxAttempts(), settings.retryAfter().toSeconds()};
+        Object[] p = {settings.queuedAfter().toSeconds(), settings.maxAttempts(), settings.retryAfter().toSeconds(),
+                settings.retryCap().toSeconds(), settings.quotaRetry().toSeconds()};
         List<UUID> tenants = ownerJdbc.queryForList(
                 "SELECT DISTINCT tenant_id FROM billing_receipts WHERE " + UNSENT_SQL, UUID.class, p);
         int left = BATCH;
@@ -141,7 +145,8 @@ public class BillingReceiptSweepJob {
             int limit = left;
             List<UUID> ids = TenantContext.runAs(tenantId, () -> tx.execute(s -> jdbc.queryForList(
                     "SELECT id FROM billing_receipts WHERE tenant_id = ? AND " + UNSENT_SQL
-                            + " ORDER BY issued_at, id LIMIT ?", UUID.class, tenantId, p[0], p[1], p[2], limit)));
+                            + " ORDER BY issued_at, id LIMIT ?", UUID.class, tenantId, p[0], p[1], p[2], p[3], p[4],
+                    limit)));
             for (UUID id : ids) BillingReceiptEmailJob.enqueue(jobs, tenantId, id);
             left -= ids.size();
             total += ids.size();
