@@ -48,9 +48,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   a5 (A2a) search and reveal are discovered and signed-in-only (in no earlier-stage list: a1 / a3 cover them); HEAD of
  *      the shell and an asset answers like GET (200, was 401); the admin host never sends the app's own HSTS (nginx's
  *      admin server block sends the one copy).
+ *   a6 (A2b) the record views ({@code GET /records/{type}/{tenantId}/{id}}) are discovered, GET only, and signed-in
+ *      only: in no earlier-stage list, no session → the chain's 401, a password-stage session → 403 (a1 / a3 cover the
+ *      rest).
  *
  * Revert check (2026-12-03): `.anyRequest().hasAuthority(FULL)` → `.anyRequest().permitAll()` → a1 + a3 red.
  * Revert checks (2026-12-04): the HEAD permitAll removed → a5 red (401); the HSTS disable removed → a5 red.
+ * Revert check (2026-12-05): the records path added to AdminEndpoints.PASSWORD_STAGE → a6 red.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -221,5 +225,32 @@ class AdminEndpointCoverageTest {
         // HEAD of an API path is not opened by this: still the chain's 401.
         assertThat(mvc.perform(MockMvcRequestBuilders.head("/admin-api/audit/mine").header("Host", AdminHttp.HOST))
                 .andReturn().getResponse().getStatus()).isEqualTo(401);
+    }
+
+    @Test
+    void a6_recordViewsFullOnly() throws Exception {
+        String records = AdminEndpoints.BASE + "/records/{type}/{tenantId}/{id}";
+        Set<String> found = new TreeSet<>();
+        for (Endpoint e : adminEndpoints()) {
+            if (e.pattern().startsWith(AdminEndpoints.BASE + "/records")) found.add(e.method() + " " + e.pattern());
+        }
+        assertThat(found).containsExactly("GET " + records);
+        List<String> earlier = new ArrayList<>();
+        earlier.addAll(AdminEndpoints.PUBLIC);
+        earlier.addAll(AdminEndpoints.ANY_SESSION);
+        earlier.addAll(AdminEndpoints.PASSWORD_STAGE);
+        earlier.addAll(AdminEndpoints.ENROLLING_STAGE);
+        earlier.addAll(AdminEndpoints.REGISTER);
+        assertThat(earlier).noneMatch(p -> p.startsWith(AdminEndpoints.BASE + "/records"));
+
+        Endpoint e = new Endpoint(HttpMethod.GET, records);
+        AdminHttp.Res none = call(e, null);
+        assertThat(none.status()).isEqualTo(401);
+        assertThat(none.raw()).isEmpty();
+        String email = "records-" + UUID.randomUUID().toString().substring(0, 8) + "@founders.test";
+        http.enroll(email, "192.0.2.240");
+        AdminHttp.Res pw = http.post("/admin-api/auth/login/password",
+                Map.of("email", email, "password", AdminHttp.PASSWORD), null, "192.0.2.241");
+        assertThat(call(e, pw.cookie()).status()).isEqualTo(403);
     }
 }

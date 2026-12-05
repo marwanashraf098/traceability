@@ -213,6 +213,8 @@ class OrdersTableAccessGuardTest {
           "shipment alert with no leg filter: a portal order's only shipments are its Traced-booked return legs"),
         e("overview/OverviewService.java#exchangesRaw", MUST_INCLUDE,
           "Overview exchanges tile counts replacement (internal:exchange) orders"),
+        e("fulfillment/OrderDetailService.java#adminOrderSql", MUST_INCLUDE,
+          "super admin, read-only, by id from hatch #18, every order kind"),
         // ── SEEDER
         e("demo/DemoSeeder.java#insertPickableOrders", SEEDER,
           "demo fixture insert"),

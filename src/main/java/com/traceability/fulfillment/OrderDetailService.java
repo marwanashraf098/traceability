@@ -29,6 +29,7 @@ import java.util.*;
  * detail: the merchant drawer and the super admin order view both read it — never a second copy.
  * Callers run it with the tenant set (TenantContext); every read is under that tenant's RLS.
  */
+@org.springframework.stereotype.Service
 public class OrderDetailService {
 
     private final JdbcTemplate jdbc;
@@ -44,6 +45,78 @@ public class OrderDetailService {
         this.mapper = mapper;
         this.tx = new TransactionTemplate(txm);
         this.fulfillService = fulfillService;
+    }
+
+    /**
+     * Which relation the drawer reads the ORDER ROW from (super admin A2b, approved 2026-12-05). Every other read
+     * (lines, pieces, legs, history, derivations) is shared and unchanged.
+     * <ul>
+     *   <li>{@code MERCHANT} — {@code warehouse_orders} (every order but portal pre-connect rows). Every merchant
+     *       caller passes it — {@link OrderController} only ever calls the one-argument forms.</li>
+     *   <li>{@code ADMIN_ALL_KINDS} — the {@code orders} table: every order kind, portal pre-connect and
+     *       Shopify-exchange shadow rows included. Super admin only, read-only, by an id from hatch #18 or a link in
+     *       an admin view, under the record's own tenant (RLS). Referenced only from {@code com.traceability.admin}
+     *       ({@code AdminAllKindsScopeGuardTest}).</li>
+     * </ul>
+     */
+    public enum Scope { MERCHANT, ADMIN_ALL_KINDS }
+
+    /**
+     * The ONE member naming the {@code orders} table here (OrdersTableAccessGuardTest MUST_INCLUDE, "super admin,
+     * read-only, by id from hatch #18, every order kind"). header / cancelPending / shippingBadgeFrom /
+     * timelineHeader are the MERCHANT queries with {@code warehouse_orders} → {@code orders} — nothing else differs
+     * (OrderDetailAdminScopeTest records both scopes' SQL and compares). {@code facts}: the admin view's extra
+     * order facts (kind, redaction, which customer fields exist, the reveal values) — read only by
+     * {@link #adminOrderFacts}.
+     */
+    private String adminOrderSql(String which) {
+        return switch (which) {
+            case "header" -> """
+                SELECT o.id, o.number, o.customer_name, o.customer_phone,
+                       o.address, o.payment_method, o.cod_amount,
+                       o.status, o.on_hold, o.hold_reason,
+                       o.placed_at, o.created_at, o.bosta_link_status, o.not_traced_at,
+                       o.external_id, st.shop_domain,
+                       (e.id IS NOT NULL) AS is_exchange
+                FROM orders o
+                LEFT JOIN exchanges e ON e.outbound_order_id = o.id AND e.tenant_id = o.tenant_id
+                LEFT JOIN stores st ON st.id = o.store_id
+                WHERE o.id = ?
+                  AND o.tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
+                """;
+            case "cancelPending" -> "SELECT " + OrderStatusDeriver.cancelPendingSql("o") + " FROM orders o WHERE o.id = ?";
+            case "shippingBadgeFrom" -> "FROM orders o WHERE o.id = ? AND o.tenant_id = ?";
+            case "timelineHeader" -> """
+                SELECT o.placed_at, o.created_at, (e.id IS NOT NULL) AS is_exchange
+                FROM orders o
+                LEFT JOIN exchanges e ON e.outbound_order_id = o.id AND e.tenant_id = o.tenant_id
+                WHERE o.id = ?
+                  AND o.tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
+                """;
+            case "facts" -> """
+                SELECT o.number, o.external_id, o.origin, o.pii_redacted_at, o.customer_name, o.customer_phone,
+                       COALESCE(o.address::text, o.shopify_address::text) AS address_text
+                FROM orders o
+                WHERE o.id = ? AND o.tenant_id = ?
+                """;
+            default -> throw new IllegalArgumentException(which);
+        };
+    }
+
+    /** The admin order view's facts about the row itself — keys: external_id, origin, pii_redacted_at, customer_name,
+     *  customer_phone, address_text, number; null when the order isn't this tenant's. ADMIN_ALL_KINDS only. */
+    public Map<String, Object> adminOrderFacts(UUID orderId, Scope scope) {
+        if (scope != Scope.ADMIN_ALL_KINDS) throw new IllegalArgumentException("admin only");
+        List<Map<String, Object>> rows = jdbc.queryForList(adminOrderSql("facts"), orderId, TenantContext.require());
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /** As a Spring bean (the admin order view): the same badge settings as OrderController. */
+    @org.springframework.beans.factory.annotation.Autowired
+    public void configureShippingBadge(
+            @org.springframework.beans.factory.annotation.Value("${orders.shipping-badge.overdue-days:3}") int overdueDays,
+            @org.springframework.beans.factory.annotation.Value("${orders.shipping-badge.link-grace-minutes:60}") int graceMinutes) {
+        setShippingBadgeConfig(overdueDays, graceMinutes);
     }
 
     void setShippingBadgeConfig(int overdueDays, int graceMinutes) {
@@ -70,11 +143,16 @@ public class OrderDetailService {
     }
 
     public OrderController.OrderDetail detail(UUID orderId) {
+        return detail(orderId, Scope.MERCHANT);
+    }
+
+    /** The drawer's detail; {@code scope} picks only which relation the order row is read from (see {@link Scope}). */
+    public OrderController.OrderDetail detail(UUID orderId, Scope scope) {
         return tx.execute(txs -> {
 
             // Fetch order row — explicit tenant filter is defense-in-depth on top of RLS.
             OrderDetail order = jdbc.query(
-                """
+                scope == Scope.MERCHANT ? """
                 SELECT o.id, o.number, o.customer_name, o.customer_phone,
                        o.address, o.payment_method, o.cod_amount,
                        o.status, o.on_hold, o.hold_reason,
@@ -86,7 +164,7 @@ public class OrderDetailService {
                 LEFT JOIN stores st ON st.id = o.store_id
                 WHERE o.id = ?
                   AND o.tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
-                """,
+                """ : adminOrderSql("header"),
                 rs -> {
                     if (!rs.next()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Order not found");
                     Object addr = null;
@@ -296,7 +374,9 @@ public class OrderDetailService {
                 }, orderId);
 
             boolean cancelPending = Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT " + OrderStatusDeriver.cancelPendingSql("o") + " FROM warehouse_orders o WHERE o.id = ?",
+                scope == Scope.MERCHANT
+                    ? "SELECT " + OrderStatusDeriver.cancelPendingSql("o") + " FROM warehouse_orders o WHERE o.id = ?"
+                    : adminOrderSql("cancelPending"),
                 Boolean.class, orderId));
             OrderStatusDeriver.DerivedOrderStatus derived = OrderStatusDeriver.derive(
                 OrderStatusDeriver.statusForDerive(order.status(), cancelPending),
@@ -322,7 +402,7 @@ public class OrderDetailService {
                 order.placedAt(), order.createdAt(),
                 items, shipments, order.bostaLinkStatus(), order.notTracedAt(),
                 order.isExchange(), derived, order.shopifyOrderUrl(), physicallyWithCourier,
-                shippingBadge(orderId),
+                shippingBadge(orderId, scope),
                 new com.traceability.returncases.ShopifyReturnsView(jdbc).cardsForOrder(orderId),
                 com.traceability.inventory.ShippedOutsideTraced.offer(jdbc, TenantContext.require(), orderId),
                 courier(orderId),
@@ -356,7 +436,7 @@ public class OrderDetailService {
     }
 
     /** V139: the detail page's shipping badge — same inputs and derivation as the list. */
-    private OrderShippingBadge shippingBadge(UUID orderId) {
+    private OrderShippingBadge shippingBadge(UUID orderId, Scope scope) {
         UUID tenantId = TenantContext.require();
         boolean shipsWithBosta = tenantShipsWithBosta(tenantId);
         return jdbc.query(
@@ -368,7 +448,7 @@ public class OrderDetailService {
             "       (SELECT sh.carrier_name FROM shipments sh WHERE sh.order_id = o.id AND sh.tenant_id = o.tenant_id " +
             "          AND sh.shipment_leg = 'forward' AND sh.provider_deleted_at IS NULL ORDER BY sh.created_at DESC, sh.id DESC LIMIT 1) AS forward_carrier_name, " +
             "       " + OrderShippingBadge.bostaLinkProblemSql(badgeLinkGraceMinutes) + " AS bosta_link_problem " +
-            "FROM warehouse_orders o WHERE o.id = ? AND o.tenant_id = ?",
+            (scope == Scope.MERCHANT ? "FROM warehouse_orders o WHERE o.id = ? AND o.tenant_id = ?" : adminOrderSql("shippingBadgeFrom")),
             rs -> rs.next() ? OrderShippingBadge.derive(rs.getString("status"), rs.getBoolean("is_self_pickup"),
                 rs.getString("forward_state"), rs.getString("shipping_carrier_class"), rs.getString("shipping_carrier_name"),
                 rs.getBoolean("bosta_link_problem"),
@@ -403,6 +483,11 @@ public class OrderDetailService {
      * inferred_handover, shopify, manual, return_scan — V173). Absent from the JSON for every Bosta row.
      */
     public List<OrderController.TimelineItem> timeline(UUID orderId) {
+        return timeline(orderId, Scope.MERCHANT);
+    }
+
+    /** The merged timeline; {@code scope} as in {@link #detail(UUID, Scope)}. */
+    public List<OrderController.TimelineItem> timeline(UUID orderId, Scope scope) {
         // tx.execute() (TransactionTemplate), not @Transactional — same reason as
         // detail(): this method issues many sequential jdbc calls that must share ONE
         // bound connection for TenantAwareConnection's SET LOCAL app.current_tenant to
@@ -414,13 +499,13 @@ public class OrderDetailService {
             // is_exchange via the SAME join list()/detail() already use — not an
             // external_id string-prefix check.
             Map<String, Object> order = jdbc.query(
-                """
+                scope == Scope.MERCHANT ? """
                 SELECT o.placed_at, o.created_at, (e.id IS NOT NULL) AS is_exchange
                 FROM warehouse_orders o
                 LEFT JOIN exchanges e ON e.outbound_order_id = o.id AND e.tenant_id = o.tenant_id
                 WHERE o.id = ?
                   AND o.tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
-                """,
+                """ : adminOrderSql("timelineHeader"),
                 rs -> {
                     if (!rs.next()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Order not found");
                     Map<String, Object> m = new HashMap<>();
