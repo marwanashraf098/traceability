@@ -5,8 +5,21 @@
 ## Current state
 
 **Returns portal — editable title, returns off (exchange-only), block cheaper exchanges (ClickUp 123ru7v3z61;
-2026-12-05; MIGRATION V281; MERGED to main 2026-12-05, NOT DEPLOYED — branch `feat/portal-title-refunds-off-block-cheaper`,
-rebased on f202fad9; V281 free on main and prod (prod highest V280, checked before merge)).**
+2026-12-05; MIGRATION V281; DEPLOYED + LIVE-CHECKED 2026-12-05 — main 7e72dbb9 (fast-forward from f202fad9); V281
+applied on prod 23:36 Cairo (flyway success); ClickUp ticket closed).**
+- **Live check (2026-12-05, test20, portal slug marwan-test) — passed:** Settings: returns-off notes, exchanges switch
+  locked while returns are off, return fee greyed, refund-methods note, auto-approve note, EN / AR titles saved through
+  the save bar. Portal: custom title as heading and tab title in EN and AR (RTL OK); no Return / Exchange choice;
+  "Contact {store}" for orders that can't be exchanged, EN and AR. Block cheaper: catalogue for #1019 Oxygen (paid
+  1025) ON → no products, OFF → Liquid 749.95 / Compare 785.95 / Complete 699.95; Liquid line (paid 749.95) ON →
+  Compare only; lookup `exchangePricing.blockCheaper` present only when on. Backend: refund quote → 400
+  REFUNDS_NOT_OFFERED; lookup fees.refund=false. Not tested live: an exchange SUBMIT with block cheaper on (no item at
+  or above 1025 in test20's catalogue) — covered by PortalExchangeBlockCheaperTest.
+- **Open follow-ups (ClickUp Bugs; not fixed here):** 123ru7v46c8 — ShopifyNativeReturnsMirrorTest.z1 red on main
+  (pre-dates this ticket) — KNOWN RED until fixed, alongside ExchangeBackfillTest. 123ru7v46c9 — the shared Settings
+  toggle looks the same on and off in AR / RTL. 123ru7v46jy — with returns off the policy summary still says "start a
+  return", and REFUNDS_NOT_OFFERED shows generic copy. 123ru7v46jz — The 3p Fulfilled Snowboard is never in the exchange
+  catalogue on test20 (an older rule, not this ticket); Step 0 to decide whether it's intended.
 Commits: 0baa9ba6 (V281: `portal_title_en / _ar` ≤ 60, `portal_refunds_enabled` default true,
 `portal_exchange_block_cheaper` default false; MigrationSmokeTest / NotTracedBackfillTest bumps), 08c191dc (title),
 3b00c043 (returns off), 30a1e4d4 (block cheaper), 38e5c772 (settings GET keys only when not the default).
@@ -29,8 +42,8 @@ Commits: 0baa9ba6 (V281: `portal_title_en / _ar` ≤ 60, `portal_refunds_enabled
   base 606cbeba — pre-existing, not this branch).
 - Gaps: no store-contact field exists on tenants — the contact screen names the store only. The portal doesn't
   pre-hide cheaper same-product options (the quote blocks them with the reason).
-- Next: live check at The Snouts, then deploy (backend change → --no-cache). Prod fees rollout is env config
-  (`grep PORTAL_FEES ~/traceability/.env`) — block cheaper is visible only for those stores.
+- Prod fees rollout is env config (`grep PORTAL_FEES ~/traceability/.env`) — block cheaper is visible only for those
+  stores.
 
 **Billing E2E test tools X1–X4 (2026-12-05; NO migration; merged to main 2026-12-05, NOT deployed; branch
 `feat/billing-test-tools` deleted).** Step 0 (read-only audit) + the tools to run the billing end to end in Kashier TEST mode on prod, test
