@@ -4,6 +4,17 @@
 
 ## Current state
 
+**Returns portal — editable title, returns off (exchange-only), block cheaper exchanges (ClickUp 123ru7v3z61): Step 0
+DIAGNOSIS ONLY (2026-12-05), no code, no branch.** Findings: settings are `tenants` columns (no JSON blob) — PUT
+/tenant/portal-settings (`PortalSettingsService.update`, non-full-replace for new keys) for title + returns switch, PUT
+…/customer-fees/exchange-pricing (`CustomerFeeSettingsService.putExchangePricing`, fees-rollout only) for "costs less".
+One migration (tenants columns, defaults = today) → MigrationSmokeTest 279→280, NotTracedBackfillTest 224→225.
+"Allow exchanges" = `portal_exchanges_enabled`, but it is switched off silently by booking-off (`setPickupBooking`) and
+is per order (`exchangesForOrder`) — the at-least-one rule must cover the cascade. Exchange pricing (differences,
+blocks, catalogue) exists ONLY where `PortalFeesRollout.on`; the cheaper check must use the RAW difference (the
+same-product one is floored at 0). Defect replacement = an exchange (exchange_kind 'replacement') — unaffected, but its
+"back to refund" fallback goes away with returns off. Open questions in the Step 0 report; awaiting answers.
+
 **Billing E2E test tools X1–X4 (2026-12-05; NO migration; merged to main 2026-12-05, NOT deployed; branch
 `feat/billing-test-tools` deleted).** Step 0 (read-only audit) + the tools to run the billing end to end in Kashier TEST mode on prod, test
 tenants only. Runbook: `docs/runbooks/billing-test-mode-e2e.md`.
