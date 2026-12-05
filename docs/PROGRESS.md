@@ -5,7 +5,7 @@
 ## Current state
 
 **Super admin A3 — merchants list, platform health + founder alerts, Shopify stock sync (2026-12-05; MIGRATIONS
-V282, V283; BUILT on branch `admin-a3`, NOT MERGED — waiting for Marawan's review). ClickUp 123ru7v4683.**
+V282, V283; MERGED to main 2026-12-06, NOT DEPLOYED). ClickUp 123ru7v4683.**
 - Commits: 94e58761 (A3a), 57696a8f (A3b), c26b5288 (A3c), + docs. Full write-up: `REPORT-A3.md`; deploy:
   `docs/runbooks/admin-a3-rollout.md`.
 - **A3a** — Merchants page (activity status, per-tenant numbers, duplicate / junk hints), Signups + Demo leads tabs
@@ -20,7 +20,12 @@ V282, V283; BUILT on branch `admin-a3`, NOT MERGED — waiting for Marawan's rev
 - V281 (returns portal) merged to main first; A3 keeps V282 / V283 (no renumber, approved).
 - **After deploy:** runbook steps — flag The Snouts test + ignore_in_health in the UI, then `ADMIN_ALERTS_ENABLED=true`
   + recreate app. Check postgres is in pg_read_all_stats (else query ages / statements cover postgres's own sessions).
+- **Founder alert delivery (2026-12-06):** a notice stays pending in `admin_alert_state` (`pending_notice`,
+  `notice_sent_to`) until every active founder got it; one digest e-mail per founder per run through `MailSendLimiter`;
+  a failed send (EmailSendException) is retried next run, other founders unaffected, the job never throws.
+- Review round: JobRunr-present hatch test (h7), stock drift "as of" + stale badge (> 24 h), demo_leads policy pinned.
 - Gotcha: `@SpyBean` stubs reset after every test — re-stub in `@BeforeEach`, not `@BeforeAll`.
+
 **Billing E2E test-mode run — 2026-12-05 (part 1).** Runbook `docs/runbooks/billing-test-mode-e2e.md`, Kashier TEST
 mode on prod, test tenants only.
 - **Setup:** A 9051048a-48bc-4dc9-ba56-86bb3e89bd5d (marwan, OAuth dev store marwan-nnrumxdy), B

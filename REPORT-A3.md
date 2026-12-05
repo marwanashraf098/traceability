@@ -384,3 +384,7 @@ CONNECTION / REFUSED / UNKNOWN, sanitized reason). `MailSendLimiter` is new; it 
   doesn't use the limiter, unchanged from main.
 - Daily quota: a QUOTA failure leaves the notice pending and it is retried every 2 minutes until Resend accepts again
   (one failed SMTP attempt per founder per run; no backoff — accepted, since founder alerts are few).
+
+**Full suites after the alert rework (2c3f9a5d, merged tree, 2026-12-06):** backend 5956 tests, 2 failures —
+ExchangeBackfillTest and ShopifyNativeReturnsMirrorTest.z1 (allowed), nothing else. Frontend 330 files / 2750 tests
+green; `tsc`, `build`, `build:admin` OK. Merged to main.
