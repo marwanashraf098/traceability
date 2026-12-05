@@ -5,7 +5,10 @@
 ## Current state
 
 **Billing E2E follow-ups — Kashier refusal reason, past-due error, announcement, billing mail retry (2026-12-06; NO
-MIGRATION; branch `fix/billing-e2e-followups`, NOT MERGED, NOT DEPLOYED).** From the 2026-12-05 test-mode E2E run.
+MIGRATION; MERGED to main 2026-12-06 — 4ea5ea88 + 20833d2c (fast-forward), NOT DEPLOYED).** Billing / notifications
+suite 381 green (51 classes), frontend billing / settings 126 green. Downgrade day pinned: downgrade_at
+2026-12-07T01:00Z → "Monday 7 December" in the chargeback + decline emails and the bar (BillingNoticeDowngradeDayTest,
+billingDowngradeDay.test.tsx). From the 2026-12-05 test-mode E2E run.
 - Kashier non-2xx: ONE WARN `Kashier <op> refused status=<n> reason=<…>` (`KashierClient.refusalReason`: sanitized,
   allow-listed fields only — status / message / code / errorCode / error.* / messages — ksk_ and long key-like strings
   redacted, ≤ 200 chars; non-JSON → length only). `first_payment_failed` / `recovery_payment_failed` ledger rows carry
