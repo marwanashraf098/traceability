@@ -19,7 +19,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Super admin A3 — the admin-owned tables A3 adds (V282 admin_tenant_flags; A3b adds admin_alert_state) and the
+ * Super admin A3 — the admin-owned tables A3 adds (V282 admin_tenant_flags, V283 admin_alert_state) and the
  * pre-approved demo_leads read.
  *
  *   x1 every A3 table: RLS ENABLED + FORCED, policies only TO traced_admin.
@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @TestMethodOrder(MethodOrderer.MethodName.class)
 class AdminA3SchemaTest {
 
-    static final List<String> TABLES = List.of("admin_tenant_flags");
+    static final List<String> TABLES = List.of("admin_tenant_flags", "admin_alert_state");
 
     @Container
     static final PostgreSQLContainer<?> POSTGRES = TestPostgres.newContainer()

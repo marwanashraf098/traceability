@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { adminApi, AdminApiError, type AdminSession, type AuditEvent, type Passkey } from './api'
 import { RegisterPasskey } from './auth'
 import { passkeyErrorMessage } from './webauthn'
+import { Health } from './health'
 import { Merchants } from './merchants'
 import { RecordView, recordTitle } from './records'
 import { Search } from './search'
@@ -14,7 +15,7 @@ export interface NavItem { path: string; label: string; ready: boolean }
 export const NAV: NavItem[] = [
   { path: '/search', label: 'Search', ready: true },
   { path: '/merchants', label: 'Merchants', ready: true },
-  { path: '/health', label: 'Health', ready: false },
+  { path: '/health', label: 'Health', ready: true },
   { path: '/stock-sync', label: 'Stock sync', ready: false },
   { path: '/actions', label: 'Actions', ready: false },
   { path: '/approvals', label: 'Approvals', ready: false },
@@ -82,6 +83,7 @@ export function Shell({ email, path, navigate, onSignedOut }: {
           {isRecord ? <RecordView path={path} navigate={navigate} />
             : current.path === '/search' ? <Search navigate={navigate} />
             : current.path === '/merchants' ? <Merchants navigate={navigate} />
+            : current.path === '/health' ? <Health navigate={navigate} />
             : current.path === '/audit' ? <AuditLog />
             : current.path === '/security' ? <Security onSignedOut={onSignedOut} />
             : <ComingSoon label={current.label} />}

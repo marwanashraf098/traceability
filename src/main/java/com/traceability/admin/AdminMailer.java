@@ -50,18 +50,38 @@ public class AdminMailer {
             log.warn("admin security email not sent: recipients unreadable ({})", e.getClass().getSimpleName());
             return;
         }
-        StringBuilder body = new StringBuilder("<p>Traced admin security notice.</p><ul>");
+        send("[Traced admin] " + subject, to, "<p>Traced admin security notice.</p>", lines,
+                "<p>If this wasn't you or another founder, revoke sessions and passkeys in the admin panel.</p>");
+    }
+
+    /**
+     * A3b founder alert to EVERY active admin: the rule, the merchant's name and numbers only — never customer data, a
+     * payload or an error text. Sent on the mailer thread; the caller has already committed the alert state.
+     */
+    public void notifyAlert(String subject, List<String> lines) {
+        List<String> to;
+        try {
+            to = db.jdbc().queryForList(
+                    "SELECT email FROM admin_users WHERE disabled_at IS NULL ORDER BY created_at", String.class);
+        } catch (RuntimeException e) {
+            log.warn("admin alert email not sent: recipients unreadable ({})", e.getClass().getSimpleName());
+            return;
+        }
+        send("[Traced alert] " + subject, to, "<p>Traced platform alert.</p>", lines,
+                "<p>Details: admin panel → Health.</p>");
+    }
+
+    private void send(String fullSubject, List<String> to, String intro, List<String> lines, String outro) {
+        StringBuilder body = new StringBuilder(intro).append("<ul>");
         for (String l : lines) body.append("<li>").append(HtmlUtils.htmlEscape(l)).append("</li>");
-        body.append("<li>Time: ").append(WHEN.format(ZonedDateTime.now())).append("</li></ul>")
-            .append("<p>If this wasn't you or another founder, revoke sessions and passkeys in the admin panel.</p>");
+        body.append("<li>Time: ").append(WHEN.format(ZonedDateTime.now())).append("</li></ul>").append(outro);
         String html = body.toString();
-        String fullSubject = "[Traced admin] " + subject;
         for (String addr : to) {
             sender.execute(() -> {
                 try {
                     email.send(addr, fullSubject, html);
                 } catch (RuntimeException e) {
-                    log.warn("admin security email failed ({})", e.getClass().getSimpleName());
+                    log.warn("admin email failed ({})", e.getClass().getSimpleName());
                 }
             });
         }

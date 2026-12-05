@@ -76,7 +76,7 @@ describe('admin app', () => {
     for (const label of ['Search', 'Merchants', 'Health', 'Stock sync', 'Actions', 'Approvals', 'Support', 'Subscriptions']) {
       expect(nav).toHaveTextContent(label)
     }
-    expect(screen.getAllByText('Soon')).toHaveLength(6)
+    expect(screen.getAllByText('Soon')).toHaveLength(5)
     expect(await screen.findByText('Signed in')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('link', { name: /Actions/ }))
     expect(screen.getByRole('heading', { name: 'Actions is coming soon' })).toBeInTheDocument()

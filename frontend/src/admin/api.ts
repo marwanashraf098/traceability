@@ -74,6 +74,34 @@ export interface DemoLead {
   id: string; name?: string; email?: string; phone?: string; source: string; consented: boolean; createdAt: string
 }
 
+// A3b — Health
+export type Level = 'green' | 'amber' | 'red' | 'grey'
+export interface HealthTile { key: string; label: string; level: Level; lines: string[] }
+export interface TenantHealth {
+  tenantId: string; name: string; level: Level; unavailable?: boolean
+  shopify?: { level: Level; received15m: number; processed15m: number; received1h: number; processed1h: number;
+    failed1h: number; oldestUnprocessedMinutes?: number }
+  bosta?: { level: Level; account: boolean; keyRejected: boolean; pollNeeded: boolean; lastPolledAt?: string;
+    minutesSincePoll?: number; errors1h: number }
+  disconnectedStores?: { shopDomain: string; disconnectedAt?: string; webhooksLastHour: number }[]
+}
+export interface HealthAlert {
+  rule: string; tenantId?: string; tenantName?: string; firing: boolean; firstFiredAt: string; lastSeenAt: string
+  lastNotifiedAt?: string; resolvedAt?: string; numbers: Record<string, unknown>
+}
+export interface HealthPage {
+  asOf: string; tiles: HealthTile[]; tenants: TenantHealth[]; ignored: { tenantId: string; name: string }[]
+  alerts: HealthAlert[]; alertsEnabled: boolean
+  platform: null | {
+    db_size_bytes?: number; max_connections?: number; connections_by_state?: Record<string, number>
+    longest_active_query_seconds?: number | null; oldest_idle_in_transaction_seconds?: number | null
+    statements?: { queryid: number; calls: number; mean_ms: number; total_ms: number; query: string }[] | null
+    jobrunr?: null | { servers?: number; newest_heartbeat_age_seconds?: number | null; jobs_by_state?: Record<string, number>;
+      failed_last_15m?: number; failed_last_1h?: number; failed_last_24h?: number;
+      top_failing?: { signature: string; count: number }[] }
+  }
+}
+
 export const adminApi = {
   session: () => call<SessionInfo>('GET', '/auth/session'),
   loginPassword: (email: string, password: string) =>
@@ -106,6 +134,7 @@ export const adminApi = {
   tenantFlags: (tenantId: string) => call<TenantFlags>('GET', `/merchants/${encodeURIComponent(tenantId)}/flags`),
   updateTenantFlags: (tenantId: string, change: { isTest?: boolean; ignoreInHealth?: boolean; note?: string }) =>
     call<TenantFlags>('PUT', `/merchants/${encodeURIComponent(tenantId)}/flags`, change),
+  health: () => call<HealthPage>('GET', '/health'),
   record: (type: string, tenantId: string, id: string) =>
     call<RecordResponse>('GET',
       `/records/${encodeURIComponent(type)}/${encodeURIComponent(tenantId)}/${encodeURIComponent(id)}`),

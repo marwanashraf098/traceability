@@ -74,3 +74,102 @@ NoPublicRoleGrantsTest, AdminRecordsHttpAppUserTest and AdminSearchHatchTest, an
   This is harmless; re-flag after a reset.
 - "% barcoded" = order lines in the last 30 days that carry an allocation. "% packed in Traced" = orders shipped in the
   last 30 days that have a `pack` piece event.
+
+---
+
+## A3b — Platform health + founder alerts
+
+**Built**
+- **Hatch #19 `admin_platform_health()`** (V283), built exactly as pre-approved: `RETURNS jsonb`, plpgsql STABLE
+  SECURITY DEFINER, `SET search_path = pg_catalog, public`, owned by postgres (BYPASSRLS check in the migration),
+  `REVOKE ALL FROM PUBLIC` (+ app_user / anon / authenticated), `GRANT EXECUTE TO traced_admin` only. It returns
+  aggregates only: db size, max_connections, connections by state (client backends), longest active query age and
+  oldest idle-in-transaction age (seconds, no query text), pg_stat_statements top 10 by mean, and JobRunr data
+  (servers, newest heartbeat age, jobs by state, FAILED in 1 h / 24 h, top 5 failing signatures as class.method with no
+  arguments; `jobAsJson` is never read). Each part is in its own `BEGIN … EXCEPTION → null` block. Missing JobRunr
+  tables or a missing pg_stat_statements return null, never an error. Registered as #19 in CLAUDE.md (count now
+  "Eighteen … 16 SQL hatches … adding a twentieth") and in `docs/blueprint.md` §16.1.
+- **Per-tenant health** (`TenantHealthFacts`, runAs + RLS, read-only transaction, 5 s per tenant, through the A3a loop
+  and 60 s cache; `ignore_in_health` tenants are never read):
+  - Shopify webhooks received vs processed in the last 15 m / 1 h, failures, and oldest unprocessed. Counted through
+    the existing `processed_at` / unprocessed-partial indexes.
+  - Bosta errors in the last hour (failed `webhook_events` from bosta / bosta_poll / bosta_poll_discovery plus
+    `bosta_discovery_failures`) minus the noise list.
+  - Bosta poll staleness.
+  - Disconnected stores that are still receiving webhooks.
+- **Health page** (`GET /admin-api/health`, full session, one `health_view` audit row with counts only):
+  - Four tiles: Shopify, Bosta, Jobs, Database, each green / amber / red, or grey when the data is unknown.
+  - A needs-attention list and a founder-alerts list (firing alerts, plus alerts resolved in the last 24 h).
+  - A table of every merchant, then the database and jobs details (slowest queries under a `<details>`).
+  - Ignored merchants listed collapsed at the bottom.
+- **Founder alerts**:
+  - `FounderAlertsJob`: `@Recurring` `*/2 * * * *`, UTC, retries 0, running on the admin datasource.
+  - `FounderAlerts` evaluates the six rules from `HealthRules` against a fresh read. Thresholds are constants in
+    `HealthThresholds`.
+  - `admin_alert_state` holds one row per (rule, tenant), using a COALESCE unique index for platform rules.
+  - E-mails go to every active admin_user through the existing `AdminMailer` → `EmailGateway`: once on fire, every
+    2 h while firing, once on resolve.
+  - An e-mail carries the rule, status, merchant name and numbers. It never includes a shop domain, payload or error
+    text.
+  - An alert never resolves on missing data. An unreadable tenant or platform part leaves its row alone. An alert on a
+    tenant newly flagged ignore_in_health resolves quietly.
+  - Kill switch: `ADMIN_ALERTS_ENABLED` (default false). When it is off, the job does nothing.
+
+**Files**
+- `V283__admin_a3_platform_health.sql`
+- `admin/platform/{HealthThresholds, BostaErrorNoise, TenantHealthFacts, HealthRules, PlatformHealthService, FounderAlerts, FounderAlertsJob, AdminHealthController}.java`
+- `AdminMailer.notifyAlert` (a refactor of the private send; `notifyAllAdmins` is unchanged)
+- `application.yml` `traced.admin.alerts.enabled`
+- Frontend: `health.tsx`, `api.ts` (health types), `shell.tsx` (Health nav ready)
+
+**Grants**
+- EXECUTE on hatch #19 to traced_admin.
+- `admin_alert_state`: SELECT / INSERT / UPDATE to traced_admin only, with RLS + FORCE and a traced_admin-only policy.
+- Nothing else.
+
+**Deviations**
+1. The hatch has one extra key, `jobrunr.failed_last_15m`, inside the pre-approved JobRunr block. The alert rule
+   "FAILED jobs > 10 in 15 min" needs it, and it is the same aggregate as the 1 h / 24 h counts.
+2. JobRunr's timestamp columns hold UTC wall time, so the hatch compares them with `now() AT TIME ZONE 'UTC'`.
+   Comparing with `now()` would be off by the session's offset (2 h in Cairo). `h4` pins this.
+3. No Bosta noise list existed in the code, so I created one: `admin.platform.BostaErrorNoise` (rate limit / 429 / too
+   many requests / not found / 404 / duplicate), as the spec allowed.
+4. A "stale Bosta poll" applies only to a tenant that needs polling: an active account whose key isn't known bad
+   (`BostaKeyHealth.knownBadSql`) and which has a non-terminal Bosta shipment. Its age is the newest
+   `shipments.last_polled_at` among those shipments. The status poll skips every other tenant, so for them "stale"
+   would be noise.
+5. "Disconnected store still receiving" leaves out compliance / uninstall / scopes topics and the first 5 min after the
+   disconnect, because Shopify sends those after any disconnect.
+6. The owner of hatch #19 needs `pg_read_all_stats` to see other roles' query ages and statements. On Supabase,
+   postgres can't grant that to traced_admin, so the hatch is the only way the panel reads them. The migration prints a
+   NOTICE if postgres itself isn't a member; the parts then cover postgres's own sessions only, without failing. The
+   runbook has the check.
+
+**Tests added**
+- `AdminPlatformHealthHatchTest` (6): function shape; EXECUTE traced_admin only (42501 for app_user); key allowlist at
+  every level; a missing JobRunr table → null; UTC wall time from a Cairo session; signatures cut, arguments never
+  returned; traced_admin can call it; statements entry allowlist.
+  - Revert checks: EXECUTE also granted to app_user → h2 red; argument list kept → h4 red; `now()` instead of UTC → h4
+    red. Removing only the `to_regclass` guard stayed green: the part's own `EXCEPTION → null` block already returns
+    null. A second mutation (guard AND exception block removed) is in the A3c revert run below.
+- `HealthRulesTest` (12): each rule at its threshold edge; unknown → no firing (reported as unknown); the noise SQL; the
+  e-mail lines.
+  - Revert checks: stall compared to the watch level → w2 red; connections ≥ 60 % → c1 red; Bosta rule fires when no
+    poll is needed → b3 red (plus six others, whose fixtures then also fire it).
+- `AdminHealthHttpAppUserTest` (7): the whole app as app_user, admin pool as traced_admin, alerts on.
+  - The page: tiles, per-tenant numbers, noise left out, disconnected store with topics and grace left out, an ignored
+    tenant never read, a broken tenant "unavailable", platform keys allowlisted, one audit row.
+  - The alerts: fire + e-mail with no shop domain, payload or error text; quiet while firing; re-notify after 2 h;
+    resolve once; an unknown tenant kept open; an ignored tenant resolved quietly; kill switch (-1, no row, no
+    e-mail); app_user 42501 on `admin_alert_state`.
+  - Revert checks: ignore skip removed → a0, a1, a4 red; re-notify interval removed → a2, a3, a4 red; unknown-tenant
+    guard removed → a4 red; kill switch ignored → a5 red.
+- Frontend `health.test.tsx` (1): tiles + levels, needs-attention items, alerts (numbers without thresholds, firing /
+  resolved), ignored collapsed, database / jobs block.
+
+**Existing tests changed**
+- `MigrationSmokeTest` 280 → 281 and `NotTracedBackfillTest` 225 → 226 (pre-approved).
+- `AdminA3SchemaTest` (A3a's, my own): `admin_alert_state` added to its table list.
+- `adminApp.test.tsx` 'Soon' count 6 → 5 (approved).
+- **`BazarSellersTest.noNewSecurityDefinerHatch`**: `admin_platform_health` added to the definer allowlist with a #19
+  comment. You approved this in this session.

@@ -627,7 +627,9 @@ class BazarSellersTest {
             "check_demo_rate_limit", "upgrade_custom_app_to_oauth", "resolve_tenant_by_portal_slug",
             "resolve_scan_pairing", "purge_onboarding_artifacts",
             // Hatch #18 (V269, super admin A2a, approved 2026-12-02): EXECUTE traced_admin only.
-            "admin_resolve", "admin_tenant_list");
+            "admin_resolve", "admin_tenant_list",
+            // Hatch #19 (V283, super admin A3b platform health, pre-approved 2026-12-05): EXECUTE traced_admin only.
+            "admin_platform_health");
         // app_user can set a PIN under RLS (the first-open screen needs no hatch).
         assertThat(jdbc.queryForObject("SELECT has_column_privilege('app_user', 'users', 'pin_code', 'UPDATE')",
             Boolean.class)).isTrue();

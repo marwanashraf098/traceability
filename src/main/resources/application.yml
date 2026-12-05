@@ -319,6 +319,10 @@ traced:
     audit-pepper: ${ADMIN_AUDIT_PEPPER:}
     search:
       per-minute: ${ADMIN_SEARCH_PER_MINUTE:60}
+    # A3b: founder alerts (admin.platform.FounderAlertsJob, every 2 min). Kill switch, default OFF: nothing is evaluated
+    # or emailed until ops sets ADMIN_ALERTS_ENABLED=true (docs/runbooks/admin-a3-rollout.md).
+    alerts:
+      enabled: ${ADMIN_ALERTS_ENABLED:false}
   # Shopify Main-location reconciler ("check-up", V201) — R1 is REPORT-ONLY: reads Shopify, records differences on
   # main_reconcile_runs / main_reconcile_diffs and Part 1's would-be subtracts; never writes to Shopify. report-only
   # must stay true (false refuses to start — write mode is R2). shops: comma-separated shop domains, empty = every store.
