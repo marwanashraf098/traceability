@@ -310,3 +310,12 @@ guard test are green.
      (`r:traced_admin`).
    - Revert checks: `TO traced_admin, app_user` → x4 red (before this round it stayed green, so the assertion was
      tightened); `FOR ALL` → x4 red.
+
+**Full suites after the review round (a921c142, 2026-12-05/06):**
+- Backend: `mvn -o clean test` ran 5926 tests with 5 failures.
+  - ExchangeBackfillTest and ShopifyNativeReturnsMirrorTest.z1: allowed.
+  - GenericG3IsolationGoldenTest g1 / g2: ran in the 23:00–midnight Cairo window CLAUDE.md lists. Green when rerun
+    alone after midnight (3 / 3).
+  - PortalOnDemandLookupTest.e1: the known class-level race. Green when rerun alone (27 / 27).
+  - MigrationVersionGuardTest: green.
+- Frontend: 328 files / 2746 tests green; `tsc`, `build` and `build:admin` OK.
