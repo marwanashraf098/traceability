@@ -4,8 +4,12 @@
 
 ## Current state
 
-**Super admin A2b — record detail views (2026-12-05; NO MIGRATION; MERGED 2026-12-05, NOT DEPLOYED — branch
-`feat/admin-a2b-detail-views`, worktree ~/Documents/traceability-a2b, from origin/main 606cbeba).** Approved by Marawan; z1 accepted as pre-existing (separate bug). Commits: 8a1139e9
+**Super admin A2b — record detail views (2026-12-05; NO MIGRATION; DEPLOYED 2026-12-05 ~20:55 Cairo — main bf59f347;
+branch `feat/admin-a2b-detail-views` deleted after merge).**
+- **Prod (2026-12-05, verified by Marawan):** app + JobRunr healthy, webhooks flowing; AWB 445040939 → shipment view,
+  why-stuck box and order link work; 2 `view` audit rows, no PII.
+- **Follow-up for A3:** record pages show "Search" as the page title (shell header) — should show the record type.
+- Build notes: approved by Marawan; ShopifyNativeReturnsMirrorTest.z1 accepted as pre-existing (separate bug). Commits: 8a1139e9
 (pure move: OrderController.detail()/timeline() → OrderDetailService), ee996846 (backend), d4a058a8 (frontend), + docs.
 `GET /admin-api/records/{type}/{tenantId}/{id}` (full session) → `admin.records` (AdminRecordsService / AdminRecordReads /
 WhyStuck): order, piece, AWB (shipment / unlinked delivery), merchant 360; return_request / exchange open their order,
