@@ -4,6 +4,7 @@ import type {
 } from '../../../api'
 import { PortalFont, portalFontOrDefault } from '../../../portal/fonts'
 import { PriceMode, priceModeOf } from './policySummary'
+import { cleanPortalTitle } from '../../../portal/title'
 
 /**
  * Settings → Returns portal, redesign Pass B — ONE "Save changes" for the whole tab.
@@ -38,6 +39,9 @@ export interface PortalDraft {
   font: PortalFont
   refundMethods: string[]
   requirePhotos: boolean
+  /** V281 — the portal title per language, as typed ('' = the default). */
+  titleEn: string
+  titleAr: string
 }
 
 export interface PricingDraft {
@@ -131,6 +135,8 @@ export function portalDraftOf(s: PortalSettings): PortalDraft {
     font: portalFontOrDefault(s.font),
     refundMethods: s.refundMethods ?? [],
     requirePhotos: !!s.requirePhotos,
+    titleEn: s.titleEn ?? '',
+    titleAr: s.titleAr ?? '',
   }
 }
 
@@ -246,13 +252,21 @@ export function portalBody(saved: PortalSettings, d: PortalDraft): PortalSetting
     ...(d.font !== portalFontOrDefault(saved.font) ? { font: d.font } : {}),
     ...(!sameMethods(d.refundMethods, saved.refundMethods ?? []) ? { refundMethods: orderedMethods(d.refundMethods) } : {}),
     ...(d.requirePhotos !== !!saved.requirePhotos ? { requirePhotos: d.requirePhotos } : {}),
+    ...(titleEdited(d.titleEn, saved.titleEn) ? { titleEn: cleanPortalTitle(d.titleEn) } : {}),
+    ...(titleEdited(d.titleAr, saved.titleAr) ? { titleAr: cleanPortalTitle(d.titleAr) } : {}),
   }
+}
+
+/** V281 — a title is edited when its cleaned form differs from the saved one (spaces alone never are). */
+export function titleEdited(draft: string, saved: string | null | undefined): boolean {
+  return cleanPortalTitle(draft) !== cleanPortalTitle(saved)
 }
 
 // ── what's edited ───────────────────────────────────────────────────────────────
 
 export type PortalField = 'slug' | 'enabled' | 'autoApprove' | 'returnWindowDays' | 'logoUrl' | 'brandColor' | 'policyText'
   | 'returnLocationId' | 'pickupBooking' | 'exchangesEnabled' | 'font' | 'refundMethods' | 'requirePhotos'
+  | 'titleEn' | 'titleAr'
 
 export type PricingKey = 'pricing.swapTo' | 'pricing.freeSwaps' | 'pricing.sameProductRefunds' | 'pricing.priceMode'
 
@@ -277,6 +291,8 @@ export function portalEdited(saved: PortalSettings, d: PortalDraft): PortalField
   if (d.font !== portalFontOrDefault(saved.font)) out.push('font')
   if (!sameMethods(d.refundMethods, saved.refundMethods ?? [])) out.push('refundMethods')
   if (d.requirePhotos !== !!saved.requirePhotos) out.push('requirePhotos')
+  if (titleEdited(d.titleEn, saved.titleEn)) out.push('titleEn')
+  if (titleEdited(d.titleAr, saved.titleAr)) out.push('titleAr')
   return out
 }
 

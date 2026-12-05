@@ -159,6 +159,7 @@ public class PortalService {
                 "SELECT name, customer_return_window_days, portal_auto_approve, " +
                 "       portal_logo_url, portal_brand_color, portal_policy_text, portal_pickup_booking, " +
                 "       portal_exchanges_enabled, portal_font, portal_refund_methods, portal_require_photos, " +
+                "       portal_title_en, portal_title_ar, " +
                 "       (SELECT a.sha256 FROM portal_assets a " +
                 "        WHERE a.id = tenants.portal_logo_asset_id AND a.tenant_id = tenants.id) AS logo_sha256 " +
                 "FROM tenants WHERE id = ?", tenantId);
@@ -192,6 +193,10 @@ public class PortalService {
             // Non-Bosta couriers G4a: present only when the store accepts returns for orders shipped with
             // other couriers AND has shipped with one (absent otherwise — a Bosta-only store's config is unchanged).
             if (GenericPortalReturns.offersOtherCouriers(jdbc, tenantId)) body.put("otherCouriers", true);
+            // V281: the step-1 heading per language — each key present only when the store set it (absent = the
+            // portal's default for that language), so every other config is unchanged.
+            if (t.get("portal_title_en") != null) body.put("titleEn", t.get("portal_title_en"));
+            if (t.get("portal_title_ar") != null) body.put("titleAr", t.get("portal_title_ar"));
             return body;
         })));
     }

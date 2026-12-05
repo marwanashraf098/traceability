@@ -4712,6 +4712,9 @@ export interface PortalSettings {
   refundMethods?: string[]
   /** P3 — customers must add 1–3 photos per item. */
   requirePhotos?: boolean
+  /** V281 — the portal's heading per language (null = the portal's default). */
+  titleEn?: string | null
+  titleAr?: string | null
 }
 
 export interface PortalLogoInfo {
@@ -4731,8 +4734,11 @@ export interface PortalLogoInfo {
  */
 export type PortalSettingsInput =
   Omit<PortalSettings, 'pickupBooking' | 'portalPickupBooking' | 'returnLocationName' | 'bostaConnected'
-    | 'exchangesEnabled' | 'exchangesSince' | 'font' | 'storeName' | 'logo' | 'refundMethods' | 'requirePhotos'>
-  & { pickupBooking?: boolean; exchangesEnabled?: boolean; font?: string; refundMethods?: string[]; requirePhotos?: boolean }
+    | 'exchangesEnabled' | 'exchangesSince' | 'font' | 'storeName' | 'logo' | 'refundMethods' | 'requirePhotos'
+    | 'titleEn' | 'titleAr'>
+  & { pickupBooking?: boolean; exchangesEnabled?: boolean; font?: string; refundMethods?: string[]; requirePhotos?: boolean
+    /** V281 — sent only when changed; '' clears it. */
+    titleEn?: string; titleAr?: string }
 
 export interface BostaReturnLocation {
   id: string

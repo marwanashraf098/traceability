@@ -6,6 +6,7 @@ import {
 } from '../../api'
 import { Button, cn, useToast } from '../../components/ui'
 import { palette } from '../../portal/brand'
+import { portalTitle } from '../../portal/title'
 import { SavesRightAway } from './portal/ui'
 import {
   PORTAL_FONTS, PortalFont, DEFAULT_PORTAL_FONT, fontLabel, fontStack, fontVars, loadPortalFont, loadPortalFontRegular,
@@ -318,7 +319,7 @@ export function FontPicker({ value, onChange }: { value: PortalFont; onChange: (
  * with an EN / عربي switch (redesign Pass A; it starts in the app's language). The colour goes through the live
  * portal's own palette() — what the merchant sees is what customers get.
  */
-export function PortalPreview({ font, brandColor, logoSrc, storeName, windowDays }: {
+export function PortalPreview({ font, brandColor, logoSrc, storeName, windowDays, titles, refundsOn }: {
   font: PortalFont
   brandColor: string | null
   /** Uploaded logo object URL, else a valid Shopify link, else null (wordmark). */
@@ -326,6 +327,10 @@ export function PortalPreview({ font, brandColor, logoSrc, storeName, windowDays
   storeName: string
   /** The return window being edited; null hides the note while the field isn't a valid number. */
   windowDays?: number | null
+  /** V281 — the portal title being edited, per language. */
+  titles?: { titleEn?: string | null; titleAr?: string | null }
+  /** V281 — off: the default heading is the exchange one. */
+  refundsOn?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const [lang, setLang] = useState<'en' | 'ar'>(i18n.language === 'ar' ? 'ar' : 'en')
@@ -355,7 +360,7 @@ export function PortalPreview({ font, brandColor, logoSrc, storeName, windowDays
           ))}
         </div>
       </div>
-      <MiniPortal key={lang} lang={lang} style={style} logoSrc={logoSrc} storeName={storeName} windowDays={windowDays ?? null}
+      <MiniPortal key={lang} lang={lang} style={style} logoSrc={logoSrc} storeName={storeName} windowDays={windowDays ?? null} titles={titles} refundsOn={refundsOn}
         label={t(lang === 'en' ? 'settings.portal.branding.previewEn' : 'settings.portal.branding.previewAr')} />
       <p className="text-small text-muted">{t('settings.portal.branding.previewNote')}</p>
     </aside>
@@ -369,8 +374,9 @@ function windowNote(copy: typeof portalEn, days: number): string {
   return template.replace('{{count}}', String(days))
 }
 
-function MiniPortal({ lang, style, logoSrc, storeName, label, windowDays }: {
+function MiniPortal({ lang, style, logoSrc, storeName, label, windowDays, titles, refundsOn = true }: {
   lang: 'en' | 'ar'; style: CSSProperties; logoSrc: string | null; storeName: string; label: string; windowDays: number | null
+  titles?: { titleEn?: string | null; titleAr?: string | null }; refundsOn?: boolean
 }) {
   const copy = lang === 'ar' ? portalAr : portalEn
   const semibold = { fontWeight: 'var(--pp-w600, 600)' } as CSSProperties
@@ -390,7 +396,9 @@ function MiniPortal({ lang, style, logoSrc, storeName, label, windowDays }: {
           fontFamily: lang === 'ar' ? "'Geist Variable', sans-serif" : undefined }}>{copy.common.switchTo}</span>
       </div>
       <div className="p-4 flex flex-col gap-2.5 text-[#141821]">
-        <p className="text-[20px] font-bold leading-tight m-0">{copy.p1.title}</p>
+        <p className="text-[20px] font-bold leading-tight m-0" dir="auto" data-testid={`preview-${lang}-title`}>
+          {portalTitle(titles, lang, refundsOn ? copy.p1.title : ((copy.p1 as Record<string, string>).titleExchangeOnly ?? copy.p1.title))}
+        </p>
         <p className="text-[13px] leading-normal text-[#5B6270] m-0">{copy.p1.intro}</p>
         <span className="text-[13px] mt-1" style={semibold}>{copy.p1.orderLabel}</span>
         <span className="h-[38px] rounded-lg border border-[#CDD3DC] bg-white px-3 flex items-center text-[14px] text-[#8A8F98]">

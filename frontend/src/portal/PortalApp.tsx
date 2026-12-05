@@ -11,6 +11,7 @@ import {
   refundHint,
 } from './refund'
 import { applyDocumentLanguage, PortalLang, saveLanguage } from './i18n'
+import { cleanPortalTitle, portalTitle } from './title'
 import LinePhotos, { LinePhotoError, PhotoTile } from './LinePhotos'
 import { MAX_PHOTOS_PER_LINE, PhotoPrepError, preparePhoto, uploadPhoto } from './photos'
 
@@ -47,6 +48,9 @@ export const LINE_MAX = 250
 export const SHORT_MAX = 20
 // Same rule as PortalService.EMAIL on the backend.
 export const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
+
+/** portal.html's <title> — the browser tab's text when the store set no title. */
+const PAGE_TITLE = 'Returns'
 
 type Step = 'start' | 'items' | 'variant' | 'refund' | 'details' | 'sent'
 type Mode = 'refund' | 'exchange'
@@ -271,6 +275,9 @@ export default function PortalApp({ slug }: { slug: string | null }) {
   const firstRender = useRef(true)
 
   useEffect(() => { applyDocumentLanguage(lang) }, [lang])
+  // V281: the browser tab shows the store's title in the active language, else the page's own "Returns".
+  const ownTitle = cleanPortalTitle(lang === 'ar' ? config?.titleAr : config?.titleEn)
+  useEffect(() => { document.title = ownTitle || PAGE_TITLE }, [ownTitle])
 
   const loadConfig = useCallback(async () => {
     if (!slug) return
@@ -1738,7 +1745,9 @@ export default function PortalApp({ slug }: { slug: string | null }) {
   return (
     <Shell style={rootStyle} header={header()}>
       <div className="pp-intro">
-        <h1 className="pp-h1" tabIndex={-1} ref={headingRef}>{t('p1.title')}</h1>
+        <h1 className="pp-h1" tabIndex={-1} ref={headingRef} dir="auto" data-testid="portal-title">
+          <bdi>{portalTitle(config, lang, t('p1.title'))}</bdi>
+        </h1>
         <p className="pp-lead">{t('p1.intro')}</p>
       </div>
 

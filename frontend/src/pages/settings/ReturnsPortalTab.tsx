@@ -238,7 +238,11 @@ export default function ReturnsPortalTab() {
         windowDays={windowDays}
         errors={errors}
         edited={{ logoUrl: has('portal.logoUrl'), font: has('portal.font'), brandColor: has('portal.brandColor'),
-          policyText: has('portal.policyText') }}
+          policyText: has('portal.policyText'), titleEn: has('portal.titleEn'), titleAr: has('portal.titleAr') }}
+        titleEn={d.titleEn}
+        titleAr={d.titleAr}
+        onTitleEn={v => { setPortal({ titleEn: v }); clearFieldError('titleEn') }}
+        onTitleAr={v => { setPortal({ titleAr: v }); clearFieldError('titleAr') }}
       />
 
       <SaveBar count={s.edited.length} saving={s.saving} failure={s.failure} blocked={s.clientErrors.length > 0}
@@ -250,5 +254,5 @@ export default function ReturnsPortalTab() {
 
 function isFieldError(k: string): k is PortalFieldError {
   return ['slug', 'returnWindowDays', 'logoUrl', 'brandColor', 'policyText', 'returnLocationId', 'pickupBooking',
-    'exchangesEnabled', 'font', 'refundMethods'].includes(k)
+    'exchangesEnabled', 'font', 'refundMethods', 'titleEn', 'titleAr'].includes(k)
 }

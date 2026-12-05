@@ -3269,7 +3269,9 @@
         "EXCHANGES_NEEDS_BOSTA": "Connect Bosta first.",
         "EXCHANGES_NEEDS_RETURN_LOCATION": "Choose where returns go back to and save first.",
         "EXCHANGES_NEEDS_BOOKING": "Turn on \"Book Bosta pickups when I approve\" and save first.",
-        "FONT": "Choose one of the listed fonts."
+        "FONT": "Choose one of the listed fonts.",
+        "TITLE_FORMAT": "Use one line of plain text.",
+        "TITLE_LENGTH": "Use at most 60 characters."
       },
       "returnLocation": {
         "label": "Returns go back to",
@@ -3552,6 +3554,12 @@
         "body_other": "You have {{count}} unsaved changes on this page. If you leave now, they're lost.",
         "stay": "Stay on this page",
         "leave": "Leave without saving"
+      },
+      "title": {
+        "label": "Portal title",
+        "help": "The heading customers see first. Leave it empty to use the default.",
+        "en": "English",
+        "ar": "Arabic"
       }
     },
     "pickPack": {

@@ -49,11 +49,22 @@ public class PortalSettingsService {
      * leaves them as they are.
      * font (P1, V159): one of {@link #FONTS}. Not full-replace — absent leaves it as it is. The
      * uploaded logo has its own endpoints (PortalLogoService) and is never touched here.
+     * titleEn / titleAr (V281): the portal's step-1 heading per language. Not full-replace — absent (null) leaves it
+     * as it is; "" (or only spaces) clears it (the portal then shows that language's default). See {@link #cleanTitle}.
      */
     public record Settings(String slug, Boolean enabled, Boolean autoApprove, Integer returnWindowDays,
                            String logoUrl, String brandColor, String policyText, String returnLocationId,
                            Boolean pickupBooking, Boolean exchangesEnabled, String font,
-                           List<String> refundMethods, Boolean requirePhotos) {
+                           List<String> refundMethods, Boolean requirePhotos, String titleEn, String titleAr) {
+        /** The P3 shape (no portal title — V281): leaves the saved titles as they are. */
+        public Settings(String slug, Boolean enabled, Boolean autoApprove, Integer returnWindowDays,
+                        String logoUrl, String brandColor, String policyText, String returnLocationId,
+                        Boolean pickupBooking, Boolean exchangesEnabled, String font, List<String> refundMethods,
+                        Boolean requirePhotos) {
+            this(slug, enabled, autoApprove, returnWindowDays, logoUrl, brandColor, policyText, returnLocationId,
+                pickupBooking, exchangesEnabled, font, refundMethods, requirePhotos, null, null);
+        }
+
         /** The P2 shape (no photo switch — P3): leaves it as it is. */
         public Settings(String slug, Boolean enabled, Boolean autoApprove, Integer returnWindowDays,
                         String logoUrl, String brandColor, String policyText, String returnLocationId,
@@ -132,7 +143,7 @@ public class PortalSettingsService {
             "SELECT portal_slug, portal_enabled, portal_auto_approve, customer_return_window_days, " +
             "       portal_logo_url, portal_brand_color, portal_policy_text, portal_pickup_booking, " +
             "       portal_exchanges_enabled, portal_exchanges_since, portal_font, portal_logo_asset_id, name, " +
-            "       portal_refund_methods, portal_require_photos " +
+            "       portal_refund_methods, portal_require_photos, portal_title_en, portal_title_ar " +
             "FROM tenants WHERE id = ?", tenantId);
         Map<String, Object> location = jdbc.queryForList(
             "SELECT return_business_location_id, return_business_location_name FROM courier_accounts " +
@@ -165,6 +176,9 @@ public class PortalSettingsService {
         body.put("refundMethods", textArray(t.get("portal_refund_methods")));
         body.put("requirePhotos", Boolean.TRUE.equals(t.get("portal_require_photos")));
         body.put("logo", uploadedLogo(tenantId, (UUID) t.get("portal_logo_asset_id"), (String) t.get("portal_slug")));
+        // V281: the portal title per language (null = the portal's default heading).
+        body.put("titleEn", t.get("portal_title_en"));
+        body.put("titleAr", t.get("portal_title_ar"));
         return body;
     }
 
@@ -216,6 +230,8 @@ public class PortalSettingsService {
         if (font != null && !FONTS.contains(font)) {
             throw bad("font", "FONT", "Choose one of the listed fonts.");
         }
+        String titleEn = cleanTitle(s.titleEn(), "titleEn");
+        String titleAr = cleanTitle(s.titleAr(), "titleAr");
         String policyText = s.policyText() == null || s.policyText().isBlank() ? null : s.policyText();
         if (policyText != null && policyText.length() > POLICY_MAX) {
             throw bad("policyText", "POLICY_LENGTH", "The return policy can be at most " + POLICY_MAX + " characters.");
@@ -243,6 +259,9 @@ public class PortalSettingsService {
             jdbc.update("UPDATE tenants SET portal_refund_methods = ?::text[] WHERE id = ?",
                 refundMethods.toArray(new String[0]), tenantId);
         }
+        // V281: the portal title — not full-replace; absent leaves it, "" clears it (stored NULL).
+        if (titleEn != null) jdbc.update("UPDATE tenants SET portal_title_en = NULLIF(?, '') WHERE id = ?", titleEn, tenantId);
+        if (titleAr != null) jdbc.update("UPDATE tenants SET portal_title_ar = NULLIF(?, '') WHERE id = ?", titleAr, tenantId);
         // P3: "Require photos" — not full-replace; absent leaves it as it is.
         if (s.requirePhotos() != null) {
             jdbc.update("UPDATE tenants SET portal_require_photos = ? WHERE id = ?", s.requirePhotos(), tenantId);
@@ -282,6 +301,33 @@ public class PortalSettingsService {
                 m.put("url", slug == null ? null : PortalLogoService.publicUrl(slug, rs.getString("sha256")));
                 return m;
             }, tenantId, assetId).stream().findFirst().orElse(null);
+    }
+
+    /** V281: the longest portal title, per language (also tenants_portal_title_*_length). */
+    public static final int TITLE_MAX = 60;
+
+    /**
+     * V281 — a portal title as the merchant typed it, made plain: null = not sent (keep the saved one); "" = clear it;
+     * else trimmed with every run of whitespace collapsed to one space, at most {@link #TITLE_MAX} characters (code
+     * points, as Postgres char_length counts). Line breaks, control characters and bidi embedding / override / isolate
+     * marks are refused (400 TITLE_FORMAT) — a heading is one line of plain text; it is only ever rendered as React
+     * text, never as HTML. Arabic joiners (ZWJ / ZWNJ) are kept.
+     */
+    static String cleanTitle(String raw, String field) {
+        if (raw == null) return null;
+        for (int i = 0; i < raw.length(); ) {
+            int cp = raw.codePointAt(i);
+            boolean bidi = (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069);
+            if (Character.isISOControl(cp) || cp == 0x2028 || cp == 0x2029 || bidi) {
+                throw bad(field, "TITLE_FORMAT", "The title must be one line of plain text.");
+            }
+            i += Character.charCount(cp);
+        }
+        String clean = raw.replaceAll("(?U)\\s+", " ").strip();
+        if (clean.codePointCount(0, clean.length()) > TITLE_MAX) {
+            throw bad(field, "TITLE_LENGTH", "The title can be at most " + TITLE_MAX + " characters.");
+        }
+        return clean;
     }
 
     /**

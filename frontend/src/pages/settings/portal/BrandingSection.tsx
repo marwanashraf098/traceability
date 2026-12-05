@@ -5,6 +5,9 @@ import { Input, cn } from '../../../components/ui'
 import type { PortalFont } from '../../../portal/fonts'
 import { FontPicker, LogoUploader, PortalPreview } from '../PortalBranding'
 import { brandColourNote, policyWindowMismatch } from './portalChecks'
+import { PORTAL_TITLE_MAX, titleHasBadCharacters, titleLength } from '../../../portal/title'
+import portalEn from '../../../portal/locales/en.json'
+import portalAr from '../../../portal/locales/ar.json'
 import { EditedTag, SectionCard } from './ui'
 
 export const LOGO_PREFIX = 'https://cdn.shopify.com/'
@@ -22,7 +25,7 @@ export function isValidLogoUrl(url: string): boolean {
   }
 }
 
-type Errors = Partial<Record<'logoUrl' | 'font' | 'brandColor' | 'policyText', string>>
+type Errors = Partial<Record<'logoUrl' | 'font' | 'brandColor' | 'policyText' | 'titleEn' | 'titleAr', string>>
 
 /**
  * Branding & policy — the logo (saves on upload / remove, as before) and the Shopify Files link kept for stores that
@@ -32,7 +35,7 @@ type Errors = Partial<Record<'logoUrl' | 'font' | 'brandColor' | 'policyText', s
  */
 export default function BrandingSection({
   saved, uploadedLogoUrl, onLogoSaved, logoUrl, onLogoUrl, font, onFont, brandColor, onBrandColor, policyText, onPolicyText,
-  windowDays, errors, edited,
+  windowDays, errors, edited, titleEn, titleAr, onTitleEn, onTitleAr, refundsOn = true,
 }: {
   saved: PortalSettings
   uploadedLogoUrl: string | null
@@ -47,7 +50,14 @@ export default function BrandingSection({
   onPolicyText: (v: string) => void
   windowDays: number | null
   errors: Errors
-  edited: { logoUrl: boolean; font: boolean; brandColor: boolean; policyText: boolean }
+  edited: { logoUrl: boolean; font: boolean; brandColor: boolean; policyText: boolean; titleEn?: boolean; titleAr?: boolean }
+  /** V281 — the portal title per language, as typed ('' = the default heading). */
+  titleEn: string
+  titleAr: string
+  onTitleEn: (v: string) => void
+  onTitleAr: (v: string) => void
+  /** V281 — "Allow returns" in the draft: off → the default heading is the exchange one. */
+  refundsOn?: boolean
 }) {
   const { t } = useTranslation()
   const logo = logoUrl.trim()
@@ -60,6 +70,8 @@ export default function BrandingSection({
       description={t('settings.portal.sections.branding.description')}>
       <div className="grid xl:grid-cols-[minmax(0,1fr)_360px]">
         <div className="divide-y divide-line min-w-0 xl:border-e border-line">
+          <PortalTitleFields titleEn={titleEn} titleAr={titleAr} onTitleEn={onTitleEn} onTitleAr={onTitleAr}
+            errors={errors} edited={edited} refundsOn={refundsOn} />
           <div className="px-6 py-5 space-y-2">
             <LogoUploader settings={saved} logoUrl={uploadedLogoUrl} onChange={onLogoSaved} />
             {/* The Shopify Files link (V103) — kept for stores already using it; an upload wins. */}
@@ -191,9 +203,69 @@ export default function BrandingSection({
             logoSrc={saved.logo ? uploadedLogoUrl : isValidLogoUrl(logo) ? logo : null}
             storeName={saved.storeName ?? ''}
             windowDays={windowDays}
+            titles={{ titleEn, titleAr }}
+            refundsOn={refundsOn}
           />
         </div>
       </div>
     </SectionCard>
+  )
+}
+
+/** The portal's own default heading for a language ("Start a return", or "Start an exchange" while returns are off). */
+export function defaultPortalHeading(lang: 'en' | 'ar', refundsOn: boolean): string {
+  const p1 = (lang === 'ar' ? portalAr : portalEn).p1 as Record<string, string>
+  return refundsOn ? p1.title : (p1.titleExchangeOnly ?? p1.title)
+}
+
+/**
+ * V281 — "Portal title": one plain-text line per language (≤ 60 characters), empty = the portal's default heading for
+ * that language (shown as the placeholder). Two client-side hints mirror the backend's TITLE_LENGTH / TITLE_FORMAT.
+ */
+function PortalTitleFields({ titleEn, titleAr, onTitleEn, onTitleAr, errors, edited, refundsOn }: {
+  titleEn: string; titleAr: string; onTitleEn: (v: string) => void; onTitleAr: (v: string) => void
+  errors: Errors; edited: { titleEn?: boolean; titleAr?: boolean }; refundsOn: boolean
+}) {
+  const { t } = useTranslation()
+  const rows: { lang: 'en' | 'ar'; value: string; on: (v: string) => void; key: 'titleEn' | 'titleAr' }[] = [
+    { lang: 'en', value: titleEn, on: onTitleEn, key: 'titleEn' },
+    { lang: 'ar', value: titleAr, on: onTitleAr, key: 'titleAr' },
+  ]
+  return (
+    <div className="px-6 py-5 space-y-4" role="group" aria-labelledby="portal-title-heading" data-testid="portal-title-settings">
+      <div>
+        <h4 id="portal-title-heading" className="text-body font-semibold text-primary">{t('settings.portal.title.label')}</h4>
+        <p className="text-small text-muted mt-1">{t('settings.portal.title.help')}</p>
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2">
+        {rows.map(r => {
+          const id = `portal-${r.key}`
+          const len = titleLength(r.value)
+          const tooLong = len > PORTAL_TITLE_MAX
+          const badChars = titleHasBadCharacters(r.value)
+          const err = errors[r.key] ?? (tooLong ? t('settings.portal.errors.TITLE_LENGTH') : badChars ? t('settings.portal.errors.TITLE_FORMAT') : undefined)
+          return (
+            <div key={r.key} className="space-y-1.5">
+              <div className="flex items-center">
+                <label htmlFor={id} className="text-small font-medium text-primary block">
+                  {t(r.lang === 'en' ? 'settings.portal.title.en' : 'settings.portal.title.ar')}
+                </label>
+                {edited[r.key] && <EditedTag />}
+              </div>
+              <Input id={id} type="text" dir="auto" lang={r.lang} value={r.value} data-testid={id}
+                placeholder={defaultPortalHeading(r.lang, refundsOn)}
+                invalid={!!err} aria-invalid={!!err} aria-describedby={`${id}-count`}
+                onChange={e => r.on(e.target.value)} />
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-small text-critical" role={err ? 'alert' : undefined} data-testid={`error-${r.key}`}>{err ?? ''}</span>
+                <span id={`${id}-count`} className={cn('text-small tabular-nums', tooLong ? 'text-critical' : 'text-muted')} dir="ltr">
+                  {len} / {PORTAL_TITLE_MAX}
+                </span>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </div>
   )
 }

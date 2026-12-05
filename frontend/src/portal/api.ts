@@ -26,6 +26,9 @@ export interface PortalConfig {
   requirePhotos?: boolean
   /** G4a — present (true) only when the store also accepts returns for orders shipped with other couriers. */
   otherCouriers?: boolean
+  /** V281 — the store's heading per language; each present only when set (absent = the default heading). */
+  titleEn?: string
+  titleAr?: string
 }
 
 /** Step 5b — one axis of a product's options (colour, size, …). */
