@@ -1,6 +1,6 @@
 # Super admin A3 — merchants list, platform health + founder alerts, Shopify stock sync
 
-**Status: NOT DEPLOYED — branch `admin-a3`, not merged.** Read-only panel pages + one recurring alert job. The only
+**Status: merged to main 2026-12-06, NOT DEPLOYED.** Read-only panel pages + one recurring alert job. The only
 writes A3 adds are to admin-owned tables (`admin_tenant_flags`, `admin_alert_state`) and `admin_audit_log`; nothing
 writes tenant data and nothing calls Shopify or Bosta.
 
@@ -11,11 +11,8 @@ writes tenant data and nothing calls Shopify or Bosta.
 | V282 | `V282__admin_a3_tenant_flags.sql` | `admin_tenant_flags` (RLS + FORCE, traced_admin only); `demo_leads` column SELECT for traced_admin (no secret column) + its `admin_read` policy |
 | V283 | `V283__admin_a3_platform_health.sql` | hatch #19 `admin_platform_health()` (SECURITY DEFINER, EXECUTE traced_admin only); `admin_alert_state` (RLS + FORCE, traced_admin only) |
 
-**V281 is taken by the unmerged branch `feat/portal-title-refunds-off-block-cheaper`** (checked 2026-12-05: origin/main
-ends at V280; no other worktree is above V281). A3 skips it. `spring.flyway.out-of-order: true` (application.yml) lets
-Flyway apply V281 after V282 / V283 if A3 merges first, so the merge order doesn't matter for prod. Whichever merges
-second must re-check the highest number on main before merging (feedback_migration_numbering) and re-run the
-MigrationSmokeTest / NotTracedBackfillTest counts on the merged tree (both add files).
+V281 (`feat/portal-title-refunds-off-block-cheaper`, returns portal) merged to main and deployed before A3, so prod
+applies V282 / V283 in order. Counts on the merged tree: MigrationSmokeTest 282 files, NotTracedBackfillTest 227.
 
 Both migrations are additive (new tables, a new function, new grants); no index, no backfill, no lock on a hot table.
 
@@ -99,8 +96,19 @@ ADMIN_ALERTS_ENABLED=true
 
 `docker compose -f deploy/docker-compose.yml up -d --force-recreate app` (env changes need a recreate, not restart).
 Within 2 minutes the `admin-founder-alerts` recurring job (every 2 min UTC) runs; Health → "Founder alerts" shows
-"E-mails on". Each firing alert e-mails every active founder once, again every 2 h while it fires, once on resolve —
-rule, merchant name and numbers only.
+"E-mails on". Each founder gets ONE e-mail per run carrying every new notice (firing, still firing every 2 h, resolved
+once) — rule, merchant name and numbers only; a burst of rules is one e-mail per founder, not one per rule. Each send
+takes a slot of the shared `MailSendLimiter` (2 / s, shared with billing mail).
+
+Delivery failures (Resend rate limit / quota / refused / connection): logged as
+`founder alert email not sent admin=<id> notices=<n> (<reason>) — retried next run`; that founder's notice stays pending
+in `admin_alert_state` (`pending_notice`, `notice_sent_to`) and is retried on the next run, the other founders still get
+theirs and are never e-mailed twice. `last_notified_at` is the time the e-mail really went out. Stuck notices:
+
+```sql
+SELECT rule_key, tenant_id, pending_notice, pending_since, cardinality(notice_sent_to) AS founders_done
+  FROM admin_alert_state WHERE pending_notice IS NOT NULL;
+```
 
 Rules (constants in `admin.platform.HealthThresholds`): Shopify webhook stall > 5 min · job server heartbeat > 2 min
 (or no server) · > 10 FAILED jobs in 15 min · connections > 80 % of max · a disconnected store still receiving

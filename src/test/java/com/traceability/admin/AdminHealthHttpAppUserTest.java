@@ -3,11 +3,14 @@ package com.traceability.admin;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.traceability.TestPostgres;
 import com.traceability.admin.platform.FounderAlerts;
+import com.traceability.admin.platform.FounderAlertsJob;
 import com.traceability.admin.platform.PlatformHealthService;
 import com.traceability.admin.platform.TenantHealthFacts;
 import com.traceability.integrations.shopify.ShopifyGateway;
 import com.traceability.integrations.shopify.ShopifyTokenProvider;
 import com.traceability.notifications.EmailGateway;
+import com.traceability.notifications.EmailSendException;
+import com.traceability.notifications.MailSendLimiter;
 import org.jobrunr.scheduling.JobScheduler;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -52,14 +55,21 @@ import static org.mockito.ArgumentMatchers.eq;
  *      out); an ignored tenant is listed under "ignored" and never read; a tenant whose read fails is "unavailable";
  *      one health_view audit row; platform keys only from the allowlist.
  *   a1 a run fires webhook_stall / disconnected_store_webhooks / bosta_poll_stale for the right tenants (+ the
- *      platform rule job_heartbeat_stale — no job server runs in tests) and e-mails every active admin once per alert:
- *      rule + merchant name + numbers, never a shop domain, payload or error text.
+ *      platform rule job_heartbeat_stale — no job server runs in tests) and sends every active admin ONE digest e-mail
+ *      carrying every firing alert (one limiter slot per founder, never one e-mail per rule): rule + merchant name +
+ *      numbers, never a shop domain, payload or error text; the notices are then done (last_notified_at, nothing pending).
  *   a2 a second run sends nothing; with last_notified_at 2 h old → one "STILL FIRING" e-mail for that alert only.
  *   a3 the stall cleared → resolved + one "RESOLVED" e-mail; the next run sends nothing more.
  *   a4 a tenant whose read fails keeps its open alert (never resolved on missing data); flagged ignore_in_health → its
  *      alert resolved quietly (no e-mail).
  *   a5 kill switch: alerts off → run() does nothing (-1), no row written, no e-mail.
  *   a6 app_user can't read admin_alert_state (42501).
+ *   a7 Resend rate-limits the send (EmailSendException RATE_LIMITED): the notice is NOT marked notified (still pending,
+ *      no last_notified_at, nobody in notice_sent_to); the next run retries it and only then marks it.
+ *   a8 the send throws (EmailSendException REFUSED) and the run itself throws: FounderAlertsJob.run never throws, the
+ *      notice stays pending, and the next job run delivers it.
+ *   a9 two founders, the first one's send fails: the second still gets the e-mail and is recorded; the notice stays
+ *      pending for the first only; the next run e-mails the first and NOT the second again, then completes the notice.
  *
  * Revert checks (2026-12-05): the ignore_in_health skip removed → a0 red; the re-notify interval check removed → a2 red;
  * the "unknown tenant → leave alone" guard removed → a4 red; the kill switch ignored → a5 red.
@@ -112,12 +122,14 @@ class AdminHealthHttpAppUserTest {
     @MockBean ShopifyTokenProvider tokenProvider;
     @MockBean EmailGateway emailGateway;
     @SpyBean TenantHealthFacts facts;
+    @SpyBean MailSendLimiter limiter;
 
     @Autowired MockMvc mvc;
     @Autowired FounderAlerts alerts;
     @Autowired PlatformHealthService health;
     @Autowired AdminDb adminDb;
     @Autowired AdminMailer mailer;
+    @Autowired FounderAlertsJob job;
 
     JdbcTemplate pg;
     AdminHttp http;
@@ -204,12 +216,26 @@ class AdminHealthHttpAppUserTest {
 
     List<Sent> runAndCollect() throws Exception {
         int before = mailCount();
-        int queued = alerts.run();
-        long deadline = System.currentTimeMillis() + 5000;
-        // AdminMailer sends on its own thread: wait for the queued alert mails (one per admin per alert).
-        int admins = pg.queryForObject("SELECT count(*) FROM admin_users WHERE disabled_at IS NULL", Integer.class);
-        while (mailsSince(before).size() < queued * admins && System.currentTimeMillis() < deadline) Thread.onSpinWait();
+        alerts.run();   // alert digests are sent on the run's own thread
         return mailsSince(before);
+    }
+
+    /** A stalled webhook again for "stall" (a fresh webhook_stall firing after a3 resolved it). */
+    void stallAgain() {
+        pg.update("UPDATE shopify_webhook_events SET processed_at = NULL WHERE tenant_id = ? AND topic = 'orders/create'",
+                t.get("stall"));
+    }
+
+    Map<String, Object> stallRow() {
+        return pg.queryForMap("SELECT pending_notice, last_notified_at, cardinality(notice_sent_to) AS sent_to "
+                + "FROM admin_alert_state WHERE rule_key = 'webhook_stall' AND tenant_id = ?", t.get("stall"));
+    }
+
+    long attemptsTo(String to) {
+        return Mockito.mockingDetails(emailGateway).getInvocations().stream()
+                .filter(i -> i.getMethod().getName().equals("send") && to.equals(i.getArgument(0))
+                        && i.<String>getArgument(1).startsWith("[Traced alert]"))
+                .count();
     }
 
     // ── tests ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -264,16 +290,19 @@ class AdminHealthHttpAppUserTest {
         assertThat(keys).contains("webhook_stall:" + t.get("stall"), "disconnected_store_webhooks:" + t.get("disc"),
                 "bosta_poll_stale:" + t.get("bosta"), "job_heartbeat_stale:null");
         assertThat(keys).noneMatch(k -> k.contains(t.get("ignored").toString()) || k.contains(t.get("calm").toString()));
-        assertThat(sent).anySatisfy(s -> {
-            assertThat(s.to()).isEqualTo(adminEmail);
-            assertThat(s.subject()).isEqualTo("[Traced alert] FIRING — Shopify webhooks stalled — Health stall");
-            assertThat(s.body()).contains("oldest unprocessed minutes");
-        });
-        for (Sent s : sent) {
-            assertThat(s.body()).doesNotContain("myshopify.com").doesNotContain("customer secret")
-                    .doesNotContain("Bosta answered 500");
-        }
-        assertThat(sent.stream().filter(s -> s.subject().contains("FIRING")).count()).isEqualTo(rows.size());
+        // ONE digest per founder (one admin here), carrying every firing alert.
+        assertThat(sent).hasSize(1);
+        Sent d = sent.get(0);
+        assertThat(d.to()).isEqualTo(adminEmail);
+        assertThat(d.subject()).startsWith("[Traced alert] " + rows.size() + " alert updates — FIRING — ")
+                .endsWith("(+" + (rows.size() - 1) + " more)");
+        assertThat(d.body().split("Status: FIRING", -1).length - 1).isEqualTo(rows.size());
+        assertThat(d.body()).contains("Shopify webhooks stalled").contains("Merchant: Health stall")
+                .contains("oldest unprocessed minutes")
+                .doesNotContain("myshopify.com").doesNotContain("customer secret").doesNotContain("Bosta answered 500");
+        Mockito.verify(limiter, Mockito.times(1)).acquire();
+        assertThat(pg.queryForObject("SELECT count(*) FROM admin_alert_state WHERE resolved_at IS NULL "
+                + "AND (pending_notice IS NOT NULL OR last_notified_at IS NULL)", Integer.class)).isZero();
     }
 
     @Test
@@ -315,7 +344,7 @@ class AdminHealthHttpAppUserTest {
         String before = pg.queryForObject("SELECT string_agg(id::text || coalesce(last_seen_at::text, ''), ',' ORDER BY id) "
                 + "FROM admin_alert_state", String.class);
         int mails = mailCount();
-        FounderAlerts off = new FounderAlerts(adminDb, health, mailer, false);
+        FounderAlerts off = new FounderAlerts(adminDb, health, mailer, limiter, false);
         assertThat(off.run()).isEqualTo(-1);
         assertThat(pg.queryForObject("SELECT count(*) FROM admin_alert_state", Integer.class)).isEqualTo(rows);
         assertThat(pg.queryForObject("SELECT string_agg(id::text || coalesce(last_seen_at::text, ''), ',' ORDER BY id) "
@@ -332,6 +361,78 @@ class AdminHealthHttpAppUserTest {
                     () -> c.createStatement().executeQuery("SELECT count(*) FROM admin_alert_state"))
                     .isInstanceOf(java.sql.SQLException.class)
                     .extracting(e -> ((java.sql.SQLException) e).getSQLState()).isEqualTo("42501");
+        }
+    }
+
+    @Test
+    void a7_rateLimited_notMarked_retriedNextRun() throws Exception {
+        stallAgain();
+        Mockito.doThrow(new EmailSendException(EmailSendException.Kind.RATE_LIMITED, 429, "rate_limited smtp 429: too many", null))
+                .when(emailGateway).send(anyString(), Mockito.startsWith("[Traced alert]"), anyString());
+        assertThat(alerts.run()).isZero();
+        assertThat(attemptsTo(adminEmail)).isEqualTo(1);
+        Map<String, Object> row = stallRow();
+        assertThat(row.get("pending_notice")).isEqualTo("firing");
+        assertThat(row.get("last_notified_at")).isNull();
+        assertThat(((Number) row.get("sent_to")).intValue()).isZero();
+
+        // Next run (2 min later in prod): Resend accepts it → delivered and only now marked.
+        Mockito.doNothing().when(emailGateway).send(anyString(), anyString(), anyString());
+        assertThat(alerts.run()).isEqualTo(1);
+        assertThat(attemptsTo(adminEmail)).isEqualTo(2);
+        row = stallRow();
+        assertThat(row.get("pending_notice")).isNull();
+        assertThat(row.get("last_notified_at")).isNotNull();
+        // …and a further run sends nothing.
+        assertThat(alerts.run()).isZero();
+        assertThat(attemptsTo(adminEmail)).isEqualTo(2);
+    }
+
+    @Test
+    void a8_sendThrows_jobKeepsRunning() throws Exception {
+        pg.update("UPDATE admin_alert_state SET last_notified_at = now() - interval '2 hours 1 minute' "
+                + "WHERE rule_key = 'webhook_stall' AND tenant_id = ?", t.get("stall"));
+        Mockito.doThrow(new EmailSendException(EmailSendException.Kind.REFUSED, 550, "refused smtp 550: rejected", null))
+                .when(emailGateway).send(anyString(), Mockito.startsWith("[Traced alert]"), anyString());
+        job.run();   // never throws
+        assertThat(stallRow().get("pending_notice")).isEqualTo("still_firing");
+
+        // A failure of the run itself (the health read) doesn't escape the job either.
+        FounderAlerts broken = Mockito.mock(FounderAlerts.class);
+        Mockito.when(broken.run()).thenThrow(new IllegalStateException("simulated"));
+        new FounderAlertsJob(broken).run();
+
+        Mockito.doNothing().when(emailGateway).send(anyString(), anyString(), anyString());
+        job.run();
+        assertThat(stallRow().get("pending_notice")).isNull();
+        assertThat(attemptsTo(adminEmail)).isEqualTo(2);
+    }
+
+    @Test
+    void a9_oneFounderFails_othersStillGetIt() throws Exception {
+        String second = "health-second-" + UUID.randomUUID().toString().substring(0, 8) + "@founders.test";
+        UUID secondId = pg.queryForObject("INSERT INTO admin_users (email, webauthn_user_handle) "
+                + "VALUES (?, decode(repeat('ab', 32), 'hex')) RETURNING id", UUID.class, second);
+        try {
+            pg.update("UPDATE admin_alert_state SET last_notified_at = now() - interval '2 hours 1 minute' "
+                    + "WHERE rule_key = 'webhook_stall' AND tenant_id = ?", t.get("stall"));
+            // The FIRST founder (oldest) fails — the loop must still reach the second.
+            Mockito.doThrow(new EmailSendException(EmailSendException.Kind.CONNECTION, null, "connection: timed out", null))
+                    .when(emailGateway).send(eq(adminEmail), Mockito.startsWith("[Traced alert]"), anyString());
+            assertThat(alerts.run()).isEqualTo(1);
+            assertThat(attemptsTo(adminEmail)).isEqualTo(1);
+            assertThat(attemptsTo(second)).isEqualTo(1);
+            assertThat(pg.queryForObject("SELECT notice_sent_to = ARRAY[?]::uuid[] FROM admin_alert_state "
+                    + "WHERE rule_key = 'webhook_stall' AND tenant_id = ?", Boolean.class, secondId, t.get("stall"))).isTrue();
+            assertThat(stallRow().get("pending_notice")).isEqualTo("still_firing");
+
+            Mockito.doNothing().when(emailGateway).send(anyString(), anyString(), anyString());
+            assertThat(alerts.run()).isEqualTo(1);
+            assertThat(attemptsTo(adminEmail)).isEqualTo(2);
+            assertThat(attemptsTo(second)).isEqualTo(1);   // never e-mailed twice
+            assertThat(stallRow().get("pending_notice")).isNull();
+        } finally {
+            pg.update("UPDATE admin_users SET disabled_at = now() WHERE id = ?", secondId);
         }
     }
 }

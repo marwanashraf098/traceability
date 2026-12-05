@@ -128,7 +128,11 @@ END $$;
 GRANT EXECUTE ON FUNCTION admin_platform_health() TO traced_admin;
 
 -- admin_alert_state — one row per (rule, tenant or none). Written only by admin.platform.FounderAlerts on the admin
--- pool. details carries numbers / a tenant name only — never customer data.
+-- pool. details carries numbers only — never customer data.
+-- pending_notice: an e-mail owed to the founders ('firing' / 'still_firing' / 'resolved'); notice_sent_to: the
+-- admin_users that already got it. A notice is done — last_notified_at (or resolve_notified_at) stamped, pending cleared
+-- — only once every active founder has it; a failed send leaves it pending and the next run (2 min) retries that
+-- founder only. last_notified_at is therefore the time the e-mail really went out, never the time it was decided.
 CREATE TABLE admin_alert_state (
     id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     rule_key         text NOT NULL CHECK (rule_key ~ '^[a-z][a-z0-9_]{1,63}$'),
@@ -138,7 +142,10 @@ CREATE TABLE admin_alert_state (
     last_notified_at timestamptz,
     resolved_at      timestamptz,
     resolve_notified_at timestamptz,
-    details          jsonb NOT NULL DEFAULT '{}'::jsonb
+    details          jsonb NOT NULL DEFAULT '{}'::jsonb,
+    pending_notice   text CHECK (pending_notice IN ('firing', 'still_firing', 'resolved')),
+    pending_since    timestamptz,
+    notice_sent_to   uuid[] NOT NULL DEFAULT '{}'
 );
 CREATE UNIQUE INDEX admin_alert_state_rule_tenant_uq
     ON admin_alert_state (rule_key, COALESCE(tenant_id, '00000000-0000-0000-0000-000000000000'::uuid));

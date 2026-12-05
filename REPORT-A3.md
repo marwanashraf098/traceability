@@ -319,3 +319,68 @@ guard test are green.
   - PortalOnDemandLookupTest.e1: the known class-level race. Green when rerun alone (27 / 27).
   - MigrationVersionGuardTest: green.
 - Frontend: 328 files / 2746 tests green; `tsc`, `build` and `build:admin` OK.
+
+
+---
+
+## Founder alerts vs the new email code (2026-12-06, after merging main's billing mail retry)
+
+What main changed: `SmtpEmailGateway.send` now throws a classified `EmailSendException` (QUOTA / RATE_LIMITED /
+CONNECTION / REFUSED / UNKNOWN, sanitized reason). `MailSendLimiter` is new; it spaces sends.
+
+**Before this round the alerts were unsafe against it.**
+- `apply()` stamped `last_notified_at` in the state transaction BEFORE any send.
+- The sends ran later on AdminMailer's fire-and-forget thread, and a failure there was only logged.
+- So a rate-limited or refused e-mail was recorded as notified and never retried (silent for 2 h, or for good on a
+  RESOLVED notice).
+- One e-mail per rule per founder, outside the limiter.
+
+**Now:**
+- **Notices are pending until delivered.** V283's `admin_alert_state` gained `pending_notice` ('firing' |
+  'still_firing' | 'resolved'), `pending_since` and `notice_sent_to uuid[]`. These are new columns in A3's own
+  not-yet-deployed table, so V283 is edited in place and stays additive.
+  - `apply()` only decides the notice.
+  - `deliver()` runs after the commit, on the run's own thread (`AdminMailer.sendAlertNow`, synchronous). It adds a
+    founder to `notice_sent_to` only after the gateway returned, guarded on the same notice kind and `pending_since`.
+  - Once every active founder has it, the notice is done: `last_notified_at` / `resolve_notified_at` = now, pending
+    cleared.
+  - A failed send is logged with `EmailSendException.describe` (never the address) and skipped. The notice stays
+    pending, and the next run (2 min) retries only the founders who don't have it.
+- **The job never dies.** `FounderAlertsJob.run` catches everything (the run itself failing, e.g. the health read).
+  `deliver()` never throws.
+- **One founder's failure doesn't stop the others.** The loop continues, and founders already recorded are never
+  e-mailed again.
+- **A resolve before anyone was told** (the firing e-mail never got out) is resolved quietly, with no "RESOLVED" for an
+  alert nobody heard of.
+- **Tests** (`AdminHealthHttpAppUserTest`, all green, 10 / 10):
+  - a7: rate-limited → not marked; retried and marked on the next run; nothing after.
+  - a8: send throws REFUSED and the run itself throws → `FounderAlertsJob.run` doesn't throw; the next job run delivers.
+  - a9: two founders, the first fails → the second gets it and is recorded; the next run e-mails only the first, then
+    completes.
+  - a1: now asserts ONE digest per founder carrying all 4 firing alerts, with exactly one limiter slot.
+- **Revert checks, all red:**
+  - failed send still marked → a7, a8, a9;
+  - `break` instead of `continue` → a9;
+  - job catch narrowed → a8;
+  - `limiter.acquire()` removed → a1;
+  - the already-sent filter removed → a9.
+
+**Limiter limits.**
+- `MailSendLimiter` = `traced.mail.billing-per-second`, default 2 sends / second (Resend's account-wide rate).
+- In memory, one per JVM (one app container in prod), shared by billing notices, receipts, billing ops alerts and now
+  founder alerts.
+- It never drops or throws: `acquire()` blocks until the caller's slot.
+- So "throttled by the limiter" means delayed, never lost. A throttle by Resend itself arrives as EmailSendException
+  RATE_LIMITED and is handled above (a7).
+
+**Burst: 5 rules × 3 founders.**
+- The old design sent 15 e-mails in one go, with no limiter, from a background thread. That is well over Resend's
+  2 / s, so some would get 429 and (old code) be lost.
+- With batching (done): 3 e-mails, one per founder, through the limiter: about 1–1.5 s of spacing, under the limit. A
+  digest's size doesn't depend on how many rules fire.
+- Worst steady state: one digest per founder per 2-minute run, only when something new is owed. Still-firing reminders
+  come every 2 h per alert.
+- Billing mail shares the same limiter, so the two never exceed 2 / s together. Other mail (welcome, exception digests)
+  doesn't use the limiter, unchanged from main.
+- Daily quota: a QUOTA failure leaves the notice pending and it is retried every 2 minutes until Resend accepts again
+  (one failed SMTP attempt per founder per run; no backoff — accepted, since founder alerts are few).

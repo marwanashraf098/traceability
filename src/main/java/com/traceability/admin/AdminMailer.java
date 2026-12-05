@@ -55,20 +55,20 @@ public class AdminMailer {
     }
 
     /**
-     * A3b founder alert to EVERY active admin: the rule, the merchant's name and numbers only — never customer data, a
-     * payload or an error text. Sent on the mailer thread; the caller has already committed the alert state.
+     * A3b founder alert digest to ONE founder, sent NOW on the caller's thread (not the mailer thread): it throws
+     * whatever the gateway throws (EmailSendException from SMTP), so the caller records the notice as sent only after
+     * this returned. Each section is one alert's lines (rule, status, merchant, numbers) — never customer data, a
+     * payload or an error text.
      */
-    public void notifyAlert(String subject, List<String> lines) {
-        List<String> to;
-        try {
-            to = db.jdbc().queryForList(
-                    "SELECT email FROM admin_users WHERE disabled_at IS NULL ORDER BY created_at", String.class);
-        } catch (RuntimeException e) {
-            log.warn("admin alert email not sent: recipients unreadable ({})", e.getClass().getSimpleName());
-            return;
+    public void sendAlertNow(String to, String subject, List<List<String>> sections) {
+        StringBuilder body = new StringBuilder("<p>Traced platform alert.</p>");
+        for (List<String> lines : sections) {
+            body.append("<ul>");
+            for (String l : lines) body.append("<li>").append(HtmlUtils.htmlEscape(l)).append("</li>");
+            body.append("</ul>");
         }
-        send("[Traced alert] " + subject, to, "<p>Traced platform alert.</p>", lines,
-                "<p>Details: admin panel → Health.</p>");
+        body.append("<p>Time: ").append(WHEN.format(ZonedDateTime.now())).append("</p><p>Details: admin panel → Health.</p>");
+        email.send(to, "[Traced alert] " + subject, body.toString());
     }
 
     private void send(String fullSubject, List<String> to, String intro, List<String> lines, String outro) {
