@@ -161,7 +161,15 @@ public class InventoryLedger {
         // transfer_pieces row on the event's transfer in the same transaction and refuses any piece
         // whose live sale isn't a bazar sale. BazarSaleGuardTest keeps the edge's callers and both
         // event literals inside BazarSaleService. No Shopify write.
-        "sold:out_on_transfer"
+        "sold:out_on_transfer",
+
+        // Kashier S7b (approved by Marawan 2026-12-05, Q11): a store over its new plan's piece limit. available:plan_held
+        // (event plan_hold) and plan_held:available (event plan_release) are legal ONLY through billing.keep.PlanKeep — the
+        // keep step at a plan boundary and the restore after an upgrade (PlanHoldGuardTest). plan_held:lost is a stock-take
+        // write-off (StockTakeReconciliationService) — no Shopify write (the hold already took the unit out, or never did).
+        "available:plan_held",
+        "plan_held:available",
+        "plan_held:lost"
     );
 
     // ---- SQL ---------------------------------------------------------------

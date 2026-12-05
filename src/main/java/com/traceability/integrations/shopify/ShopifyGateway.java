@@ -582,6 +582,25 @@ public interface ShopifyGateway {
                          String locationGid, String referenceDocumentUri, String idempotencyKey);
 
     /**
+     * Kashier S7b (2026-12-05, Q11) — the TENTH member of the named set of sanctioned decrement methods (CLAUDE.md,
+     * FR-21 §7 extension; approved by Marawan 2026-12-05). Sellable pieces put aside by the plan keep step
+     * ({@code plan_held}) leave Shopify's "available" at the Traced Main Warehouse: ALL of one keep run's per-variant
+     * negative deltas in ONE inventoryAdjustQuantities mutation (@idempotent) at that location only. Same self-contained,
+     * single-HTTP-attempt shape and classification as {@link #pushTransferOut}; deliberately shares no code with any
+     * other decrement method. One caller: PlanHoldShopifySync.pushNow.
+     *
+     * @param deltas               one entry per variant; every negativeDelta must be < 0
+     * @param locationGid          the tenant's linked main warehouse — the only locationId this call may ever target
+     * @param referenceDocumentUri traced://plan-hold/{keep_run_id}
+     * @param idempotencyKey       deterministic from the keep run
+     * @throws IllegalArgumentException if deltas is empty or any delta is >= 0 — checked BEFORE any network call
+     * @throws ShopifyException          definite rejection — nothing was applied
+     * @throws ShopifyAmbiguousException no confirmed response — the caller must NOT auto-retry
+     */
+    void pushPlanHold(String shopDomain, String token, List<InventoryDelta> deltas,
+                      String locationGid, String referenceDocumentUri, String idempotencyKey);
+
+    /**
      * Lookup adjustments (2026-10-10, D1) — the SIXTH member of the named set of sanctioned decrement
      * methods (CLAUDE.md, FR-21 §7 extension; approved by Marawan 2026-10-10). A piece Shopify counts
      * at the Traced Main Warehouse is adjusted available → lost or available → destroyed in Lookup:

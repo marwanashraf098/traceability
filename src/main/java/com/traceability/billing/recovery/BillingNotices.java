@@ -29,7 +29,7 @@ public class BillingNotices {
     private static final Logger log = LoggerFactory.getLogger(BillingNotices.class);
 
     public static final Set<String> KINDS = Set.of("payment_failed", "downgraded", "card_expiring", "limit_80",
-            "limit_100", "downgrade_scheduled", "cancel_scheduled");
+            "limit_100", "downgrade_scheduled", "cancel_scheduled", "keep_reminder", "pieces_held", "plan_restored");
     /** Kashier S6b — the plan-limit emails: switched by {@code TRACED_ENTITLEMENTS_NOTICES_ENABLED}, not the billing one. */
     public static final Set<String> LIMIT_KINDS = Set.of("limit_80", "limit_100");
 

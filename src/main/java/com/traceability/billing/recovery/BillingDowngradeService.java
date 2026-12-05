@@ -70,6 +70,15 @@ public class BillingDowngradeService {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
 
+    /** Kashier S7b — the keep step / restore (optional: a hand-built instance has none). */
+    private com.traceability.billing.keep.PlanKeepHook keepHook;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setPlanKeepHook(com.traceability.billing.keep.PlanKeepHook keepHook) {
+        this.keepHook = keepHook;
+    }
+
+
     public BillingDowngradeService(KashierProvider provider, BillingRollout rollout, BillingRecoverySettings settings,
                                    BillingNotices notices, @FlywayDataSource DataSource ownerDs, JdbcTemplate jdbc,
                                    PlatformTransactionManager txm) {
@@ -147,6 +156,8 @@ public class BillingDowngradeService {
 
             boolean moved = new BillingSubscriptionWriter(jdbc).moveToFree(tenantId, subscriptionId, since);
             if (!moved) return new Decided(Outcome.NOTHING, null, at);
+            // S7b (Q6): the keep step for Free applies 7 days later (PlanKeepJob).
+            if (keepHook != null) keepHook.movedToFree(tenantId, since);
             int unpaid = jdbc.update("UPDATE billing_periods SET status = 'unpaid' "
                     + "WHERE tenant_id = ? AND subscription_id = ? AND status = 'open'", tenantId, subscriptionId);
             ObjectNode det = JSON.createObjectNode();

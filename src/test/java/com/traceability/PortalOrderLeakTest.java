@@ -182,6 +182,8 @@ class PortalOrderLeakTest {
         reg("POST /api/v1/billing/scheduled-change",    skip("Kashier S7a — schedule a downgrade at period end; owner-only billing, reads no order"));
         reg("DELETE /api/v1/billing/scheduled-change",  skip("Kashier S7a — undo a scheduled change / cancel; owner-only billing, reads no order"));
         reg("POST /api/v1/billing/cancel",              skip("Kashier S7a — cancel at period end; owner-only billing, reads no order"));
+        reg("GET /api/v1/billing/keep",                 skip("Kashier S7b — the \"choose what to keep\" view (users, locations, pieces per variant); owner-only billing, reads no order"));
+        reg("PUT /api/v1/billing/keep",                 skip("Kashier S7b — save the owner's keep choice; owner-only billing, reads no order"));
         reg("POST /api/v1/locations/{id}/archive",       skip("Kashier S6b — archive a location (owner / manager); reads locations / pieces, no order"));
 
         // ── Overview ───────────────────────────────────────────────────────

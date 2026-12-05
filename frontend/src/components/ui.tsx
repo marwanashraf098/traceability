@@ -58,6 +58,7 @@ const STATUS_TONE: Record<string, BadgeTone> = {
   sold:                      'neutral',
   voided:                    'neutral',
   on_hold:                   'warning',
+  plan_held:                 'warning',
 }
 
 export function Badge({

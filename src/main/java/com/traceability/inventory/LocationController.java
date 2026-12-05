@@ -243,6 +243,7 @@ public class LocationController {
                     ON CONFLICT (tenant_id, lower(trim(name))) DO UPDATE
                       SET archived_at         = NULL,
                           archived_by         = NULL,
+                          archive_reason      = NULL,
                           type                = EXCLUDED.type,
                           is_default          = EXCLUDED.is_default,
                           is_fulfillment      = EXCLUDED.is_fulfillment,

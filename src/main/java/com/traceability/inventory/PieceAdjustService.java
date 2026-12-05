@@ -157,6 +157,14 @@ public class PieceAdjustService {
             throw new PieceOutOnTransferException(blockingTransferId);
         }
 
+        // Kashier S7b: a piece held by the plan is released only by an upgrade (PlanKeep) — never by a Lookup adjust.
+        // plan_held → lost is a ledger edge for the STOCK TAKE only (no Shopify write); here it would also send the
+        // Lookup write-off's −1 on top of the hold's.
+        if (current == PieceStatus.PLAN_HELD) {
+            throw new com.traceability.billing.keep.PlanKeepException(
+                com.traceability.billing.keep.PlanKeepException.Code.PIECE_PLAN_HELD);
+        }
+
         PieceStatus toStatus = PieceStatus.fromDb(toStatusStr);
 
         if (toStatus == PieceStatus.AVAILABLE

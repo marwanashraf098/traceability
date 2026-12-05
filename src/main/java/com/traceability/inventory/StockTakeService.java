@@ -121,7 +121,10 @@ public class StockTakeService {
      * DemoSeeder.snapshotAllPiecesAtLocation mirrors this list.
      */
     public static final String PHYSICALLY_PRESENT_STATUSES_SQL =
-        "('available', 'damaged', 'on_hold', 'reserved', 'packed', 'awaiting_pickup', 'return_pending_inspection')";
+        "('available', 'damaged', 'on_hold', 'reserved', 'packed', 'awaiting_pickup', 'return_pending_inspection', " +
+        // Kashier S7b: a plan-held piece is on the shelf (put aside, not shipped) — a count expects it, and can write
+        // it off as lost (plan_held → lost, no Shopify write).
+        "'plan_held')";
 
     /**
      * Flexible labeling slice 2 — with the switch OFF a stock take never runs over UNTAGGED pieces:

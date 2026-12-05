@@ -18,7 +18,14 @@ public enum PieceStatus {
     SOLD("sold"),
     VOIDED("voided"),
     ON_HOLD("on_hold"),
-    TRANSFERRED_OUT("transferred_out");
+    TRANSFERRED_OUT("transferred_out"),
+    /**
+     * Kashier S7b (V279, approved 2026-12-05) — a sellable piece put aside because the store's plan no longer covers it
+     * ("Held by your plan"). Only {@code available} pieces become held (PlanKeep, at a plan boundary) and only an upgrade
+     * releases them; a stock take may write one off as lost. Not sellable, not pickable, never sent on a transfer or a
+     * bazar, and NOT counted toward the plan's piece limit.
+     */
+    PLAN_HELD("plan_held");
 
     /**
      * A piece in one of these has left Traced custody for its order: with the courier (or collected),
@@ -43,7 +50,7 @@ public enum PieceStatus {
 
     /** Kashier S6b — the statuses the piece limit does NOT count (the complement of {@link #COUNTS_TOWARD_LIMIT}). */
     public static final java.util.Set<PieceStatus> NOT_COUNTED_TOWARD_LIMIT = java.util.Collections.unmodifiableSet(
-        java.util.EnumSet.of(WITH_COURIER, DELIVERED, RETURN_IN_TRANSIT, SOLD, TRANSFERRED_OUT, VOIDED));
+        java.util.EnumSet.of(WITH_COURIER, DELIVERED, RETURN_IN_TRANSIT, SOLD, TRANSFERRED_OUT, VOIDED, PLAN_HELD));
 
     /** Lowercase value matching the PostgreSQL enum literal. */
     public final String db;

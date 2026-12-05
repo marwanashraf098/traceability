@@ -6,6 +6,7 @@ import { downgradeTimeText } from '../../components/BillingPastDueBar'
 import { Button, Skeleton, cn } from '../../components/ui'
 import PaymentHistory from './PaymentHistory'
 import PlanChangePanel from './PlanChangePanel'
+import KeepPanel from './KeepPanel'
 
 // Kashier billing S4 — Settings › Billing (owner only; the tab exists only while billing is on for the store).
 // Current plan + the paid plans + Subscribe. Subscribe asks the server for a Kashier hosted page and leaves for it
@@ -170,6 +171,9 @@ export default function BillingTab() {
           )}
 
           {payMsg && <p role="status" className="text-small text-primary" data-testid="billing-pay-result">{payMsg}</p>}
+
+          {/* S7b — choose what to keep before a lower plan starts (renders nothing when nothing would be put aside). */}
+          <KeepPanel onSaved={reload} />
 
           {data.checkout && data.checkout.status === 'checking' && (
             <p role="status" className="text-small text-muted">{t('settings.billing.checking')}</p>

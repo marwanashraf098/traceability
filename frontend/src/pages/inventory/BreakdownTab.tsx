@@ -131,6 +131,13 @@ export default function BreakdownTab() {
         })}
       </div>
 
+      {/* Kashier S7b — pieces held by the plan (only while there are any). */}
+      {(counts.heldByPlan ?? 0) > 0 && (
+        <p className="text-small text-muted mb-4" data-testid="breakdown-held-by-plan">
+          {t('inventory.breakdown.heldByPlan', { count: counts.heldByPlan })}
+        </p>
+      )}
+
       {/* Accordion: phase -> status -> pieces */}
       <div className="card overflow-hidden">
         {PHASE_ORDER.map(phaseKey => {

@@ -278,7 +278,8 @@ public class StockTakeReconciliationService {
         if ("damaged".equals(liveStatus)) {
             return scanned && "damaged".equals(scannedCondition) ? "damaged" : "on_shelf_uncounted";
         }
-        if ("available".equals(liveStatus)) {
+        if ("available".equals(liveStatus) || "plan_held".equals(liveStatus)) {
+            // Kashier S7b: a plan-held piece on the shelf is counted like an available one (it stays held).
             return scanned && "good".equals(scannedCondition) ? "on_shelf_counted" : "on_shelf_uncounted";
         }
         return "on_shelf_uncounted";
@@ -400,7 +401,9 @@ public class StockTakeReconciliationService {
     // ── Finalize plan (shared by the review screen and finalize) ─────────────────
 
     /** Free stock: what a count can write off when it isn't on the shelf. */
-    private static final Set<String> FREE_STATUSES = Set.of("available", "damaged", "on_hold");
+    // Kashier S7b: plan_held too — its unit already left Shopify "available" at the hold (or never did, when the hold
+    // wasn't pushed: Main reconcile settles that), so a write-off of it changes Traced only (shopifyEffect 0).
+    private static final Set<String> FREE_STATUSES = Set.of("available", "damaged", "on_hold", "plan_held");
 
     /** origin = status_at_open (available / damaged / on_hold); the display fields feed the finalize confirm. */
     public record WriteOff(String pieceId, UUID variantId, String origin,

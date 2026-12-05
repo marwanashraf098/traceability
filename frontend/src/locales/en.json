@@ -239,7 +239,9 @@
       "pieceCount": "{{count}} pieces",
       "noPieces": "No pieces in this status",
       "timeline": "timeline",
-      "loadMore": "Load more"
+      "loadMore": "Load more",
+      "heldByPlan_one": "{{count}} piece held by your plan",
+      "heldByPlan_other": "{{count}} pieces held by your plan"
     },
     "ledger": {
       "empty": "No movements recorded yet",
@@ -1635,7 +1637,9 @@
       "box_moved": "Box {{box}} moved from {{fromPlace}} to {{toPlace}}",
       "unpacked_order": "Unpacked from order {{orderNumber}} to pack again — {{reason}}",
       "transfer_returned_damaged": "Back from transfer — still damaged",
-      "moved_damaged": "Moved one-way while damaged — stays damaged there"
+      "moved_damaged": "Moved one-way while damaged — stays damaged there",
+      "plan_hold": "Held by your plan",
+      "plan_release": "Released after your upgrade"
     },
     "pieceStatus": {
       "available": "Available",
@@ -1652,7 +1656,8 @@
       "out_on_transfer": "Out on Transfer",
       "sold": "Sold (Off-book)",
       "voided": "Voided",
-      "on_hold": "On Hold"
+      "on_hold": "On Hold",
+      "plan_held": "Held by plan"
     },
     "labelCode": {
       "issued": "Label not used yet",
@@ -1694,7 +1699,8 @@
       "live": "Kept aside",
       "ended": "Ended",
       "back": "Back to {{number}}"
-    }
+    },
+    "planHeldHint": "Held by your plan — upgrade to sell it"
   },
   "returns": {
     "grading": {
@@ -3752,7 +3758,8 @@
       "damaged": "Damaged",
       "destroyed": "Destroyed",
       "void": "Void",
-      "on_hold": "On Hold"
+      "on_hold": "On Hold",
+      "plan_held": "Held by plan"
     },
     "sold": "Sold",
     "soldTitle": "Mark as sold",
@@ -8291,6 +8298,50 @@
         "body": "Refresh this page in a moment."
       },
       "back": "Back to Billing"
+    },
+    "keep": {
+      "title": "Choose what to keep",
+      "intro": {
+        "scheduled_change": "Your {{plan}} plan starts on {{when}} and has lower limits. Choose what to keep — the rest is put aside, never deleted.",
+        "cancel": "Your account moves to the {{plan}} plan on {{when}}. Choose what to keep — the rest is put aside, never deleted.",
+        "past_due_free": "If the payment isn't made, the {{plan}} plan's limits apply from {{when}}. Choose what to keep — the rest is put aside, never deleted."
+      },
+      "defaultRule": "If you don't choose, we keep the owner, your main warehouse and your oldest pieces (first in, first out). Upgrading brings everything back.",
+      "notApplied": "Nothing is put aside yet — this is a preview.",
+      "chosen": "Your choice is saved. We'll check it again when the plan changes.",
+      "count": "{{used}} of {{limit}}",
+      "save": "Save my choice",
+      "saved": "Saved.",
+      "saveError": "Couldn't save your choice — try again.",
+      "role": {
+        "owner": "Owner",
+        "manager": "Manager",
+        "worker": "Worker"
+      },
+      "users": {
+        "title": "Users",
+        "locked": "always kept",
+        "note": "Users you don't keep are signed out and can't sign in until you upgrade."
+      },
+      "locations": {
+        "title": "Locations",
+        "pieces_one": "{{count}} piece",
+        "pieces_other": "{{count}} pieces",
+        "main": "main warehouse",
+        "busy": "in use by a transfer or bazar",
+        "note": "Locations you don't keep are archived with their pieces in place; their pieces are held."
+      },
+      "pieces": {
+        "title": "Pieces in stock",
+        "variant": "Product",
+        "inStock": "In stock",
+        "keep": "Keep",
+        "keepFor": "Pieces of {{name}} to keep",
+        "lostDestroyed_one": "{{count}} lost or destroyed piece counts toward your limit and can't be held.",
+        "lostDestroyed_other": "{{count}} lost or destroyed pieces count toward your limit and can't be held.",
+        "notHoldable_one": "{{count}} piece that isn't sellable stock (reserved, packed, damaged, lost …) stays and counts.",
+        "notHoldable_other": "{{count}} pieces that aren't sellable stock (reserved, packed, damaged, lost …) stay and count."
+      }
     }
   },
   "paidPlans": {

@@ -425,6 +425,29 @@ public class ShopifyInventoryService {
             "transfer_return", pieceId + ":" + transferId, "movement_received");
     }
 
+    // ── Trigger: a plan-held piece released after an upgrade (+1) — Kashier S7b ──
+
+    /**
+     * Called after the restore transaction that moved a piece plan_held → available has committed, ONLY for a piece
+     * whose hold reached Shopify (PlanHoldShopifySync.releaseVerdict PUSHED — decided in that transaction): +1 at the
+     * Traced Main Warehouse through the existing increment path (trigger 'plan_release', key piece_id:keep_run_id,
+     * retried by IncrementRetryJob). Approved 2026-12-05 (Q11).
+     */
+    @Async
+    public CompletableFuture<Void> onPlanRelease(UUID tenantId, String pieceId, UUID keepRunId, UUID locationId) {
+        TenantContext.runAs(tenantId, () -> {
+            try {
+                UUID variantId = resolveVariantForPiece(pieceId);
+                if (variantId == null || locationId == null) return;
+                applyIncrementAdjustment(UUID.randomUUID(), variantId, locationId, 1,
+                    "plan_release", pieceId + ":" + keepRunId, "correction");
+            } catch (Exception e) {
+                log.error("Shopify inventory sync failed: trigger=plan_release piece={}", pieceId, e);
+            }
+        });
+        return CompletableFuture.completedFuture(null);
+    }
+
     // ── Trigger: Step 5a exchange dispatch (named decrement set — CLAUDE.md) ──
 
     /**
@@ -1538,6 +1561,7 @@ public class ShopifyInventoryService {
             case "receiving_session" -> "received";
             case "stock_take_found" -> "correction";
             case "transfer_return" -> "movement_received";
+            case "plan_release" -> "correction";
             default -> "restock";
         };
     }
@@ -1553,7 +1577,7 @@ public class ShopifyInventoryService {
         UUID tenantId = TenantContext.require();
         if (!IncrementRecoveryRules.INCREMENT_TRIGGERS.contains(triggerType)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                "triggerType must be receiving_session, return_inspection, hold_exit, stock_take_found or transfer_return");
+                "triggerType must be receiving_session, return_inspection, hold_exit, stock_take_found, transfer_return or plan_release");
         }
         List<FailedClaim> rows = tx.execute(st -> jdbc.query(
             FAILED_CLAIM_COLUMNS + "WHERE sia.tenant_id = ? AND sia.trigger_type = ? AND sia.trigger_id = ? " +

@@ -336,7 +336,12 @@ class RlsCoverageTest {
             // BillingPlanChangeHttpAppUserTest.i1 (tenant B's cancel never shows in A's status, each tenant's quote is
             // priced from its own plan, a manager 403).
             "/api/v1/billing/plan-change",
-            "/api/v1/billing/plan-change/quote"
+            "/api/v1/billing/plan-change/quote",
+            // Kashier billing S7b — the "choose what to keep" view: TenantContext + RLS (users, locations, pieces,
+            // billing_keep_selections, billing_subscriptions); the whole app as app_user in
+            // PlanKeepHttpAppUserTest.k11 (tenant B's owner never sees A's users / locations / pieces, app_user with no
+            // tenant reads 0 rows) and k10 (A's own view, the positive control).
+            "/api/v1/billing/keep"
     );
 
     // ── Patterns consciously excluded, with reasons ────────────────────────────

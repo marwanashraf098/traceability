@@ -101,6 +101,15 @@ public class BillingPlanChangeService {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
 
+    /** Kashier S7b — the keep step / restore (optional: a hand-built instance has none). */
+    private com.traceability.billing.keep.PlanKeepHook keepHook;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setPlanKeepHook(com.traceability.billing.keep.PlanKeepHook keepHook) {
+        this.keepHook = keepHook;
+    }
+
+
     public BillingPlanChangeService(BillingRenewalKashier kashier, KashierProvider provider, BillingCardCipher cipher,
                                     BillingRollout rollout, PlanChangeSettings settings,
                                     BillingRenewalSettings renewalSettings, BillingRenewalAlerter alerter,
@@ -285,6 +294,7 @@ public class BillingPlanChangeService {
             if (!writer.applyUpgrade(tenantId, sub.id(), q.from(), q.to(), sub.periodEnd())) {
                 throw new PlanChangeException(PlanChangeException.Code.UNAVAILABLE);
             }
+            if (keepHook != null) keepHook.upgraded(tenantId);
             ObjectNode d = planDetails(q);
             d.put("charged_minor", 0);
             d.put("reason", "under_minimum");
@@ -481,6 +491,7 @@ public class BillingPlanChangeService {
                 ledger(a.tenantId(), a.subscriptionId(), "proration_needs_review", source, d);
                 return new Done(false);
             }
+            if (keepHook != null) keepHook.upgraded(a.tenantId());
             jdbc.update("""
                     UPDATE billing_charge_attempts
                        SET status = 'succeeded', transaction_id = COALESCE(?, transaction_id),

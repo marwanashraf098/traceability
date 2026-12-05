@@ -784,6 +784,11 @@ public class FulfillService {
                 RETURNED_NEEDS_INSPECTION_AR);
         }
 
+        // 2c. PLAN_HELD (Kashier S7b): the store's plan put this piece aside — only an upgrade releases it.
+        if ("plan_held".equals(status)) {
+            return ScanResult.rejectedLocalized("PLAN_HELD", PLAN_HELD_EN, PLAN_HELD_AR);
+        }
+
         // 3. ALREADY_RESERVED: piece has an active allocation on any other order
         Integer reservedCount = jdbc.queryForObject(
             "SELECT COUNT(*) FROM allocations WHERE piece_id = ? AND status IN ('active','packed')",
@@ -2075,6 +2080,9 @@ public class FulfillService {
     static final String UNTAGGED_SCAN_MESSAGE =
         "This piece has no barcode yet (untagged) — it gets one when a label is stuck on and scanned";
 
+    /** Kashier S7b — a plan-held piece scanned at pick. */
+    public static final String PLAN_HELD_EN = "Held by your plan — upgrade to sell it";
+    public static final String PLAN_HELD_AR = "محجوزة بسبب باقتك — قم بالترقية لبيعها";
     static final String RETURNED_NEEDS_INSPECTION_EN =
         "This piece came back from the courier — run it through Scan returns first";
     static final String RETURNED_NEEDS_INSPECTION_AR =

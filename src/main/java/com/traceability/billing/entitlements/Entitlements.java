@@ -126,6 +126,41 @@ public class Entitlements {
         }
     }
 
+    /**
+     * Kashier S7b — the limits a tenant WILL have on a given plan (the keep step's picker shows them before the
+     * boundary): the same exemptions as {@link #effective} (not included / billing off → unlimited; Free before the paid
+     * start date → unlimited), then that plan's row — {@code version} null = its latest active version. Never throws.
+     */
+    public Effective forPlan(UUID tenantId, String code, String interval, Integer version) {
+        try {
+            Effective e = nested.execute(s -> {
+                if (!BillingRollout.includedTenant(jdbc, tenantId)) return Effective.unlimited(SOURCE_EXEMPT);
+                if (!rollout.on(tenantId)) return Effective.unlimited(SOURCE_BILLING_OFF);
+                if ("free".equals(code)) {
+                    LocalDate start = BillingLaunch.paidStartDate(jdbc, tenantId);
+                    if (start == null) return Effective.unlimited(SOURCE_ERROR);
+                    if (BillingLaunch.today(clock).isBefore(start)) return Effective.unlimited(SOURCE_BEFORE_PAID_START);
+                }
+                String source = "free".equals(code) ? SOURCE_FREE : SOURCE_SUBSCRIPTION;
+                if (version == null) {
+                    return plan(source, """
+                            SELECT code, limits::text AS limits, features::text AS features FROM billing_plans
+                             WHERE code = ? AND interval = ? AND active ORDER BY version DESC LIMIT 1
+                            """, code, interval == null ? "month" : interval);
+                }
+                return plan(source, """
+                        SELECT code, limits::text AS limits, features::text AS features FROM billing_plans
+                         WHERE code = ? AND interval = ? AND version = ?
+                        """, code, interval, version);
+            });
+            return e == null ? Effective.unlimited(SOURCE_ERROR) : e;
+        } catch (RuntimeException e) {
+            log.warn("entitlements: plan unreadable, failing open tenant={} error={}", tenantId,
+                e.getClass().getSimpleName());
+            return Effective.unlimited(SOURCE_ERROR);
+        }
+    }
+
     private Effective compute(UUID tenantId) {
         if (!BillingRollout.includedTenant(jdbc, tenantId)) return Effective.unlimited(SOURCE_EXEMPT);
         if (!rollout.on(tenantId)) return Effective.unlimited(SOURCE_BILLING_OFF);

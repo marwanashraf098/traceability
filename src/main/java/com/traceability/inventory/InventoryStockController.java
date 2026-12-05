@@ -484,7 +484,14 @@ public class InventoryStockController {
     // ═══════════════════════════════════════════════════════════════════════
 
     public record PhaseCounts(
-        long inWarehouse, long onTheWayOut, long delivered, long comingBack, long problem) {}
+        long inWarehouse, long onTheWayOut, long delivered, long comingBack, long problem,
+        /** Kashier S7b — pieces held by the store's plan ("Held by plan"); absent when 0. */
+        @com.fasterxml.jackson.annotation.JsonInclude(
+            com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) long heldByPlan) {
+        public PhaseCounts(long inWarehouse, long onTheWayOut, long delivered, long comingBack, long problem) {
+            this(inWarehouse, onTheWayOut, delivered, comingBack, problem, 0L);
+        }
+    }
 
     @GetMapping("/breakdown")
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
@@ -498,7 +505,7 @@ public class InventoryStockController {
                 SELECT status::text AS s, COUNT(*) AS c FROM pieces
                 WHERE tenant_id = ?
                   AND status IN ('available','reserved','packed','awaiting_pickup','with_courier',
-                                  'return_in_transit','return_pending_inspection','damaged','lost')
+                                  'return_in_transit','return_pending_inspection','damaged','lost','plan_held')
                 GROUP BY status
                 """,
                 (RowCallbackHandler) rs -> raw.put(rs.getString("s"), rs.getLong("c")),
@@ -529,7 +536,8 @@ public class InventoryStockController {
             long back = raw.getOrDefault("return_in_transit", 0L) + raw.getOrDefault("return_pending_inspection", 0L);
             long problem = raw.getOrDefault("damaged", 0L) + raw.getOrDefault("lost", 0L);
 
-            return new PhaseCounts(g, out, delivered != null ? delivered : 0L, back, problem);
+            return new PhaseCounts(g, out, delivered != null ? delivered : 0L, back, problem,
+                raw.getOrDefault("plan_held", 0L));
         });
     }
 

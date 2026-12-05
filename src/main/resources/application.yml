@@ -192,6 +192,15 @@ traced:
       enabled: ${TRACED_BILLING_PLAN_CHANGES_ENABLED:false}
       dry-run: ${TRACED_BILLING_PLAN_CHANGES_DRY_RUN:true}
       uninstall-cancel-enabled: ${TRACED_BILLING_UNINSTALL_CANCEL_ENABLED:false}
+    # Choose what to keep (S7b, PlanKeep). apply-enabled: at a plan boundary (scheduled change / cancel at the period end,
+    # a past-due store's move to Free + 7 days) users / locations / pieces over the new plan's limits are deactivated /
+    # archived / held. dry-run: logs "plan keep DRY RUN … WOULD HOLD / DEACTIVATE / ARCHIVE" with counts, changes
+    # nothing. Releases after an upgrade always run. plan-hold-shopify-enabled: a hold sends pushPlanHold (−N at the
+    # Traced Main location); off = the claim is recorded 'skipped' and holds change Traced only.
+    keep:
+      apply-enabled: ${TRACED_BILLING_KEEP_APPLY_ENABLED:false}
+      dry-run: ${TRACED_BILLING_KEEP_DRY_RUN:true}
+      plan-hold-shopify-enabled: ${TRACED_BILLING_PLAN_HOLD_SHOPIFY_ENABLED:false}
   # Returns portal fees per-store rollout (PortalFeesRollout): comma-separated tenant ids that get fees while
   # traced.portal-fees.settings-enabled stays false. Empty = no store (today's behaviour).
   portal-fees:

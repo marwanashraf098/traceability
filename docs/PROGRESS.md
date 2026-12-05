@@ -4,6 +4,29 @@
 
 ## Current state
 
+**Kashier billing S7b — "choose what to keep" + plan hold + Shopify (2026-12-05; MIGRATION V279; BUILT, NOT MERGED —
+branch feat/billing-s7b-keep, local commit only (not pushed), stopped before merge per the spec).** Rules: CLAUDE.md "S7b".
+- V279 `billing_keep_plan_hold` (built as V269, renamed 2026-12-05 after admin A2a took V269–V278): `billing_keep_selections`, `billing_keep_runs`, `plan_hold_shopify_syncs` (RLS + FORCE,
+  NULLIF), piece status `plan_held` (not counted toward limits), `locations.created_at`, users / locations reason 'plan'.
+  V279 checked free on origin/main and every branch after a fetch (2026-12-05 03:13 Cairo); rebased onto origin/main.
+- Switches (all off / dry run): `TRACED_BILLING_KEEP_APPLY_ENABLED=false`, `TRACED_BILLING_KEEP_DRY_RUN=true`,
+  `TRACED_BILLING_PLAN_HOLD_SHOPIFY_ENABLED=false`.
+- Shopify calls: `pushPlanHold` (10th named decrement, −N per variant at Main only, one call per keep run,
+  claim-before-call, single attempt, classified like pushTransferOut, `inactiveMainLevels` read first); `plan_release` +1
+  through the existing increment path, only for holds that reached Shopify. Main reconcile reads the claims table. No
+  absolute write, no other location.
+- Tests: PlanKeepHttpAppUserTest k1–k12 (whole app as app_user, cross-tenant incl. the GET endpoint), PlanHoldShopifySyncTest
+  p1–p8, PlanHoldClassificationWireTest (13), MainReconcilePlanHoldTest h1–h2, PlanHoldGuardTest g1–g4, PlanKeepUnitTest,
+  frontend billingS7b (5). Revert checks R1–R6 all red, restored + touched. Pre-approved edits: NamedDecrementSetGuardTest
+  (10), MigrationSmokeTest (278), NotTracedBackfillTest (223), RlsCoverageTest / PortalOrderLeakTest / ShadowOrderLeakTest
+  (`/billing/keep`). Full suite after the rebase onto f27c461e (V279), `mvn clean`, 2026-12-05 03:14–03:47 Cairo: 5781 run,
+  2 failures — PlanLimitPieceStatusTest.p2 (needed PLAN_HELD in its approved table) and ExchangeBackfillTest (known).
+  PlanLimitPieceStatusTest.p2: PLAN_HELD added to its not-counted list (approved 2026-12-05) — green. Frontend: tsc clean, vitest 2681/2681.
+- Known v1 gaps (ACCEPTED by Marawan 2026-12-05): a release before the hold claim is sent skips the whole batch claim (`released_before_sent`); a piece lost
+  from plan_held and later found gets no +1 (reconcile fixes it); the ops closeToFree path doesn't run the keep step; busy
+  locations (open transfer / bazar) are never archived; a held piece can't be marked damaged.
+- requirements-checklist.md has no billing items — nothing to tick.
+
 **Stock take — why a piece is "Out of scope" (ClickUp 123ru7v3w65, S1): BUILT, branch
 `fix/stocktake-out-of-scope-reasons`, NOT merged / NOT deployed (2026-12-04).** No migration. Read-only: no ledger write,
 no Shopify write.

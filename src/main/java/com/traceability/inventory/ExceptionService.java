@@ -886,6 +886,19 @@ public class ExceptionService {
             "  AND NOT EXISTS (SELECT 1 FROM exception_resolutions er WHERE er.tenant_id = y.tenant_id " +
             "        AND er.exception_type = 'void_hold_sync_failed' " +
             "        AND er.subject_key = 'void_hold_sync_failed:transfer_out:' || y.transfer_id || COALESCE(':batch:' || y.batch_id, '')) " +
+            // Kashier S7b: a plan hold's Shopify decrement (PlanHoldShopifySync) that got no confirmed answer, failed
+            // definitively with no attempts left, or sent nothing because a level at the Traced location is inactive.
+            "UNION ALL " +
+            "SELECT 'void_hold_sync_failed', 'CRITICAL', 'plan_hold', 'plan_hold', y.keep_run_id::text, y.error, " +
+            "       NULL, NULL, y.status, y.created_at, " +
+            "       'void_hold_sync_failed:plan_hold:' || y.keep_run_id, y.status, y.reason " +
+            "FROM plan_hold_shopify_syncs y " +
+            "WHERE y.tenant_id = ? " +
+            "  AND (y.status = 'failed_ambiguous' OR (y.status = 'failed' AND y.attempt_count >= " + PlanHoldShopifySync.MAX_ATTEMPTS + ") " +
+            "       OR (y.status = 'skipped' AND y.reason = '" + com.traceability.integrations.shopify.ShopifyMainLevelInactiveException.REASON + "')) " +
+            "  AND NOT EXISTS (SELECT 1 FROM exception_resolutions er WHERE er.tenant_id = y.tenant_id " +
+            "        AND er.exception_type = 'void_hold_sync_failed' " +
+            "        AND er.subject_key = 'void_hold_sync_failed:plan_hold:' || y.keep_run_id) " +
             // Part D P2 (2026-11-08): a stock-take write-off push / a Main reconcile Part 1 decrement that sent
             // NOTHING because an item has no active level at the Traced location (a write there would land on a
             // hidden level). A person re-activates the item at the location, then re-pushes / the next run sends.
@@ -908,7 +921,7 @@ public class ExceptionService {
             "        AND er.exception_type = 'void_hold_sync_failed' " +
             "        AND er.subject_key = 'void_hold_sync_failed:main_reconcile_part1:' || c.id) " +
             "ORDER BY occurred_at ASC",
-            tid, tid, tid, tid);
+            tid, tid, tid, tid, tid);
     }
 
     /**
@@ -2572,6 +2585,19 @@ public class ExceptionService {
                 item.put("actionUrl", ordersUrl(item));
             }
             case "void_hold_sync_failed" -> {
+                if ("plan_hold".equals(item.get("trigger_type"))) {
+                    // Kashier S7b: a plan hold's main-warehouse decrease didn't confirm / was refused / wasn't sent.
+                    boolean ambiguous = "failed_ambiguous".equals(item.get("live_status"));
+                    item.put("descriptionEn", ambiguous
+                        ? "Shopify didn't confirm the stock decrease for pieces held by your plan — check the main warehouse quantities in Shopify; it won't be sent again"
+                        : "The stock decrease for pieces held by your plan didn't reach Shopify — Traced and Shopify inventory have diverged");
+                    item.put("descriptionAr", ambiguous
+                        ? "لم يؤكد Shopify خفض المخزون للقطع المحجوزة بسبب باقتك — راجع كميات المستودع الرئيسي في Shopify؛ لن يُعاد الإرسال"
+                        : "لم يصل خفض المخزون للقطع المحجوزة بسبب باقتك إلى Shopify — اختلف مخزون Traced عن Shopify");
+                    item.put("suggestedAction", "verify_shopify_inventory");
+                    item.put("actionUrl", "/settings?tab=billing");
+                    return;
+                }
                 if ("transfer_out".equals(item.get("trigger_type"))) {
                     // Issue 2: a transfer's main-warehouse decrement didn't confirm.
                     boolean ambiguous = "failed_ambiguous".equals(item.get("live_status"));

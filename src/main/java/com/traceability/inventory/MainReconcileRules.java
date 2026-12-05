@@ -98,6 +98,8 @@ public final class MainReconcileRules {
     public static final String CLAIM_AMBIGUOUS           = "claim_ambiguous";
     public static final String STOCK_TAKE_SYNC_IN_FLIGHT = "stock_take_sync_in_flight";
     public static final String TRANSFER_SYNC_IN_FLIGHT   = "transfer_sync_in_flight";
+    /** Kashier S7b: a plan-hold Shopify claim of this variant is queued / being sent / unconfirmed. */
+    public static final String PLAN_HOLD_SYNC_IN_FLIGHT  = "plan_hold_sync_in_flight";
     public static final String FULFILLMENT_UNREADABLE    = "fulfillment_unreadable";
     public static final String FULFILLMENT_PENDING       = "fulfillment_pending";
     public static final String FULFILLMENT_CANCELLED     = "fulfillment_cancelled";
@@ -123,7 +125,7 @@ public final class MainReconcileRules {
 
     public static final List<String> SKIP_ORDER = List.of(NOT_LINKED, SHOPIFY_UNREAD, RECONCILE_WRITE_IN_FLIGHT, PART1_IN_FLIGHT,
         ARRIVAL_REVISIT_PENDING, CLAIM_IN_FLIGHT, CLAIM_AMBIGUOUS, STOCK_TAKE_SYNC_IN_FLIGHT, TRANSFER_SYNC_IN_FLIGHT,
-        FULFILLMENT_UNREADABLE, FULFILLMENT_PENDING, FULFILLMENT_CANCELLED, NOT_ACTIVATED_AT_MAIN, SHOPIFY_EXCHANGE_IN_CUSTODY);
+        PLAN_HOLD_SYNC_IN_FLIGHT, FULFILLMENT_UNREADABLE, FULFILLMENT_PENDING, FULFILLMENT_CANCELLED, NOT_ACTIVATED_AT_MAIN, SHOPIFY_EXCHANGE_IN_CUSTODY);
 
     /**
      * Interim guard — true when the tenant has a Shopify-native exchange ({@link ShopifyNativeExchange} rule) whose
@@ -176,6 +178,15 @@ public final class MainReconcileRules {
     public static final String P1_IN_FLIGHT_STATUSES_SQL = "('queued', 'pending', 'failed', 'failed_ambiguous')";
 
     static final String CUSTODY_SQL = "('available', 'reserved', 'packed', 'awaiting_pickup')";
+
+    /**
+     * Kashier S7b: a plan-held piece whose hold never reached Shopify (claim skipped — switch off, not counting, … — or
+     * not yet pushed) is still, for Shopify, an available piece: the target counts it like one. A hold that was pushed
+     * took it out of Shopify's count — the target leaves it out. Alias {@code p}.
+     */
+    static String heldStillCountedSql(String p) {
+        return "(" + p + ".status = 'plan_held' AND NOT " + PlanHoldShopifySync.holdPushedSql(p) + ")";
+    }
 
     /**
      * THE base the target is compared with (2026-12-01): Shopify's on_hand at Main minus its damaged quantity. The
@@ -379,11 +390,11 @@ public final class MainReconcileRules {
         "  FROM variants v WHERE v.tenant_id = :t AND v.id = ANY(CAST(:ids AS uuid[])) " +
         "), custody AS ( " +
         "  SELECT p.variant_id, " +
-        "         COUNT(*) FILTER (WHERE p.status::text IN " + CUSTODY_SQL + ") AS custody, " +
+        "         COUNT(*) FILTER (WHERE p.status::text IN " + CUSTODY_SQL + " OR " + heldStillCountedSql("p") + ") AS custody, " +
         "         COUNT(*) FILTER (WHERE p.status = 'damaged') AS damaged " +
         "  FROM pieces p JOIN v ON v.variant_id = p.variant_id " +
         "  WHERE p.tenant_id = :t AND p.current_location_id = :main " +
-        "    AND p.status::text IN ('available', 'reserved', 'packed', 'awaiting_pickup', 'damaged') " +
+        "    AND p.status::text IN ('available', 'reserved', 'packed', 'awaiting_pickup', 'damaged', 'plan_held') " +
         "  GROUP BY p.variant_id " +
         "), away_p AS ( " +
         "  SELECT p.variant_id, " +
@@ -415,7 +426,8 @@ public final class MainReconcileRules {
         "      ORDER BY t_out.created_at DESC, t_out.id DESC LIMIT 1) outb ON true " +
         "  WHERE p.tenant_id = :t " +
         "    AND (p.status = 'out_on_transfer' " +
-        "         OR (p.status::text IN " + CUSTODY_SQL + " AND p.current_location_id IS DISTINCT FROM :main)) " +
+        "         OR ((p.status::text IN " + CUSTODY_SQL + " OR " + heldStillCountedSql("p") + ") " +
+        "             AND p.current_location_id IS DISTINCT FROM :main)) " +
         // B1 (2026-12-01): a piece out on a transfer it LEFT DAMAGED is never in the target — damaged at Main isn't
         // either (Shopify holds it in its damaged bucket, which the compared base already subtracts, or never counted it).
         "    AND NOT EXISTS (SELECT 1 FROM transfer_pieces tpd WHERE tpd.piece_id = p.id AND tpd.tenant_id = p.tenant_id " +
@@ -627,6 +639,10 @@ public final class MainReconcileRules {
         "                    OR (y.status = 'failed' AND y.attempt_count < " + TransferShopifySync.MAX_ATTEMPTS + ")) " +
         "               AND jsonb_typeof(y.deltas) = 'object' AND jsonb_exists(y.deltas, v.variant_id::text))) " +
         "           AS transfer_sync_in_flight, " +
+        "       EXISTS (SELECT 1 FROM plan_hold_shopify_syncs ph WHERE ph.tenant_id = :t " +
+        "               AND (ph.status IN ('queued', 'pending', 'failed_ambiguous') " +
+        "                    OR (ph.status = 'failed' AND ph.attempt_count < " + PlanHoldShopifySync.MAX_ATTEMPTS + ")) " +
+        "               AND jsonb_exists(ph.deltas, v.variant_id::text)) AS plan_hold_sync_in_flight, " +
         "       (COALESCE(fsum.unreadable, false) OR COALESCE(uf.unreadable, false) OR COALESCE(sx.unreadable, false)) " +
         "           AS fulfillment_unreadable, " +
         "       COALESCE(fsum.pending, false) AS fulfillment_pending, " +
@@ -656,7 +672,7 @@ public final class MainReconcileRules {
     public static final String TRACED_VARIANTS_SQL =
         "SELECT DISTINCT p.variant_id FROM pieces p WHERE p.tenant_id = :t " +
         "  AND (p.status = 'out_on_transfer' " +
-        "       OR (p.status::text IN ('available', 'reserved', 'packed', 'awaiting_pickup', 'damaged') " +
+        "       OR (p.status::text IN ('available', 'reserved', 'packed', 'awaiting_pickup', 'damaged', 'plan_held') " +
         "           AND p.current_location_id = :main) " +
         "       OR (p.status::text IN " + CUSTODY_SQL + " AND p.current_location_id IS DISTINCT FROM :main)) " +
         "UNION " +

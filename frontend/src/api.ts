@@ -1769,6 +1769,8 @@ export function getInventoryVariantBreakdown(variantId: string) {
 }
 
 export interface InventoryPhaseCounts {
+  /** Kashier S7b — pieces held by the plan; absent when 0. */
+  heldByPlan?: number
   inWarehouse: number
   onTheWayOut: number
   delivered: number
@@ -5835,6 +5837,37 @@ async function billingJson<T>(path: string, method: string, body?: unknown): Pro
     throw new ServerMessageError(res.status, b?.code, b?.message_en ?? `${res.status}`, b?.message_ar)
   }
   return res.json()
+}
+
+/** Kashier S7b — "choose what to keep" before a plan boundary. */
+export interface KeepView {
+  boundary: null | { trigger: 'scheduled_change' | 'cancel' | 'past_due_free'; key: string; at: string; planCode: string }
+  applies?: boolean
+  limits?: { pieces: number | null; users: number | null; locations: number | null }
+  chosen?: boolean
+  chosenAt?: string
+  users?: { id: string; name: string; role: string; keep: boolean; locked?: boolean }[]
+  locations?: { id: string; name: string; pieces: number; keep: boolean; main?: boolean; locked?: boolean }[]
+  pieces?: {
+    counted: number
+    notHoldable: number
+    lostDestroyed: number
+    variants: { variantId: string; productTitle: string; variantTitle: string | null; sku: string | null;
+                inStock: number; minKeep: number; keep: number }[]
+  }
+}
+
+/** null when billing is off for the tenant (404). */
+export async function getKeepView(): Promise<KeepView | null> {
+  const res = await authFetch('/billing/keep')
+  if (res.status === 404) return null
+  if (!res.ok) throw new Error(`${res.status}`)
+  return res.json()
+}
+
+export function saveKeepChoice(body: { boundaryKey: string; userIds: string[]; locationIds: string[];
+                                       pieces: Record<string, number> }) {
+  return billingJson<KeepView>('/billing/keep', 'PUT', body)
 }
 
 export function getPlanChangeQuote(planCode: string, interval: string) {

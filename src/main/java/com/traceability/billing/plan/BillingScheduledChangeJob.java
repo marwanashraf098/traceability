@@ -73,6 +73,15 @@ public class BillingScheduledChangeJob {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
 
+    /** Kashier S7b — the keep step / restore (optional: a hand-built instance has none). */
+    private com.traceability.billing.keep.PlanKeepHook keepHook;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setPlanKeepHook(com.traceability.billing.keep.PlanKeepHook keepHook) {
+        this.keepHook = keepHook;
+    }
+
+
     public BillingScheduledChangeJob(KashierProvider provider, PlanChangeSettings settings, JobScheduler jobs,
                                      @FlywayDataSource DataSource ownerDs, JdbcTemplate jdbc,
                                      PlatformTransactionManager txm) {
@@ -135,7 +144,14 @@ public class BillingScheduledChangeJob {
             Map<String, Object> sub = rows.get(0);
             OffsetDateTime end = (OffsetDateTime) jdbc.queryForObject(
                     "SELECT current_period_end FROM billing_subscriptions WHERE id = ?", OffsetDateTime.class, subId);
+            UUID cancelledBy = jdbc.query("SELECT cancel_requested_by FROM billing_subscriptions WHERE id = ?",
+                    rs -> rs.next() ? rs.getObject(1, UUID.class) : null, subId);
             if (!new BillingSubscriptionWriter(jdbc).endAtPeriodEnd(tenantId, subId, end)) return false;
+            // S7b: the keep step for the Free plan, in this transaction (under a savepoint).
+            if (keepHook != null) {
+                keepHook.boundary(tenantId, com.traceability.billing.keep.PlanKeep.TRIGGER_CANCEL, end.toInstant(),
+                        cancelledBy);
+            }
             ObjectNode d = JSON.createObjectNode();
             d.put("from_plan_code", (String) sub.get("plan_code"));
             d.put("from_interval", (String) sub.get("interval"));

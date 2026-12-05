@@ -44,6 +44,9 @@ public final class BillingNoticeEmail {
             case "limit_80", "limit_100" -> planLimit(prefix, "limit_100".equals(kind), payload, test, billingUrl);
             case "downgrade_scheduled" -> downgradeScheduled(prefix, payload, test, billingUrl);
             case "cancel_scheduled" -> cancelScheduled(prefix, payload, test, billingUrl);
+            case "keep_reminder" -> keepReminder(prefix, payload, test, billingUrl);
+            case "pieces_held" -> piecesHeld(prefix, payload, test, billingUrl);
+            case "plan_restored" -> planRestored(prefix, payload, test, billingUrl);
             default -> throw new IllegalArgumentException("unknown notice kind");
         };
     }
@@ -258,6 +261,86 @@ public final class BillingNoticeEmail {
                 full ? "Your usage has reached what your plan allows." : "You've used 80% or more of what your plan allows.",
                 nextEn, en,
                 "ترقية الباقة", "Upgrade your plan", url));
+    }
+
+    // ── Kashier S7b — choose what to keep ──────────────────────────────────────
+
+    /** Before the boundary: what would be put aside (payload: plan_code, at, hold_pieces, deactivate_users,
+     *  archive_locations). */
+    private static Rendered keepReminder(String prefix, JsonNode p, boolean test, String url) {
+        String subject = prefix + "اختر ما تحتفظ به في باقتك الجديدة / Choose what to keep on your new plan";
+        String plan = ReceiptFormat.planName(text(p, "plan_code"));
+        Instant at = instant(p, "at");
+        List<String[]> ar = new ArrayList<>();
+        List<String[]> en = new ArrayList<>();
+        if (!plan.isEmpty()) { ar.add(row("الباقة الجديدة", "Traced " + plan)); en.add(row("New plan", "Traced " + plan)); }
+        if (at != null) {
+            LocalDate day = at.atZone(BillingLaunch.CAIRO).toLocalDate();
+            ar.add(row("يبدأ في", ReceiptFormat.dateAr(day)));
+            en.add(row("Starts", ReceiptFormat.dateEn(day)));
+        }
+        addCounts(p, "hold_pieces", "deactivate_users", "archive_locations", ar, en, "ستُحجز", "Held");
+        return new Rendered(subject, page(subject, test,
+                "باقتك الجديدة لا تشمل كل ما لديك",
+                "عند بدء باقتك الجديدة سيتم حجز ما يزيد عن حدودها — لا يُحذف شيء.",
+                "اختر ما تحتفظ به من الإعدادات ← الفوترة. إذا لم تختر، نحتفظ بأقدم القطع وبالمالك والمستودع الرئيسي.", ar,
+                "Your new plan doesn't cover everything you have",
+                "When your new plan starts, what's over its limits will be put aside — nothing is deleted.",
+                "Choose what to keep from Settings → Billing. If you don't choose, we keep your oldest pieces, the owner "
+                        + "and your main warehouse.", en,
+                "اختر ما تحتفظ به", "Choose what to keep", url));
+    }
+
+    /** After the boundary: what was put aside (payload: plan_code, held_pieces, deactivated_users, archived_locations,
+     *  variants[{name, count}], more_variants). */
+    private static Rendered piecesHeld(String prefix, JsonNode p, boolean test, String url) {
+        String subject = prefix + "تم حجز بعض المخزون بسبب باقتك / Some stock is held by your plan";
+        String plan = ReceiptFormat.planName(text(p, "plan_code"));
+        List<String[]> ar = new ArrayList<>();
+        List<String[]> en = new ArrayList<>();
+        if (!plan.isEmpty()) { ar.add(row("الباقة", "Traced " + plan)); en.add(row("Plan", "Traced " + plan)); }
+        addCounts(p, "held_pieces", "deactivated_users", "archived_locations", ar, en, "حُجزت", "Held");
+        for (JsonNode v : p.path("variants")) {
+            String name = v.path("name").asText("");
+            ar.add(row(name, String.valueOf(v.path("count").asInt())));
+            en.add(row(name, String.valueOf(v.path("count").asInt())));
+        }
+        int more = p.path("more_variants").asInt(0);
+        if (more > 0) { ar.add(row("منتجات أخرى", String.valueOf(more))); en.add(row("Other variants", String.valueOf(more))); }
+        return new Rendered(subject, page(subject, test,
+                "تم حجز ما يزيد عن حدود باقتك",
+                "القطع المحجوزة لا تُباع ولا تُجهز للشحن، والمستخدمون الموقوفون لا يمكنهم تسجيل الدخول. لا يُحذف شيء.",
+                "قم بترقية باقتك لاستعادة كل شيء تلقائيًا.", ar,
+                "What's over your plan's limits is now held",
+                "Held pieces can't be sold or picked, and deactivated users can't sign in. Nothing is deleted.",
+                "Upgrade your plan to get everything back automatically.", en,
+                "ترقية الباقة", "Upgrade your plan", url));
+    }
+
+    /** After an upgrade (payload: plan_code, released_pieces, reactivated_users, unarchived_locations). */
+    private static Rendered planRestored(String prefix, JsonNode p, boolean test, String url) {
+        String subject = prefix + "عاد كل شيء بعد الترقية / Restored after your upgrade";
+        String plan = ReceiptFormat.planName(text(p, "plan_code"));
+        List<String[]> ar = new ArrayList<>();
+        List<String[]> en = new ArrayList<>();
+        if (!plan.isEmpty()) { ar.add(row("الباقة", "Traced " + plan)); en.add(row("Plan", "Traced " + plan)); }
+        addCounts(p, "released_pieces", "reactivated_users", "unarchived_locations", ar, en, "عادت", "Restored");
+        return new Rendered(subject, page(subject, test,
+                "عاد ما كان محجوزًا",
+                "باقتك الجديدة تسمح بما كان محجوزًا، فأعدناه.",
+                "القطع المستعادة متاحة للبيع، والمستخدمون يمكنهم تسجيل الدخول من جديد.", ar,
+                "What was held is back",
+                "Your new plan covers what was held, so we brought it back.",
+                "Restored pieces can be sold again, and users can sign in again.", en,
+                "الفوترة", "Billing", url));
+    }
+
+    private static void addCounts(JsonNode p, String pieces, String users, String locations, List<String[]> ar,
+                                  List<String[]> en, String verbAr, String verbEn) {
+        int np = p.path(pieces).asInt(0), nu = p.path(users).asInt(0), nl = p.path(locations).asInt(0);
+        if (np > 0) { ar.add(row("القطع (" + verbAr + ")", String.valueOf(np))); en.add(row("Pieces (" + verbEn.toLowerCase(Locale.ROOT) + ")", String.valueOf(np))); }
+        if (nu > 0) { ar.add(row("المستخدمون", String.valueOf(nu))); en.add(row("Users", String.valueOf(nu))); }
+        if (nl > 0) { ar.add(row("المواقع", String.valueOf(nl))); en.add(row("Locations", String.valueOf(nl))); }
     }
 
     // ── downgrade wording ──────────────────────────────────────────────────────

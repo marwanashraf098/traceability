@@ -32,7 +32,7 @@ class PlanLimitPieceStatusTest {
             PieceStatus.LOST, PieceStatus.DESTROYED));
         assertThat(PieceStatus.NOT_COUNTED_TOWARD_LIMIT).isEqualTo(EnumSet.of(
             PieceStatus.WITH_COURIER, PieceStatus.DELIVERED, PieceStatus.RETURN_IN_TRANSIT, PieceStatus.SOLD,
-            PieceStatus.TRANSFERRED_OUT, PieceStatus.VOIDED));
+            PieceStatus.TRANSFERRED_OUT, PieceStatus.VOIDED, PieceStatus.PLAN_HELD));
     }
 
     @Test

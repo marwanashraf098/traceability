@@ -862,6 +862,7 @@ public class MainReconcileService {
                         : flag(r, "claim_ambiguous") ? MainReconcileRules.CLAIM_AMBIGUOUS
                         : flag(r, "stock_take_sync_in_flight") ? MainReconcileRules.STOCK_TAKE_SYNC_IN_FLIGHT
                         : flag(r, "transfer_sync_in_flight") ? MainReconcileRules.TRANSFER_SYNC_IN_FLIGHT
+                        : flag(r, "plan_hold_sync_in_flight") ? MainReconcileRules.PLAN_HOLD_SYNC_IN_FLIGHT
                         : flag(r, "fulfillment_unreadable") ? MainReconcileRules.FULFILLMENT_UNREADABLE
                         : flag(r, "fulfillment_pending") ? MainReconcileRules.FULFILLMENT_PENDING
                         : flag(r, "fulfillment_cancelled") ? MainReconcileRules.FULFILLMENT_CANCELLED

@@ -335,6 +335,46 @@ public class UserService {
             Map.of("deactivated_role", currentRole, "sessions_revoked", revoked));
     }
 
+    // ── Plan keep (Kashier S7b) ────────────────────────────────────────────────
+
+    /**
+     * Kashier S7b — the plan keep step deactivates a user the new plan doesn't cover: the SAME deactivation as
+     * {@link #deactivate} (active false, every live session revoked 'user_deactivated', one audit row), marked
+     * {@code deactivated_reason = 'plan'} so an upgrade may bring it back. Never an owner the caller must keep (PlanKeep
+     * always keeps the scheduling / oldest owner). Caller's transaction + tenant context. Returns false when the user
+     * was already inactive (nothing done).
+     */
+    public boolean deactivateForPlan(UUID targetId, UUID keepRunId) {
+        UUID tenantId = TenantContext.require();
+        int changed = jdbc.update(
+            "UPDATE users SET active = false, deactivated_reason = 'plan' WHERE id = ? AND tenant_id = ? AND active = true",
+            targetId, tenantId);
+        if (changed == 0) return false;
+        int revoked = jdbc.update(
+            "UPDATE refresh_tokens SET revoked_at = now(), revoked_reason = 'user_deactivated' " +
+            "WHERE user_id = ? AND tenant_id = ? AND revoked_at IS NULL",
+            targetId, tenantId);
+        audit.record(null, "user_deactivate", "user", targetId.toString(),
+            Map.of("reason", "plan", "keep_run_id", String.valueOf(keepRunId), "sessions_revoked", revoked));
+        return true;
+    }
+
+    /**
+     * Kashier S7b — an upgrade brings back a user the keep step deactivated ({@code deactivated_reason = 'plan'}
+     * ONLY — a user deactivated by hand is never touched). No session is created; they sign in again.
+     */
+    public boolean reactivateForPlan(UUID targetId, UUID keepRunId) {
+        UUID tenantId = TenantContext.require();
+        int changed = jdbc.update(
+            "UPDATE users SET active = true, deactivated_reason = NULL " +
+            "WHERE id = ? AND tenant_id = ? AND active = false AND deactivated_reason = 'plan'",
+            targetId, tenantId);
+        if (changed == 0) return false;
+        audit.record(null, "user_reactivate", "user", targetId.toString(),
+            Map.of("reason", "plan", "keep_run_id", String.valueOf(keepRunId)));
+        return true;
+    }
+
     // ── Private helpers ───────────────────────────────────────────────────────
 
     private void validateTargetRoleAccess(String actorRole, String targetRole, String verb) {

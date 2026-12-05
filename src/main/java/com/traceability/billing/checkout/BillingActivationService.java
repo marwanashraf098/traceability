@@ -93,6 +93,14 @@ public class BillingActivationService {
     private JobScheduler jobs;
 
     /** S6a: the old card's token delete is enqueued after a recovery commits (optional: absent in slice tests). */
+    /** Kashier S7b — the keep step / restore (optional: a hand-built instance has none). */
+    private com.traceability.billing.keep.PlanKeepHook keepHook;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setPlanKeepHook(com.traceability.billing.keep.PlanKeepHook keepHook) {
+        this.keepHook = keepHook;
+    }
+
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setJobs(JobScheduler jobs) {
         this.jobs = jobs;
@@ -197,6 +205,8 @@ public class BillingActivationService {
                 markReview(a, List.of("already_subscribed"), source);
                 return Outcome.NEEDS_REVIEW;
             }
+            // S7b: a first paid plan — restore what it allows (and cancel a pending past-due keep step).
+            if (keepHook != null) keepHook.upgraded(a.tenantId());
             UUID periodId = jdbc.queryForObject("""
                     INSERT INTO billing_periods
                         (tenant_id, subscription_id, period_start, period_end, plan_code, interval, plan_version,
@@ -310,7 +320,12 @@ public class BillingActivationService {
             BillingSubscriptionWriter writer = new BillingSubscriptionWriter(jdbc);
             boolean recovered = writer.recoverFromPastDue(a.tenantId(), subId, start, end);
             // S7a: the declined period was billed on a scheduled plan → the subscription takes it now.
+            UUID scheduledBy = keepHook == null ? null : keepHook.scheduledBy(subId);
             boolean switched = recovered && writer.switchToPeriodPlan(a.tenantId(), subId, start);
+            if (switched && keepHook != null) {
+                keepHook.boundary(a.tenantId(), com.traceability.billing.keep.PlanKeep.TRIGGER_SCHEDULED_CHANGE,
+                        start.toInstant(), scheduledBy);
+            }
             receipts.issueWithinSettle(s, a.tenantId(), a.id());
 
             ObjectNode paid = details(a, source);

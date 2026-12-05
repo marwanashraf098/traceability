@@ -96,6 +96,15 @@ public class BillingRenewalService {
     private final BillingNotices notices;
     private final BillingRecoverySettings recovery;
 
+    /** Kashier S7b — the keep step / restore (optional: a hand-built instance has none). */
+    private com.traceability.billing.keep.PlanKeepHook keepHook;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setPlanKeepHook(com.traceability.billing.keep.PlanKeepHook keepHook) {
+        this.keepHook = keepHook;
+    }
+
+
     public BillingRenewalService(BillingRenewalKashier kashier, KashierProvider provider, BillingCardCipher cipher,
                                  BillingRollout rollout, BillingRenewalSettings settings, BillingRenewalAlerter alerter,
                                  JdbcTemplate jdbc, PlatformTransactionManager txm, BillingReceipts receipts,
@@ -500,7 +509,13 @@ public class BillingRenewalService {
             boolean recovered = !moved && writer.recoverFromPastDue(a.tenantId(), subId, start, end);
             boolean advanced = moved || recovered;
             // S7a: a period billed on a scheduled plan → the subscription takes that plan now (the boundary passed).
+            UUID scheduledBy = keepHook == null ? null : keepHook.scheduledBy(subId);
             boolean switched = advanced && writer.switchToPeriodPlan(a.tenantId(), subId, start);
+            // S7b: a scheduled change reached its boundary — the keep step for the new plan, same transaction.
+            if (switched && keepHook != null) {
+                keepHook.boundary(a.tenantId(), com.traceability.billing.keep.PlanKeep.TRIGGER_SCHEDULED_CHANGE,
+                        start.toInstant(), scheduledBy);
+            }
             // S5b: the receipt, under a savepoint — a receipt problem never stops this payment being recorded.
             receipts.issueWithinSettle(s, a.tenantId(), a.id());
             ObjectNode d = details(a.id(), a.ref(), a.amountMinor(), a.mode(), source);

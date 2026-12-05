@@ -1623,6 +1623,107 @@ class ShopifyHttpGateway implements ShopifyGateway {
         }
     }
 
+    private static final String PLAN_HOLD_MUTATION = """
+            mutation PlanHold($input: InventoryAdjustQuantitiesInput!, $idempotencyKey: String!) {
+              inventoryAdjustQuantities(input: $input) @idempotent(key: $idempotencyKey) {
+                inventoryAdjustmentGroup { createdAt }
+                userErrors { field message code }
+              }
+            }
+            """;
+
+    /**
+     * Kashier S7b — the tenth named decrement (plan hold). Deliberately self-contained, like {@link #pushTransferOut}:
+     * no executeGraphQL() (its Resilience4j retry would silently re-send a timed-out −N), exactly one HTTP attempt,
+     * classified exactly like pushTransferOut. No code is shared with any other decrement method.
+     */
+    @Override
+    public void pushPlanHold(String shopDomain, String token, List<InventoryDelta> deltas,
+                             String locationGid, String referenceDocumentUri, String idempotencyKey) {
+        if (deltas == null || deltas.isEmpty()) {
+            throw new IllegalArgumentException("pushPlanHold requires at least one delta");
+        }
+        for (InventoryDelta d : deltas) {
+            if (d.negativeDelta() >= 0) {
+                throw new IllegalArgumentException(
+                    "pushPlanHold requires a negative delta per variant; got "
+                    + d.negativeDelta() + " for " + d.inventoryItemGid());
+            }
+        }
+
+        ArrayNode changes = mapper.createArrayNode();
+        for (InventoryDelta d : deltas) {
+            ObjectNode change = mapper.createObjectNode()
+                .put("delta", d.negativeDelta())
+                .put("inventoryItemId", d.inventoryItemGid())
+                .put("locationId", locationGid);
+            change.putNull("changeFromQuantity");
+            changes.add(change);
+        }
+        ObjectNode input = mapper.createObjectNode()
+            .put("reason", "correction")
+            .put("name", "available")
+            .put("referenceDocumentUri", referenceDocumentUri);
+        input.set("changes", changes);
+        ObjectNode vars = mapper.createObjectNode();
+        vars.set("input", input);
+        vars.put("idempotencyKey", idempotencyKey);
+
+        String url = "https://" + shopDomain + "/admin/api/" + apiVersion + "/graphql.json";
+        ObjectNode body = mapper.createObjectNode()
+            .put("query", PLAN_HOLD_MUTATION).set("variables", vars);
+
+        JsonNode response;
+        try {
+            response = restClient.post()
+                .uri(url)
+                .header("X-Shopify-Access-Token", token)
+                .header("Content-Type", "application/json")
+                .body(body)
+                .retrieve()
+                .body(JsonNode.class);
+        } catch (HttpClientErrorException e) {
+            throw new ShopifyException(
+                "Plan hold HTTP " + e.getStatusCode().value() + " for " + shopDomain, e);
+        } catch (HttpServerErrorException e) {
+            // A 5xx does not prove nothing was applied — AMBIGUOUS, never re-sent automatically.
+            throw new ShopifyAmbiguousException(
+                "Plan hold HTTP " + e.getStatusCode().value() + " from " + shopDomain + " — not confirmed", e);
+        } catch (ResourceAccessException e) {
+            throw new ShopifyAmbiguousException("Plan hold: no confirmed response from " + shopDomain, e);
+        } catch (RestClientException e) {
+            throw new ShopifyAmbiguousException(
+                "Plan hold: unclassifiable response from " + shopDomain + ": " + e.getMessage(), e);
+        }
+        if (response == null) {
+            throw new ShopifyAmbiguousException("Plan hold: null response body from " + shopDomain);
+        }
+        JsonNode errors = response.get("errors");
+        if (errors != null && errors.isArray() && errors.size() > 0) {
+            boolean onlyThrottled = true;
+            for (JsonNode err : errors) {
+                if (!"THROTTLED".equals(err.path("extensions").path("code").asText(""))) { onlyThrottled = false; break; }
+            }
+            JsonNode throttledData = response.get("data");
+            if (onlyThrottled && (throttledData == null || throttledData.isNull())) {
+                throw new ShopifyException("Plan hold GraphQL error (THROTTLED): not executed by Shopify");
+            }
+            String code = errors.get(0).path("extensions").path("code").asText("");
+            throw new ShopifyAmbiguousException("Plan hold GraphQL error"
+                + (code.isBlank() ? "" : " (" + code + ")") + ": "
+                + errors.get(0).path("message").asText() + " — not confirmed");
+        }
+        JsonNode data = response.get("data");
+        if (data == null) {
+            throw new ShopifyAmbiguousException("Plan hold: response had no data field from " + shopDomain);
+        }
+        JsonNode userErrors = data.path("inventoryAdjustQuantities").path("userErrors");
+        if (userErrors.isArray() && !userErrors.isEmpty()) {
+            String msg = userErrors.get(0).path("message").asText("unknown error");
+            throw new ShopifyException("Plan hold failed: " + msg);
+        }
+    }
+
     private static final String PIECE_WRITE_OFF_MUTATION = """
             mutation PieceWriteOff($input: InventoryAdjustQuantitiesInput!, $idempotencyKey: String!) {
               inventoryAdjustQuantities(input: $input) @idempotent(key: $idempotencyKey) {

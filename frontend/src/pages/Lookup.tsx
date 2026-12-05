@@ -294,6 +294,12 @@ function PieceView({ result, onRefresh }: { result: PieceLookupResult; onRefresh
               <Badge status={result.status} />
               <span className="text-small font-semibold text-danger">· {result.currentLocation?.name}</span>
             </span>
+          ) : result.status === 'plan_held' ? (
+            // Kashier S7b: held by the store's plan — only an upgrade releases it (no Lookup action can).
+            <span className="flex-shrink-0 mt-1 flex items-center gap-1.5" data-testid="piece-plan-held">
+              <Badge status={result.status} />
+              <span className="text-small text-muted">· {t('lookup.planHeldHint')}</span>
+            </span>
           ) : (
             <Badge status={result.status} className="flex-shrink-0 mt-1" />
           )}
