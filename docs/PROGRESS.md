@@ -4,8 +4,33 @@
 
 ## Current state
 
+**Billing E2E test-mode run — 2026-12-05 (part 1).** Runbook `docs/runbooks/billing-test-mode-e2e.md`, Kashier TEST
+mode on prod, test tenants only.
+- **Setup:** A 9051048a-48bc-4dc9-ba56-86bb3e89bd5d (marwan, OAuth dev store marwan-nnrumxdy), B
+  5bfa7a7f-6ece-467a-903c-16c9822c890a, C a56ccebb-7c03-498d-80f0-f736fc42a48a; `TRACED_BILLING_TENANTS` = A,B,C; test
+  tools (X1–X4) on. Switches now at **Phase 4**: keep live, plan-hold Shopify on, entitlements enforced, downgrade live,
+  `TRACED_BILLING_TRIAL_END_DRY_RUN=false`; the renewals daily job is still a dry run.
+- **Passed:** T1, T2, T3, T4 (proration 66 / 200 EGP, exact), T5, T6 (keep dry run → applied → restore; 10 pieces
+  plan_held at E2E Location, Shopify sync skipped `nothing_counted_at_main`), T8 (decline → past_due → Pay now cap 3 →
+  recovery, same anchor), T10 (user / location 409s; Finances + Bazar hidden on Plus), T11, T12 (only B touched), T13
+  (B from Free, C trial → paid), T14 (chargeback + resolve, no Pay now).
+- **Skipped:** T7 uninstall (dev-store reinstall risk); T10.1 (covered by the S6b WOULD BLOCK lines + keep dry runs).
+- **Findings → fixed** in `fix/billing-e2e-followups` (bd580939, deployed 2026-12-06 00:30 — entry below): Kashier 403
+  on the first recovery createSession (transient; a retry worked; the reason is now logged); the recovery error was
+  silent in the UI; the paid plans announcement was shown to paying tenants; Resend's free daily quota (100/day) was hit
+  at ~23:20 → retry / backoff / limiter / quota alert. Both failed rows (notice 582419cb…, receipt 41c36543…) were
+  resent at 23:40.
+- **Still to do:** T9 (X1 on A's new card → renew-now → X3 `past_due_since` → :15); T10 piece limit (150 on Free); T15
+  bars; §5 reset (A → Max to release the 10 held pieces + the Mohamed worker + E2E Location, then close A / B / C,
+  switches back to "Today", remove the test tools switch); **Resend Pro before 10 Dec**.
+- **Current test state:** A active Pro (new card 31cf5016…, old a92821cc… deleted), 5 of 6 users active (worker Mohamed
+  put aside by the plan; "mohamed ahmed" deactivated by hand), E2E Location archived by the plan. B past_due Plus after
+  the chargeback (resolved) — **moves to Free Mon 7 Dec 03:00 Cairo unless reset first**. C active Plus.
+- **Post-launch follow-ups:** non-billing mail behind the same send limiter; the "pieces held" email title when only
+  users were put aside; auto-reload on stale JS chunks after a deploy (NoResourceFoundException logged as ERROR).
+
 **Billing E2E follow-ups — Kashier refusal reason, past-due error, announcement, billing mail retry (2026-12-06; NO
-MIGRATION; MERGED to main 2026-12-06 — 4ea5ea88 + 20833d2c (fast-forward), NOT DEPLOYED).** Billing / notifications
+MIGRATION; MERGED to main 2026-12-06 — 4ea5ea88 + 20833d2c (fast-forward); DEPLOYED 2026-12-06 00:30 at bd580939).** Billing / notifications
 suite 381 green (51 classes), frontend billing / settings 126 green. Downgrade day pinned: downgrade_at
 2026-12-07T01:00Z → "Monday 7 December" in the chargeback + decline emails and the bar (BillingNoticeDowngradeDayTest,
 billingDowngradeDay.test.tsx). From the 2026-12-05 test-mode E2E run.

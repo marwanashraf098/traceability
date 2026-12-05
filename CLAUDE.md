@@ -836,6 +836,8 @@ quotes answer, writes only log), `TRACED_BILLING_UNINSTALL_CANCEL_ENABLED` (fals
   transaction as the advance / past_due recovery) moves the subscription onto it (anchor = the boundary when the
   interval changes). A cancel is never charged: the renewal skips it, the hourly job moves it to Free once
   `current_period_end <= now()` (`endAtPeriodEnd`). Undo = `DELETE /billing/scheduled-change` (either kind).
+- **A scheduled change completes only when its renewal charges** — with `TRACED_BILLING_RENEWALS_DRY_RUN=true` the :20
+  job enqueues it and the renewal only logs; in tests run `renew-now` right after (E2E run 2026-12-05).
 - **Shopify uninstall** cancels at the period end ONLY for the OAuth app's row (`BillingLifecycle.onShopUninstalled`,
   connection_type 'oauth' read before the disconnect, own REQUIRES_NEW tx, never throws into the webhook) — called only
   on `handleAppUninstalled`'s APPLIED path, never for a late uninstall skipped by the relink guard
