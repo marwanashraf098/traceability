@@ -4,16 +4,32 @@
 
 ## Current state
 
-**Returns portal — editable title, returns off (exchange-only), block cheaper exchanges (ClickUp 123ru7v3z61): Step 0
-DIAGNOSIS ONLY (2026-12-05), no code, no branch.** Findings: settings are `tenants` columns (no JSON blob) — PUT
-/tenant/portal-settings (`PortalSettingsService.update`, non-full-replace for new keys) for title + returns switch, PUT
-…/customer-fees/exchange-pricing (`CustomerFeeSettingsService.putExchangePricing`, fees-rollout only) for "costs less".
-One migration (tenants columns, defaults = today) → MigrationSmokeTest 279→280, NotTracedBackfillTest 224→225.
-"Allow exchanges" = `portal_exchanges_enabled`, but it is switched off silently by booking-off (`setPickupBooking`) and
-is per order (`exchangesForOrder`) — the at-least-one rule must cover the cascade. Exchange pricing (differences,
-blocks, catalogue) exists ONLY where `PortalFeesRollout.on`; the cheaper check must use the RAW difference (the
-same-product one is floored at 0). Defect replacement = an exchange (exchange_kind 'replacement') — unaffected, but its
-"back to refund" fallback goes away with returns off. Open questions in the Step 0 report; awaiting answers.
+**Returns portal — editable title, returns off (exchange-only), block cheaper exchanges (ClickUp 123ru7v3z61;
+2026-12-05; MIGRATION V281; BUILT, NOT MERGED, NOT DEPLOYED — branch `feat/portal-title-refunds-off-block-cheaper`).**
+Commits: a63bc8a9 (V281: `portal_title_en / _ar` ≤ 60, `portal_refunds_enabled` default true,
+`portal_exchange_block_cheaper` default false; MigrationSmokeTest / NotTracedBackfillTest bumps), d2c3ae93 (title),
+e4ae2686 (returns off), e2f2382f (block cheaper).
+- Title: PUT /tenant/portal-settings titleEn / titleAr (absent = keep, "" = clear, one line of plain text, 400
+  TITLE_FORMAT / TITLE_LENGTH); public config keys only when set; default heading "Start a return" / "Start an exchange"
+  (returns off); document.title follows the active language, fallback "Returns".
+- Returns off: PUT refundsEnabled; at least one of returns / exchanges on, checked on the FINAL state after the booking
+  cascade in the same transaction → 409 RETURNS_NEEDS_EXCHANGES. Portal: config refundsEnabled:false (only then),
+  refund submit → REFUNDS_NOT_OFFERED, refund quote refused, lookup fees.refund false, new exchanges store
+  refund_fallback_ok false (open requests keep theirs; switchToRefundAndApprove unchanged). Portal UI: no mode choice,
+  no fallback; no online exchange or the same-item replacement sold out → "Contact {store}" screen, never a refund.
+  Settings: the switch sits in Eligibility (not Refunds & fees — keeps the existing manager read-only test untouched),
+  locks, approval note, summary, refund methods greyed by `refundRules.refundMethodsApply`, return fee rows greyed.
+- Block cheaper (fees only): `PortalAmounts.Difference.cheaper` — whole EGP HALF_UP both sides, no tolerance, RAW
+  prices, unknown paid price never; both exchangeBlock versions → "cheaper"; same product exempt while free swaps are
+  on; defect replacements exempt; ExchangeCatalogue filter; lookup exchangePricing.blockCheaper only when on.
+- Settings GET (`/tenant/portal-settings`) carries titleEn / titleAr only when set and refundsEnabled only when false
+  (absent = default) — the G4bFix / G4a golden snapshots are unchanged.
+- Full backend suite: green except ExchangeBackfillTest (known) and ShopifyNativeReturnsMirrorTest.z1 (also red on the
+  base 606cbeba — pre-existing, not this branch).
+- Gaps: no store-contact field exists on tenants — the contact screen names the store only. The portal doesn't
+  pre-hide cheaper same-product options (the quote blocks them with the reason).
+- Next: live check at The Snouts, then deploy (backend change → --no-cache). Prod fees rollout is env config
+  (`grep PORTAL_FEES ~/traceability/.env`) — block cheaper is visible only for those stores.
 
 **Billing E2E test tools X1–X4 (2026-12-05; NO migration; merged to main 2026-12-05, NOT deployed; branch
 `feat/billing-test-tools` deleted).** Step 0 (read-only audit) + the tools to run the billing end to end in Kashier TEST mode on prod, test

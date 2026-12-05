@@ -191,11 +191,12 @@ public class PortalSettingsService {
         body.put("refundMethods", textArray(t.get("portal_refund_methods")));
         body.put("requirePhotos", Boolean.TRUE.equals(t.get("portal_require_photos")));
         body.put("logo", uploadedLogo(tenantId, (UUID) t.get("portal_logo_asset_id"), (String) t.get("portal_slug")));
-        // V281: the portal title per language (null = the portal's default heading).
-        body.put("titleEn", t.get("portal_title_en"));
-        body.put("titleAr", t.get("portal_title_ar"));
-        // V281: "Allow returns (refunds)" — off = the portal is exchange-only.
-        body.put("refundsEnabled", t.get("portal_refunds_enabled"));
+        // V281 — keys only when not the default, so a store that never touched them reads exactly as before (golden):
+        // the portal title per language, present only when set (absent = the portal's default heading) ...
+        if (t.get("portal_title_en") != null) body.put("titleEn", t.get("portal_title_en"));
+        if (t.get("portal_title_ar") != null) body.put("titleAr", t.get("portal_title_ar"));
+        // ... and "Allow returns (refunds)", present (false) only when off — the portal is then exchange-only.
+        if (Boolean.FALSE.equals(t.get("portal_refunds_enabled"))) body.put("refundsEnabled", false);
         return body;
     }
 

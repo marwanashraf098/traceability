@@ -81,7 +81,7 @@ class PortalTitleTest {
 
         // "" (or only spaces) = clear one language, the other kept.
         ResponseEntity<Map> cleared = put(settings(Map.of("titleEn", "   ")), ownerA);
-        assertThat(cleared.getBody()).containsEntry("titleEn", null).containsEntry("titleAr", "الإرجاع والاستبدال");
+        assertThat(cleared.getBody()).doesNotContainKey("titleEn").containsEntry("titleAr", "الإرجاع والاستبدال");
         assertThat(jdbc.queryForObject("SELECT portal_title_en IS NULL FROM tenants WHERE id = ?", Boolean.class, a)).isTrue();
 
         // Exactly 60 characters (code points) is fine; an Arabic joiner is kept.

@@ -124,7 +124,8 @@ class PortalRefundsOffHttpAppUserTest {
             .path("refundsEnabled").asBoolean(true)).isFalse();
         assertThat(read(rest.getForEntity(base() + "/api/v1/portal/" + b.slug + "/config", String.class))
             .has("refundsEnabled")).isFalse();
-        assertThat(read(b.get("/api/v1/tenant/portal-settings")).path("refundsEnabled").asBoolean(false)).isTrue();
+        // B (on): the settings GET carries no refundsEnabled key — on is the default (golden).
+        assertThat(read(b.get("/api/v1/tenant/portal-settings")).has("refundsEnabled")).isFalse();
     }
 
     // ── o2 ───────────────────────────────────────────────────────────────────
