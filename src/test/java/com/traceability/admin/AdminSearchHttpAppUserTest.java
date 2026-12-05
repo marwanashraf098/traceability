@@ -38,7 +38,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * passkeys (SoftAuthenticator through the real relying party).
  *
  *   a1 a phone typed with Arabic-Indic digits finds the order across tenants; the answer carries only masked forms
- *      (no raw phone, name, address); the order summary comes from merchant_orders + OrderStatusDeriver under RLS.
+ *      (no raw phone, name, address); the order summary comes from OrderDetailService (Scope.ADMIN_ALL_KINDS, every order kind) under RLS.
  *   a2 the search audit row for a phone / an email holds the peppered hash (HMAC-SHA256(ADMIN_AUDIT_PEPPER, kind:value))
  *      and a masked form — never the typed value; an AWB / order number / piece code / merchant name is stored as typed.
  *   a3 the same AWB in two tenants: both merchants' records, each summary read under its own tenant.
