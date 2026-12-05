@@ -29,6 +29,8 @@ export interface PortalConfig {
   /** V281 — the store's heading per language; each present only when set (absent = the default heading). */
   titleEn?: string
   titleAr?: string
+  /** V281 — present (false) only when the store doesn't take returns for a refund: the portal is exchange-only. */
+  refundsEnabled?: boolean
 }
 
 /** Step 5b — one axis of a product's options (colour, size, …). */

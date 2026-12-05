@@ -51,18 +51,32 @@ public class PortalSettingsService {
      * uploaded logo has its own endpoints (PortalLogoService) and is never touched here.
      * titleEn / titleAr (V281): the portal's step-1 heading per language. Not full-replace — absent (null) leaves it
      * as it is; "" (or only spaces) clears it (the portal then shows that language's default). See {@link #cleanTitle}.
+     * refundsEnabled (V281): "Allow returns (refunds)". Not full-replace — absent leaves it as it is. Off makes the portal
+     * exchange-only; at least one of returns / exchanges stays on, checked on the FINAL state of this PUT (after the
+     * booking cascade, which may switch exchanges off) → 409 RETURNS_NEEDS_EXCHANGES on refundsEnabled, nothing saved.
+     * Requests already open are never touched.
      */
     public record Settings(String slug, Boolean enabled, Boolean autoApprove, Integer returnWindowDays,
                            String logoUrl, String brandColor, String policyText, String returnLocationId,
                            Boolean pickupBooking, Boolean exchangesEnabled, String font,
-                           List<String> refundMethods, Boolean requirePhotos, String titleEn, String titleAr) {
+                           List<String> refundMethods, Boolean requirePhotos, String titleEn, String titleAr,
+                           Boolean refundsEnabled) {
+        /** The V281 slice-1 shape (no returns switch): leaves "Allow returns" as it is. */
+        public Settings(String slug, Boolean enabled, Boolean autoApprove, Integer returnWindowDays,
+                        String logoUrl, String brandColor, String policyText, String returnLocationId,
+                        Boolean pickupBooking, Boolean exchangesEnabled, String font, List<String> refundMethods,
+                        Boolean requirePhotos, String titleEn, String titleAr) {
+            this(slug, enabled, autoApprove, returnWindowDays, logoUrl, brandColor, policyText, returnLocationId,
+                pickupBooking, exchangesEnabled, font, refundMethods, requirePhotos, titleEn, titleAr, null);
+        }
+
         /** The P3 shape (no portal title — V281): leaves the saved titles as they are. */
         public Settings(String slug, Boolean enabled, Boolean autoApprove, Integer returnWindowDays,
                         String logoUrl, String brandColor, String policyText, String returnLocationId,
                         Boolean pickupBooking, Boolean exchangesEnabled, String font, List<String> refundMethods,
                         Boolean requirePhotos) {
             this(slug, enabled, autoApprove, returnWindowDays, logoUrl, brandColor, policyText, returnLocationId,
-                pickupBooking, exchangesEnabled, font, refundMethods, requirePhotos, null, null);
+                pickupBooking, exchangesEnabled, font, refundMethods, requirePhotos, null, null, null);
         }
 
         /** The P2 shape (no photo switch — P3): leaves it as it is. */
@@ -143,7 +157,8 @@ public class PortalSettingsService {
             "SELECT portal_slug, portal_enabled, portal_auto_approve, customer_return_window_days, " +
             "       portal_logo_url, portal_brand_color, portal_policy_text, portal_pickup_booking, " +
             "       portal_exchanges_enabled, portal_exchanges_since, portal_font, portal_logo_asset_id, name, " +
-            "       portal_refund_methods, portal_require_photos, portal_title_en, portal_title_ar " +
+            "       portal_refund_methods, portal_require_photos, portal_title_en, portal_title_ar, " +
+            "       portal_refunds_enabled " +
             "FROM tenants WHERE id = ?", tenantId);
         Map<String, Object> location = jdbc.queryForList(
             "SELECT return_business_location_id, return_business_location_name FROM courier_accounts " +
@@ -179,6 +194,8 @@ public class PortalSettingsService {
         // V281: the portal title per language (null = the portal's default heading).
         body.put("titleEn", t.get("portal_title_en"));
         body.put("titleAr", t.get("portal_title_ar"));
+        // V281: "Allow returns (refunds)" — off = the portal is exchange-only.
+        body.put("refundsEnabled", t.get("portal_refunds_enabled"));
         return body;
     }
 
@@ -266,8 +283,18 @@ public class PortalSettingsService {
         if (s.requirePhotos() != null) {
             jdbc.update("UPDATE tenants SET portal_require_photos = ? WHERE id = ?", s.requirePhotos(), tenantId);
         }
+        if (s.refundsEnabled() != null) {
+            jdbc.update("UPDATE tenants SET portal_refunds_enabled = ? WHERE id = ?", s.refundsEnabled(), tenantId);
+        }
         if (s.pickupBooking() != null) setPickupBooking(tenantId, s.pickupBooking());
         if (s.exchangesEnabled() != null) setExchanges(tenantId, s.exchangesEnabled());
+        // V281: at least one of returns / exchanges stays on — the FINAL state, after the booking cascade (booking off
+        // switches exchanges off on a store without other couriers). Throwing rolls the whole PUT back.
+        if (!Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT portal_refunds_enabled OR portal_exchanges_enabled FROM tenants WHERE id = ?", Boolean.class, tenantId))) {
+            throw new FieldException(HttpStatus.CONFLICT, "refundsEnabled", "RETURNS_NEEDS_EXCHANGES",
+                "Keep returns or exchanges on — customers need at least one.");
+        }
         return get();
     }
 

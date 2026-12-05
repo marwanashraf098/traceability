@@ -265,8 +265,11 @@ export default function PortalApp({ slug }: { slug: string | null }) {
   const [refusedCode, setRefusedCode] = useState<string | null>(null)
   /** A banner's text: a refused submission says its reason when this language has copy for it, else the generic line. */
   const bannerText = (b: SendBanner) =>
-    b === 'invalid' && refusedCode && i18n.exists(`errors.invalidCode.${refusedCode}`)
-      ? t(`errors.invalidCode.${refusedCode}`) : t(`errors.${b}`)
+    b === 'invalid' && refusedCode && i18n.exists(`errors.invalidCode.${refusedCodeKey(refusedCode)}`)
+      ? t(`errors.invalidCode.${refusedCodeKey(refusedCode)}`) : t(`errors.${b}`)
+  // V281: with returns off, "ask for a return instead" would point nowhere — the exchange refusal says contact the store.
+  const refusedCodeKey = (code: string) =>
+    refundsOff && code === 'EXCHANGE_NOT_OFFERED' ? 'EXCHANGE_NOT_OFFERED_NO_RETURNS' : code
 
   const [result, setResult] = useState<SubmitResult | null>(null)
   const [sentEmail, setSentEmail] = useState<string | null>(null)
@@ -340,7 +343,8 @@ export default function PortalApp({ slug }: { slug: string | null }) {
       setTooOldDate(null)
       setOrder(res.data)
       setSelections({})
-      setMode('refund')
+      // V281: a store that doesn't take returns starts (and stays) in exchange mode.
+      setMode(config?.refundsEnabled === false ? 'exchange' : 'refund')
       setExchangeLineId(null)
       setExchangeReason('')
       setExchangeTargetId(null)
@@ -405,6 +409,9 @@ export default function PortalApp({ slug }: { slug: string | null }) {
   const otherCourier = order?.otherCourier ?? null
   // G4b fix: the lookup says exchangesOffered:false when the store offers exchanges, but not for this order.
   const exchangesOn = config?.exchangesEnabled === true && order?.exchangesOffered !== false
+  // V281 — "Allow returns" off: no refund anywhere (no mode choice, no refund fallback); an order that can't be
+  // exchanged online gets the contact-the-store screen, never a refund.
+  const refundsOff = config?.refundsEnabled === false
   const exchangeMode = exchangesOn && mode === 'exchange'
   const exchangeLine = order?.lines.find(l => lineKey(l) === exchangeLineId) ?? null
   const exchangeTarget = exchangeLine?.exchangeOptions?.find(o => o.variantId === exchangeTargetId) ?? null
@@ -663,7 +670,7 @@ export default function PortalApp({ slug }: { slug: string | null }) {
           ...(donePhotoIds(lineKey(l)).length ? { photoIds: donePhotoIds(lineKey(l)) } : {}),
           replacementVariantId: multiReplacement(l) ?? undefined,
         })),
-        refundFallbackOk: fallbackOk,
+        refundFallbackOk: fallbackOk && !refundsOff,
       }
     }
     const linesPart: SubmitBody = exchangeMode && exchangeLine && replacementId
@@ -672,7 +679,7 @@ export default function PortalApp({ slug }: { slug: string | null }) {
           lines: [{ ...lineRef(exchangeLine), quantity: 1, reasonCode: exchangeReason,
             ...(donePhotoIds(lineKey(exchangeLine)).length ? { photoIds: donePhotoIds(lineKey(exchangeLine)) } : {}) }],
           replacementVariantId: replacementId,
-          refundFallbackOk: fallbackOk,
+          refundFallbackOk: fallbackOk && !refundsOff,
         }
       : {
           lines: selectedLines.map(l => ({
@@ -828,6 +835,28 @@ export default function PortalApp({ slug }: { slug: string | null }) {
 
   // Merge exchange requests — a multi-item exchange: several items, each with its own reason and (next step) its own
   // replacement; first, when the order has an open exchange, "add to RR-… or make a new request?".
+  // V281 — returns off and this order can't be exchanged online (exchanges off / not offered for it / no line can be
+  // exchanged), or the only replacement — the same item again — is sold out: contact the store, never a refund.
+  if (order && refundsOff && (step === 'items' || step === 'variant')) {
+    const noExchange = !exchangesOn
+      || !order.lines.some(l => exchangeable(l) || replaceOnly(l, replacementReasons))
+    const soldOut = step === 'variant' && !multi && !!exchangeLine && !exchangeable(exchangeLine)
+      && !!sameItemOffer && !sameItemOffer.inStock
+    if (noExchange || soldOut) {
+      return (
+        <Shell style={rootStyle} header={header(() => setStep(soldOut ? 'items' : 'start'))}>
+          <div className="pp-intro" data-testid="contact-store" data-kind={soldOut ? 'soldOut' : 'noExchange'}>
+            <h1 className="pp-h2" tabIndex={-1} ref={headingRef}>{t('contact.title', { store: '⁨' + store + '⁩' })}</h1>
+            <p className="pp-lead">{t(soldOut ? 'contact.soldOut' : 'contact.noExchange', { store: '⁨' + store + '⁩' })}</p>
+          </div>
+          <button type="button" className="pp-btn pp-btn--secondary pp-btn--block" onClick={() => setStep('start')}>
+            {t('contact.again')}
+          </button>
+        </Shell>
+      )
+    }
+  }
+
   if (step === 'items' && order && multi) {
     const showLines = !openExchange || openChoice !== null
     const multiMissingReason = multiLines.some(l => !choiceOf(l).reason)
@@ -851,13 +880,13 @@ export default function PortalApp({ slug }: { slug: string | null }) {
       >
         <div className="pp-stephead">
           <div className="pp-eyebrow">{stepLabel(1)}</div>
-          <h1 className="pp-h2" tabIndex={-1} ref={headingRef}>{t('x1.title')}</h1>
+          <h1 className="pp-h2" tabIndex={-1} ref={headingRef}>{t(refundsOff ? 'x1.titleExchangeOnly' : 'x1.title')}</h1>
           <div className="pp-muted">
             {t('p2.orderLine', { number: '⁨' + order.orderNumber + '⁩', date: shortDate(order.deliveredAt, lang) })}
           </div>
         </div>
         <CombinedNotes order={order} />
-        <ModeChoice mode={mode} onChange={setMode} />
+        {!refundsOff && <ModeChoice mode={mode} onChange={setMode} />}
         {openExchange && openChoice === null && (
           <section className="pp-card" data-testid="open-exchange" aria-labelledby="pp-open-title">
             <h2 className="pp-h3" id="pp-open-title">{t('open.title')}</h2>
@@ -1012,7 +1041,7 @@ export default function PortalApp({ slug }: { slug: string | null }) {
                 </div>
               </section>
               {offer && (
-                <SameItemChoice line={line} inStock={offer.inStock} chosen={chosenSame} uid={uid}
+                <SameItemChoice line={line} inStock={offer.inStock} chosen={chosenSame} uid={uid} noRefund={refundsOff}
                   onChoose={() => setChoice(line, { sameItem: true, targetId: null, other: null })} />
               )}
               {offer && exchangeable(line) && <h2 className="pp-label pp-legend">{t('x2.orAnother')}</h2>}
@@ -1054,7 +1083,7 @@ export default function PortalApp({ slug }: { slug: string | null }) {
         {multiMixed && (
           <div className="pp-banner pp-banner--warn" role="alert" data-testid="multi-mixed"><p>{t('x2.mixedKinds')}</p></div>
         )}
-        {!addingTo && (
+        {!addingTo && !refundsOff && (
           <label className="pp-check">
             <input type="checkbox" checked={fallbackOk} onChange={e => setFallbackOk(e.target.checked)} />
             <span>{t('x2.fallback')}</span>
@@ -1090,13 +1119,13 @@ export default function PortalApp({ slug }: { slug: string | null }) {
       >
         <div className="pp-stephead">
           <div className="pp-eyebrow">{stepLabel(1)}</div>
-          <h1 className="pp-h2" tabIndex={-1} ref={headingRef}>{t('x1.title')}</h1>
+          <h1 className="pp-h2" tabIndex={-1} ref={headingRef}>{t(refundsOff ? 'x1.titleExchangeOnly' : 'x1.title')}</h1>
           <div className="pp-muted">
             {t('p2.orderLine', { number: '⁨' + order.orderNumber + '⁩', date: shortDate(order.deliveredAt, lang) })}
           </div>
         </div>
         <CombinedNotes order={order} />
-        <ModeChoice mode={mode} onChange={setMode} />
+        {!refundsOff && <ModeChoice mode={mode} onChange={setMode} />}
         <fieldset className="pp-fieldset">
           <legend className="pp-label pp-legend">{t('x1.whichItem')}</legend>
           {order.lines.map(line => {
@@ -1186,7 +1215,7 @@ export default function PortalApp({ slug }: { slug: string | null }) {
           </div>
         </section>
         {sameItemOffer && (
-          <SameItemChoice line={exchangeLine} inStock={sameItemOffer.inStock} chosen={replacementChosen}
+          <SameItemChoice line={exchangeLine} inStock={sameItemOffer.inStock} chosen={replacementChosen} noRefund={refundsOff}
             onChoose={() => { setSameItemChosen(true); setExchangeTargetId(null); setOtherTarget(null) }} />
         )}
         {sameItemOffer && exchangeable(exchangeLine) && <h2 className="pp-label pp-legend" data-testid="or-another">{t('x2.orAnother')}</h2>}
@@ -1222,10 +1251,12 @@ export default function PortalApp({ slug }: { slug: string | null }) {
             </div>
           </section>
         )}
-        <label className="pp-check">
-          <input type="checkbox" checked={fallbackOk} onChange={e => setFallbackOk(e.target.checked)} />
-          <span>{t('x2.fallback')}</span>
-        </label>
+        {!refundsOff && (
+          <label className="pp-check">
+            <input type="checkbox" checked={fallbackOk} onChange={e => setFallbackOk(e.target.checked)} />
+            <span>{t('x2.fallback')}</span>
+          </label>
+        )}
       </Shell>
     )
   }
@@ -1746,7 +1777,7 @@ export default function PortalApp({ slug }: { slug: string | null }) {
     <Shell style={rootStyle} header={header()}>
       <div className="pp-intro">
         <h1 className="pp-h1" tabIndex={-1} ref={headingRef} dir="auto" data-testid="portal-title">
-          <bdi>{portalTitle(config, lang, t('p1.title'))}</bdi>
+          <bdi>{portalTitle(config, lang, t(config.refundsEnabled === false ? 'p1.titleExchangeOnly' : 'p1.title'))}</bdi>
         </h1>
         <p className="pp-lead">{t('p1.intro')}</p>
       </div>
@@ -1814,7 +1845,7 @@ export default function PortalApp({ slug }: { slug: string | null }) {
         <div className="pp-note">
           <InfoIcon />
           <p>
-            {t('p1.windowNote', { count: config.returnWindowDays })}{' '}
+            {t(config.refundsEnabled === false ? 'p1.windowNoteExchange' : 'p1.windowNote', { count: config.returnWindowDays })}{' '}
             {t(config.pickupBooking && !config.otherCouriers ? 'p1.pickupNoteBooking' : 'p1.pickupNote')}
           </p>
         </div>
@@ -2065,8 +2096,10 @@ function Header({
  * V248 — "Replace with the same item": the customer's own size and colour again, for a damaged or wrong item. Out of
  * stock → disabled with the reason; the customer can still pick another size / colour / product or go back for a refund.
  */
-function SameItemChoice({ line, inStock, chosen, onChoose, uid = '' }: {
+function SameItemChoice({ line, inStock, chosen, onChoose, uid = '', noRefund = false }: {
   line: LookupLine; inStock: boolean; chosen: boolean; onChoose: () => void
+  /** V281 — the store doesn't take returns: the sold-out note says contact the store, not "choose a refund". */
+  noRefund?: boolean
   /** Merge exchange requests — distinguishes several items' radios on one page ('' = the single-item flow). */
   uid?: string
 }) {
@@ -2089,7 +2122,7 @@ function SameItemChoice({ line, inStock, chosen, onChoose, uid = '' }: {
           </span>
         </span>
       </label>
-      {!inStock && <p className="pp-muted pp-small" role="status" data-testid="same-item-sold-out">{t('x2.sameItemOutOfStock')}</p>}
+      {!inStock && <p className="pp-muted pp-small" role="status" data-testid="same-item-sold-out">{t(noRefund ? 'x2.sameItemOutOfStockNoRefund' : 'x2.sameItemOutOfStock')}</p>}
     </section>
   )
 }

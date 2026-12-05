@@ -42,6 +42,8 @@ export interface PortalDraft {
   /** V281 — the portal title per language, as typed ('' = the default). */
   titleEn: string
   titleAr: string
+  /** V281 — "Allow returns (refunds)"; off = the portal is exchange-only. */
+  refundsOn: boolean
 }
 
 export interface PricingDraft {
@@ -137,6 +139,7 @@ export function portalDraftOf(s: PortalSettings): PortalDraft {
     requirePhotos: !!s.requirePhotos,
     titleEn: s.titleEn ?? '',
     titleAr: s.titleAr ?? '',
+    refundsOn: s.refundsEnabled !== false,
   }
 }
 
@@ -254,6 +257,7 @@ export function portalBody(saved: PortalSettings, d: PortalDraft): PortalSetting
     ...(d.requirePhotos !== !!saved.requirePhotos ? { requirePhotos: d.requirePhotos } : {}),
     ...(titleEdited(d.titleEn, saved.titleEn) ? { titleEn: cleanPortalTitle(d.titleEn) } : {}),
     ...(titleEdited(d.titleAr, saved.titleAr) ? { titleAr: cleanPortalTitle(d.titleAr) } : {}),
+    ...(d.refundsOn !== (saved.refundsEnabled !== false) ? { refundsEnabled: d.refundsOn } : {}),
   }
 }
 
@@ -266,7 +270,7 @@ export function titleEdited(draft: string, saved: string | null | undefined): bo
 
 export type PortalField = 'slug' | 'enabled' | 'autoApprove' | 'returnWindowDays' | 'logoUrl' | 'brandColor' | 'policyText'
   | 'returnLocationId' | 'pickupBooking' | 'exchangesEnabled' | 'font' | 'refundMethods' | 'requirePhotos'
-  | 'titleEn' | 'titleAr'
+  | 'titleEn' | 'titleAr' | 'refundsEnabled'
 
 export type PricingKey = 'pricing.swapTo' | 'pricing.freeSwaps' | 'pricing.sameProductRefunds' | 'pricing.priceMode'
 
@@ -293,6 +297,7 @@ export function portalEdited(saved: PortalSettings, d: PortalDraft): PortalField
   if (d.requirePhotos !== !!saved.requirePhotos) out.push('requirePhotos')
   if (titleEdited(d.titleEn, saved.titleEn)) out.push('titleEn')
   if (titleEdited(d.titleAr, saved.titleAr)) out.push('titleAr')
+  if (d.refundsOn !== (saved.refundsEnabled !== false)) out.push('refundsEnabled')
   return out
 }
 

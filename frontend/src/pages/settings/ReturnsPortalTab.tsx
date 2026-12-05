@@ -12,12 +12,13 @@ import JumpLinks from './portal/JumpLinks'
 import EligibilitySection from './portal/EligibilitySection'
 import ApprovalSection from './portal/ApprovalSection'
 import ExchangesSection from './portal/ExchangesSection'
-import RefundsFeesSection from './portal/RefundsFeesSection'
+import RefundsFeesSection, { RefundsSwitch } from './portal/RefundsFeesSection'
 import BrandingSection from './portal/BrandingSection'
 import SaveBar from './portal/SaveBar'
 import { PolicyInput } from './portal/policySummary'
 import { Draft, EditedKey, PortalDraft, pricingBody, ruleBody } from './portal/savePlan'
 import { PortalFieldError, usePortalSettingsDraft } from './portal/usePortalSettingsDraft'
+import { atLeastOneLocks, refundMethodsApply } from './portal/refundRules'
 import { useLeaveGuard } from './portal/useLeaveGuard'
 
 export { PORTAL_HOST } from './portal/PortalHeaderCard'
@@ -107,7 +108,18 @@ export default function ReturnsPortalTab() {
   const feesProps: FeesEditorProps | null = feesShown ? {
     saved: saved.fees!, draft, onChange: onFees, owner, edited, errors: s.sectionErrors,
     capError: s.clientErrors.some(e => e.field === 'cap'), onAreaFeesSaved: s.onAreaFeesSaved,
+    refundsOff: !d.refundsOn,
   } : null
+
+  // V281 — customers need returns or exchanges: judged on the draft as it stands (the booking switch already carries
+  // its exchanges cascade into the draft), the same final state the backend checks.
+  const locks = atLeastOneLocks({ refundsOn: d.refundsOn, exchangesOn: d.exchangesOn })
+  /** Turning booking off would switch exchanges off with it (no other couriers) while returns are off. */
+  const bookingLocked = d.bookingOn && !otherCouriersOn && d.exchangesOn && !d.refundsOn
+  const methodsApply = refundMethodsApply({
+    refundsOn: d.refundsOn, exchangesOn: d.exchangesOn,
+    pricing: feesShown ? draft.pricing : null,
+  })
 
   const summaryInput: PolicyInput = {
     enabled: form.enabled,
@@ -117,6 +129,8 @@ export default function ReturnsPortalTab() {
     autoApprove: form.autoApprove,
     pickupBooking: d.bookingOn,
     exchanges: d.exchangesOn,
+    refunds: d.refundsOn,
+    refundMethodsApply: methodsApply,
     refundMethods: d.refundMethods,
     fees: feesShown ? {
       ...pricingBody(draft.pricing),
@@ -143,6 +157,15 @@ export default function ReturnsPortalTab() {
       <JumpLinks />
 
       <EligibilitySection
+        refundsSwitch={(
+          <RefundsSwitch
+            refundsOn={d.refundsOn}
+            onRefunds={v => { setPortal({ refundsOn: v }); clearFieldError('refundsEnabled') }}
+            refundsLocked={locks.refunds}
+            refundsEdited={has('portal.refundsEnabled')}
+            refundsError={errors.refundsEnabled}
+          />
+        )}
         windowText={d.windowText}
         onWindow={v => { setPortal({ windowText: v }); clearFieldError('returnWindowDays') }}
         windowError={errors.returnWindowDays}
@@ -177,8 +200,8 @@ export default function ReturnsPortalTab() {
         onAutoApprove={v => setForm('autoApprove', v)}
         savedPickupBooking={!!portal.pickupBooking}
         bookingOn={d.bookingOn}
-        bookingDisabled={!d.bookingOn && !(portal.bostaConnected && hasLocation)}
-        bookingNote={!d.bookingOn && !portal.bostaConnected
+        bookingDisabled={bookingLocked || (!d.bookingOn && !(portal.bostaConnected && hasLocation))}
+        bookingNote={bookingLocked ? t('settings.portal.booking.needsReturns') : !d.bookingOn && !portal.bostaConnected
           ? t('settings.portal.booking.needsBosta')
           : !d.bookingOn && !hasLocation ? t('settings.portal.booking.needsLocation') : undefined}
         bookingError={errors.pickupBooking}
@@ -193,6 +216,7 @@ export default function ReturnsPortalTab() {
         onLocation={onLocation}
         locationError={errors.returnLocationId}
         edited={{ autoApprove: has('portal.autoApprove'), booking: has('portal.pickupBooking'), location: has('portal.returnLocationId') }}
+        refundsOff={!d.refundsOn}
       />
 
       {/* Shopify-native returns S5a — "Create returns in Shopify" (rollout-listed tenants only; saves right away). */}
@@ -204,8 +228,8 @@ export default function ReturnsPortalTab() {
         exchangesOn={d.exchangesOn}
         onExchanges={v => { setPortal({ exchangesOn: v }); clearFieldError('exchangesEnabled') }}
         description={t(otherCouriersOn ? 'settings.portal.exchanges.descriptionOtherCouriers' : 'settings.portal.exchanges.description')}
-        disabled={!d.exchangesOn && !otherCouriersOn && !(d.bookingOn && portal.bostaConnected && hasLocation)}
-        note={d.exchangesOn
+        disabled={locks.exchanges || (!d.exchangesOn && !otherCouriersOn && !(d.bookingOn && portal.bostaConnected && hasLocation))}
+        note={locks.exchanges ? t('settings.portal.exchanges.needsReturns') : d.exchangesOn
           ? (otherCouriersShown && !otherCouriersOn && !bostaExchangePath ? t('settings.portal.exchanges.noOrdersEligible') : undefined)
           : otherCouriersOn ? undefined
           : !portal.bostaConnected ? t(otherCouriersShown ? 'settings.portal.exchanges.needsBostaOrOtherCouriers' : 'settings.portal.exchanges.needsBosta')
@@ -217,6 +241,7 @@ export default function ReturnsPortalTab() {
       />
 
       <RefundsFeesSection
+        methodsApply={methodsApply}
         refundMethods={d.refundMethods}
         onRefundMethods={v => { setPortal({ refundMethods: v }); clearFieldError('refundMethods') }}
         methodsEdited={has('portal.refundMethods')}
@@ -243,6 +268,7 @@ export default function ReturnsPortalTab() {
         titleAr={d.titleAr}
         onTitleEn={v => { setPortal({ titleEn: v }); clearFieldError('titleEn') }}
         onTitleAr={v => { setPortal({ titleAr: v }); clearFieldError('titleAr') }}
+        refundsOn={d.refundsOn}
       />
 
       <SaveBar count={s.edited.length} saving={s.saving} failure={s.failure} blocked={s.clientErrors.length > 0}
@@ -254,5 +280,5 @@ export default function ReturnsPortalTab() {
 
 function isFieldError(k: string): k is PortalFieldError {
   return ['slug', 'returnWindowDays', 'logoUrl', 'brandColor', 'policyText', 'returnLocationId', 'pickupBooking',
-    'exchangesEnabled', 'font', 'refundMethods', 'titleEn', 'titleAr'].includes(k)
+    'exchangesEnabled', 'font', 'refundMethods', 'titleEn', 'titleAr', 'refundsEnabled'].includes(k)
 }

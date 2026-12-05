@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { ReactNode, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Plus, Search, X } from 'lucide-react'
 import { OtherCouriersReturnsSetting, PortalVariantRow, getPortalVariants } from '../../../api'
@@ -26,8 +26,10 @@ export interface ExcludedProps {
  */
 export default function EligibilitySection({
   windowText, onWindow, windowError, windowEdited, otherCouriers, otherCouriersOn, onOtherCouriers, otherCouriersEdited,
-  otherCouriersError, owner, offKeepsExchanges, requirePhotos, onRequirePhotos, requirePhotosEdited, products,
+  otherCouriersError, owner, offKeepsExchanges, requirePhotos, onRequirePhotos, requirePhotosEdited, products, refundsSwitch,
 }: {
+  /** V281 — "Allow returns (refunds)", shown first. */
+  refundsSwitch?: ReactNode
   windowText: string
   onWindow: (v: string) => void
   windowError?: string
@@ -49,6 +51,7 @@ export default function EligibilitySection({
   return (
     <SectionCard id="portal-eligibility" title={t('settings.portal.sections.eligibility.title')}
       description={t('settings.portal.sections.eligibility.description')}>
+      {refundsSwitch}
       <div className="px-6 py-5 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         <div className="min-w-0">
           <div className="flex items-center">

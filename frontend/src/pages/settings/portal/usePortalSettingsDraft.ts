@@ -18,7 +18,7 @@ export const REASON_CODES = ['wrong_size', 'damaged', 'not_as_pictured', 'wrong_
 export const EXCLUDED_PAGE = 25
 
 const PORTAL_FIELDS = ['slug', 'returnWindowDays', 'logoUrl', 'brandColor', 'policyText', 'returnLocationId', 'pickupBooking',
-  'exchangesEnabled', 'font', 'refundMethods', 'titleEn', 'titleAr'] as const
+  'exchangesEnabled', 'font', 'refundMethods', 'titleEn', 'titleAr', 'refundsEnabled'] as const
 export type PortalFieldError = typeof PORTAL_FIELDS[number]
 
 export interface SaveFailure {

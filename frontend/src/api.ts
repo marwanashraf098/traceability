@@ -4715,6 +4715,8 @@ export interface PortalSettings {
   /** V281 — the portal's heading per language (null = the portal's default). */
   titleEn?: string | null
   titleAr?: string | null
+  /** V281 — "Allow returns (refunds)"; false = the portal is exchange-only. */
+  refundsEnabled?: boolean
 }
 
 export interface PortalLogoInfo {
@@ -4735,10 +4737,12 @@ export interface PortalLogoInfo {
 export type PortalSettingsInput =
   Omit<PortalSettings, 'pickupBooking' | 'portalPickupBooking' | 'returnLocationName' | 'bostaConnected'
     | 'exchangesEnabled' | 'exchangesSince' | 'font' | 'storeName' | 'logo' | 'refundMethods' | 'requirePhotos'
-    | 'titleEn' | 'titleAr'>
+    | 'titleEn' | 'titleAr' | 'refundsEnabled'>
   & { pickupBooking?: boolean; exchangesEnabled?: boolean; font?: string; refundMethods?: string[]; requirePhotos?: boolean
     /** V281 — sent only when changed; '' clears it. */
-    titleEn?: string; titleAr?: string }
+    titleEn?: string; titleAr?: string
+    /** V281 — sent only when changed; at least one of refundsEnabled / exchangesEnabled stays on (409 otherwise). */
+    refundsEnabled?: boolean }
 
 export interface BostaReturnLocation {
   id: string

@@ -125,6 +125,12 @@ public class PortalService {
     /** Step 4d-1: request history, on this service's own JdbcTemplate. */
     private final ReturnRequestLifecycle requests;
 
+    /** V281 — "Allow returns (refunds)": off = no new refund request (caller's transaction and tenant). */
+    private boolean refundsEnabled(UUID tenantId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+            "SELECT portal_refunds_enabled FROM tenants WHERE id = ?", Boolean.class, tenantId));
+    }
+
     private boolean exchangesEnabled(UUID tenantId) {
         return Boolean.TRUE.equals(jdbc.queryForObject(
             "SELECT portal_exchanges_enabled FROM tenants WHERE id = ?", Boolean.class, tenantId));
@@ -159,7 +165,7 @@ public class PortalService {
                 "SELECT name, customer_return_window_days, portal_auto_approve, " +
                 "       portal_logo_url, portal_brand_color, portal_policy_text, portal_pickup_booking, " +
                 "       portal_exchanges_enabled, portal_font, portal_refund_methods, portal_require_photos, " +
-                "       portal_title_en, portal_title_ar, " +
+                "       portal_title_en, portal_title_ar, portal_refunds_enabled, " +
                 "       (SELECT a.sha256 FROM portal_assets a " +
                 "        WHERE a.id = tenants.portal_logo_asset_id AND a.tenant_id = tenants.id) AS logo_sha256 " +
                 "FROM tenants WHERE id = ?", tenantId);
@@ -197,6 +203,8 @@ public class PortalService {
             // portal's default for that language), so every other config is unchanged.
             if (t.get("portal_title_en") != null) body.put("titleEn", t.get("portal_title_en"));
             if (t.get("portal_title_ar") != null) body.put("titleAr", t.get("portal_title_ar"));
+            // V281: present (false) only when the store doesn't take returns — the portal is then exchange-only.
+            if (Boolean.FALSE.equals(t.get("portal_refunds_enabled"))) body.put("refundsEnabled", false);
             return body;
         })));
     }
@@ -378,7 +386,8 @@ public class PortalService {
         // applies (absent otherwise: every other lookup is unchanged). The amount depends on the items, reasons and
         // pickup area the customer chooses next, so the portal asks POST /quote for it (the same calculator as submit).
         if (feesOn(tenantId)) {
-            boolean refundFee = PortalAmounts.ruleEnabled(jdbc, tenantId, "refund");
+            // V281: no return fee is offered while returns are off (the rule stays stored).
+            boolean refundFee = refundsEnabled(tenantId) && PortalAmounts.ruleEnabled(jdbc, tenantId, "refund");
             boolean exchangeFee = orderExchanges && PortalAmounts.ruleEnabled(jdbc, tenantId, "exchange");
             if (refundFee || exchangeFee) {
                 Map<String, Object> fees = new LinkedHashMap<>();
@@ -759,6 +768,11 @@ public class PortalService {
         Optional<PortalTokenService.Claims> claims = tokens.verify(bearerToken, tenantId);
         if (claims.isEmpty()) return Optional.of(new QuoteResult(QuoteOutcome.UNAUTHORIZED, null));
         UUID orderId = claims.get().orderId();
+        // V281: no refund quote while the store doesn't take returns.
+        if (req != null && !req.exchange()
+                && !Boolean.TRUE.equals(TenantContext.runAs(tenantId, () -> tx.execute(s -> refundsEnabled(tenantId))))) {
+            return Optional.of(new QuoteResult(QuoteOutcome.INVALID, invalidBody("REFUNDS_NOT_OFFERED")));
+        }
         if (req == null || req.lines() == null || req.lines().isEmpty()) {
             return Optional.of(new QuoteResult(QuoteOutcome.INVALID, invalidBody(req == null ? "REQUEST_UNREADABLE" : "ITEMS_INVALID")));
         }
@@ -1039,6 +1053,9 @@ public class PortalService {
             orderId, tenantId);
         if (order.isEmpty() || deliveredWithinWindow(tenantId, orderId) == null) throw new InvalidSubmission("ORDER_NOT_ELIGIBLE");
         if (req.mode() != null && !"refund".equals(req.mode()) && !req.exchange()) throw new InvalidSubmission("ITEMS_INVALID");
+        // V281: the store doesn't take returns — only an exchange may be requested (requests already open are untouched).
+        boolean refundsOn = refundsEnabled(tenantId);
+        if (!req.exchange() && !refundsOn) throw new InvalidSubmission("REFUNDS_NOT_OFFERED");
         // Non-Bosta couriers G4a / G4b: no Bosta pickup address for an order shipped with another courier — the
         // merchant books the pickup (and, for an exchange, the replacement's delivery) with their courier.
         boolean generic = GenericPortalReturns.routeGeneric(jdbc, tenantId, orderId);
@@ -1123,7 +1140,8 @@ public class PortalService {
             district == null ? null : district.id(),
             district == null ? null : district.name(),
             district == null ? null : district.nameAr(),
-            replacement != null && Boolean.TRUE.equals(req.refundFallbackOk()),
+            // V281: no refund fallback while the store doesn't take returns (stored false).
+            replacement != null && refundsOn && Boolean.TRUE.equals(req.refundFallbackOk()),
             custom == null ? "order" : "custom",
             custom == null ? null : custom.firstLine(),
             custom == null ? null : custom.secondLine(),
