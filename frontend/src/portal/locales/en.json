@@ -33,7 +33,10 @@
     "orderMissing": "Enter your order number.",
     "phoneMissing": "Enter the phone number you used when ordering.",
     "slow": "This can take a few seconds.",
-    "tryAgainIn": "Try again in <time>{{time}}</time>"
+    "tryAgainIn": "Try again in <time>{{time}}</time>",
+    "titleExchangeOnly": "Start an exchange",
+    "windowNoteExchange": "Exchanges are accepted within {{count}} day of delivery.",
+    "windowNoteExchange_other": "Exchanges are accepted within {{count}} days of delivery."
   },
   "errors": {
     "notFound": "We couldn't find a returnable order with those details. Check the order number and phone, or contact {{store}}.",
@@ -65,7 +68,9 @@
       "EMAIL_INVALID": "Please check your email address.",
       "NOTE_TOO_LONG": "Your note is too long. Please shorten it.",
       "REFUND_METHOD_INVALID": "Please choose how you'd like your refund.",
-      "REFUND_DETAILS_INVALID": "Please check your refund details."
+      "REFUND_DETAILS_INVALID": "Please check your refund details.",
+      "REFUNDS_NOT_OFFERED": "This store doesn't take returns for a refund online. You can ask for an exchange instead.",
+      "EXCHANGE_NOT_OFFERED_NO_RETURNS": "Exchanges aren't available for this order. Please contact the store."
     }
   },
   "p2": {
@@ -179,7 +184,8 @@
     "replaceOnlyReasons": "Only for a damaged or wrong item — the same item again.",
     "whichItems": "Which items?",
     "upTo": "You can exchange up to {{count}} items in one request.",
-    "maxReached": "That's the most items for one exchange."
+    "maxReached": "That's the most items for one exchange.",
+    "titleExchangeOnly": "Exchange an item"
   },
   "x2": {
     "title": "Choose your new size or colour",
@@ -211,7 +217,8 @@
     "replaceTitle": "Get the same item again",
     "multiTitle": "Choose the new size or colour for each item",
     "itemOf": "Item {{n}} of {{total}}",
-    "mixedKinds": "The same item again and another size, colour or product can't be in one request. Send them as separate requests."
+    "mixedKinds": "The same item again and another size, colour or product can't be in one request. Send them as separate requests.",
+    "sameItemOutOfStockNoRefund": "This exact item is out of stock right now. Choose another size or colour, or contact the store."
   },
   "x3": {
     "exchanging": "Exchanging",
@@ -337,7 +344,8 @@
       "approximate_price": "This item can only be swapped for another size or colour online.",
       "same_or_lower_only": "This store only exchanges for items at the same price or lower.",
       "max_difference": "The price difference is more than this store allows. Choose another item.",
-      "cod_limit": "The amount to pay is more than a courier can collect. Choose another item."
+      "cod_limit": "The amount to pay is more than a courier can collect. Choose another item.",
+      "cheaper": "This store doesn't exchange for items that cost less than you paid. Choose another item."
     }
   },
   "open": {
@@ -356,5 +364,11 @@
     "addedLead": "Your exchange now has {{count}} item.",
     "addedLead_other": "Your exchange now has {{count}} items."
   },
-  "combined": "Your request <x>{{reference}}</x> was combined with <x>{{combinedWith}}</x>."
+  "combined": "Your request <x>{{reference}}</x> was combined with <x>{{combinedWith}}</x>.",
+  "contact": {
+    "title": "Contact {{store}}",
+    "noExchange": "This order can't be exchanged online, and {{store}} doesn't take returns for a refund here. Please contact the store about it.",
+    "soldOut": "The same item is out of stock right now, so this exchange can't be sent online. Please contact {{store}} about it.",
+    "again": "Look up another order"
+  }
 }

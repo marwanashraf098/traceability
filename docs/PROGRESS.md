@@ -17,11 +17,71 @@ V282, V283; BUILT on branch `admin-a3`, NOT MERGED — waiting for Marawan's rev
   (`admin.platform.BostaErrorNoise`). JobRunr timestamps are UTC wall time — compare with `now() AT TIME ZONE 'UTC'`.
 - **A3c** — Stock sync page, read-only: failed / unconfirmed / waiting / gave-up pushes, held reason, locations, and
   drift per SKU from the latest completed Main reconcile sweep (stored — no Shopify call).
-- **Before merge:** V281 belongs to `feat/portal-title-refunds-off-block-cheaper` (unmerged); out-of-order is on, so
-  either merge order works — re-check numbers + migration counts on the merged tree.
+- V281 (returns portal) merged to main first; A3 keeps V282 / V283 (no renumber, approved).
 - **After deploy:** runbook steps — flag The Snouts test + ignore_in_health in the UI, then `ADMIN_ALERTS_ENABLED=true`
   + recreate app. Check postgres is in pg_read_all_stats (else query ages / statements cover postgres's own sessions).
 - Gotcha: `@SpyBean` stubs reset after every test — re-stub in `@BeforeEach`, not `@BeforeAll`.
+**Returns portal — editable title, returns off (exchange-only), block cheaper exchanges (ClickUp 123ru7v3z61;
+2026-12-05; MIGRATION V281; MERGED to main 2026-12-05, NOT DEPLOYED — branch `feat/portal-title-refunds-off-block-cheaper`,
+rebased on f202fad9; V281 free on main and prod (prod highest V280, checked before merge)).**
+Commits: 0baa9ba6 (V281: `portal_title_en / _ar` ≤ 60, `portal_refunds_enabled` default true,
+`portal_exchange_block_cheaper` default false; MigrationSmokeTest / NotTracedBackfillTest bumps), 08c191dc (title),
+3b00c043 (returns off), 30a1e4d4 (block cheaper), 38e5c772 (settings GET keys only when not the default).
+- Title: PUT /tenant/portal-settings titleEn / titleAr (absent = keep, "" = clear, one line of plain text, 400
+  TITLE_FORMAT / TITLE_LENGTH); public config keys only when set; default heading "Start a return" / "Start an exchange"
+  (returns off); document.title follows the active language, fallback "Returns".
+- Returns off: PUT refundsEnabled; at least one of returns / exchanges on, checked on the FINAL state after the booking
+  cascade in the same transaction → 409 RETURNS_NEEDS_EXCHANGES. Portal: config refundsEnabled:false (only then),
+  refund submit → REFUNDS_NOT_OFFERED, refund quote refused, lookup fees.refund false, new exchanges store
+  refund_fallback_ok false (open requests keep theirs; switchToRefundAndApprove unchanged). Portal UI: no mode choice,
+  no fallback; no online exchange or the same-item replacement sold out → "Contact {store}" screen, never a refund.
+  Settings: the switch sits in Eligibility (not Refunds & fees — keeps the existing manager read-only test untouched),
+  locks, approval note, summary, refund methods greyed by `refundRules.refundMethodsApply`, return fee rows greyed.
+- Block cheaper (fees only): `PortalAmounts.Difference.cheaper` — whole EGP HALF_UP both sides, no tolerance, RAW
+  prices, unknown paid price never; both exchangeBlock versions → "cheaper"; same product exempt while free swaps are
+  on; defect replacements exempt; ExchangeCatalogue filter; lookup exchangePricing.blockCheaper only when on.
+- Settings GET (`/tenant/portal-settings`) carries titleEn / titleAr only when set and refundsEnabled only when false
+  (absent = default) — the G4bFix / G4a golden snapshots are unchanged.
+- Full backend suite: green except ExchangeBackfillTest (known) and ShopifyNativeReturnsMirrorTest.z1 (also red on the
+  base 606cbeba — pre-existing, not this branch).
+- Gaps: no store-contact field exists on tenants — the contact screen names the store only. The portal doesn't
+  pre-hide cheaper same-product options (the quote blocks them with the reason).
+- Next: live check at The Snouts, then deploy (backend change → --no-cache). Prod fees rollout is env config
+  (`grep PORTAL_FEES ~/traceability/.env`) — block cheaper is visible only for those stores.
+
+**Billing E2E test tools X1–X4 (2026-12-05; NO migration; merged to main 2026-12-05, NOT deployed; branch
+`feat/billing-test-tools` deleted).** Step 0 (read-only audit) + the tools to run the billing end to end in Kashier TEST mode on prod, test
+tenants only. Runbook: `docs/runbooks/billing-test-mode-e2e.md`.
+- **Step 0 switch-scope audit (summary).** RED — reach EVERY real merchant when on: `TRACED_BILLING_ENABLED` (billing on
+  for all; never set it, use `TRACED_BILLING_TENANTS`), `TRACED_BILLING_TRIAL_ENABLED` (on in prod; trial rows only),
+  `TRACED_BILLING_TRIAL_END_DRY_RUN=false` (moves every expired trial / no-row merchant to Free — safe window before
+  2026-12-10 00:00 Cairo; must be false before 13 Dec anyway), `TRACED_BILLING_ANNOUNCEMENT_ENABLED` (on, by design).
+  GREEN — act only on `BillingRollout.on` tenants: renewals (`DUE_SQL` + `BillingRenewalService` rollout check),
+  downgrade, pay-now (`BillingEndpointsOffFilter`), notices (every caller gated), entitlements / plan-limit notices,
+  plan changes, uninstall cancel, trial notices. AMBER (indirect, through the above): keep step / plan-hold Shopify
+  (via Entitlements / keep runs), scheduled-change job (data it selects). `ops/billing/tenants/{id}/close` has no
+  rollout check (ops-only, dry run by default). `TRACED_BILLING_TENANTS` holds several comma-separated ids.
+- **Tools** (package `billing.testtools`, `/api/v1/ops/billing/test/**`, X-Ops-Secret): X1 `delete-card-token` (forces
+  the next charge to decline — the card stays active), X2 `end-period-now {inDays?}` (re-anchor the period end),
+  X3 `backdate` (`past_due_since` | `trial_ends_at` | `card_expiry`), X4 `run-daily` (`trial-reminders` |
+  `card-expiry` | `plan-usage-notices` for one tenant). Switch `TRACED_BILLING_TEST_TOOLS_ENABLED` (default false →
+  404 before the body). Live guard: KASHIER_MODE=live → off at startup (ERROR log, app still starts) AND every call 409
+  `LIVE_MODE_REFUSED` unless the running mode is test. 409 `NOT_IN_ROLLOUT` / `LIVE_SUBSCRIPTION_REFUSED` (any live
+  row of the tenant). Dry run unless apply; one `billing_events` row `test_tool_*` (actor ops). Subscription writes
+  only via `BillingSubscriptionWriter.testReanchor / testSetPastDueSince / testSetTrialEnd` (mode 'test' / trialing in
+  the WHERE). New per-tenant entry points: `BillingTrialReminderService.remindTenant`,
+  `BillingCardExpiryJob.scanTenant`.
+- **Decision (Marawan 2026-12-05): X3 `keep_due` dropped** — app_user has no UPDATE on `billing_keep_runs.due_at` (V279
+  column grant) and no migration. Keep runs after a move to Free apply at their real due time; the keep step is tested
+  at a boundary (runbook T6).
+- **Tests:** BillingTestToolsHttpAppUserTest (13, whole app as app_user), BillingTestToolsLiveGuardTest (9, no DB),
+  BillingTestToolsGuardTest (3, source scans). Revert checks: drop the live-mode refusal → l1–l4 red; drop the rollout
+  check → r1 red; drop the live-row check → r2 red. Registry: PortalOrderLeakTest / ShadowOrderLeakTest +4 each
+  (`skip(R_OPS)`, pre-approved). Full suite from `mvn clean` (2026-12-05 20:26–21:05 Cairo): 5838 tests, 2 failures,
+  both known — ExchangeBackfillTest (expected red by rule) and ShopifyNativeReturnsMirrorTest.z1 (S8 follow-up (d); also
+  red alone on clean origin/main 61c3f395).
+- **Next:** deploy → set `TRACED_BILLING_TEST_TOOLS_ENABLED=true` + the runbook's Phase 1 switches →
+  run the runbook → §5 reset (removes the switch) → PROGRESS "Billing E2E test-mode run" entry.
 
 **Super admin A2b — record detail views (2026-12-05; NO MIGRATION; DEPLOYED 2026-12-05 ~20:55 Cairo — main bf59f347;
 branch `feat/admin-a2b-detail-views` deleted after merge).**

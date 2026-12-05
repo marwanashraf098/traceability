@@ -92,6 +92,17 @@ public class BillingCardExpiryJob {
         return queued;
     }
 
+    /**
+     * Test tool X4 — the daily scan's step for ONE tenant, now (caller: runAs + a transaction). Same switches, horizon
+     * and notice key as {@link #scan}.
+     */
+    public boolean scanTenant(UUID tenantId, Instant now) {
+        if (!provider.available() || !settings.noticesEnabled()) return false;
+        String mode = provider.config().mode().name().toLowerCase(Locale.ROOT);
+        OffsetDateTime horizon = OffsetDateTime.ofInstant(now.plus(java.time.Duration.ofDays(settings.cardExpiryNoticeDays())), ZoneOffset.UTC);
+        return Boolean.TRUE.equals(one(tenantId, mode, horizon));
+    }
+
     private Boolean one(UUID tenantId, String mode, OffsetDateTime horizon) {
         if (!rollout.on(tenantId)) return false;
         List<Map<String, Object>> rows = jdbc.queryForList("""

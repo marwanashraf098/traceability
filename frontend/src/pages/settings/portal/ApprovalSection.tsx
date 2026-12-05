@@ -14,8 +14,10 @@ import { EditedTag, RadioCards, SectionCard, SwitchRow } from './ui'
 export default function ApprovalSection({
   autoApprove, onAutoApprove, savedPickupBooking,
   bookingOn, onBooking, bookingDisabled, bookingNote, bookingError,
-  savedLocationName, locationId, onLocation, locationError, edited,
+  savedLocationName, locationId, onLocation, locationError, edited, refundsOff = false,
 }: {
+  /** V281 — returns off: automatic approval doesn't apply (exchanges always wait for the merchant). */
+  refundsOff?: boolean
   autoApprove: boolean
   onAutoApprove: (v: boolean) => void
   /** The saved booking switch — the auto-approve description says what happens with it (as before). */
@@ -47,6 +49,11 @@ export default function ApprovalSection({
             { value: 'auto', title: t('settings.portal.approval.auto'),
               description: t(savedPickupBooking ? 'settings.portal.approval.autoDescBooking' : 'settings.portal.approval.autoDesc') },
           ]} />
+        {refundsOff && (
+          <p className="text-small text-muted rounded-lg bg-elevated px-3.5 py-3" data-testid="approval-exchanges-only">
+            {t('settings.portal.approval.exchangesOnly')}
+          </p>
+        )}
       </div>
 
       <SwitchRow

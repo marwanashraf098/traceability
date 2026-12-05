@@ -382,4 +382,42 @@ public final class BillingSubscriptionWriter {
                 """, UUID.class, tenantId);
         return ids.isEmpty() ? null : ids.get(0);
     }
+
+    // ── Test-mode tools (billing.testtools, TRACED_BILLING_TEST_TOOLS_ENABLED) ──────────────────────────────────────
+    // Each changes ONLY a test-mode row (mode = 'test' in the WHERE, or a trial — which has no mode) and only the row
+    // the tool read (guarded on the value it saw). The tools refuse in live Kashier mode before they get here.
+
+    /**
+     * Test tool X2 — re-anchors an {@code active} TEST subscription so its current period ends at {@code newEnd}; the
+     * next cycle starts there ({@code anchor_at = newEnd}, so BillingPeriods' next boundary is one interval later).
+     *
+     * @return true when the row moved.
+     */
+    public boolean testReanchor(UUID tenantId, UUID subscriptionId, java.time.OffsetDateTime expectedEnd,
+                                java.time.OffsetDateTime periodStart, java.time.OffsetDateTime newEnd) {
+        return jdbc.update("""
+                UPDATE billing_subscriptions
+                   SET anchor_at = ?, current_period_start = ?, current_period_end = ?, updated_at = now()
+                 WHERE id = ? AND tenant_id = ? AND state = 'active' AND mode = 'test' AND current_period_end = ?
+                """, newEnd, periodStart, newEnd, subscriptionId, tenantId, expectedEnd) == 1;
+    }
+
+    /** Test tool X3 — moves {@code past_due_since} of a {@code past_due} TEST subscription. */
+    public boolean testSetPastDueSince(UUID tenantId, UUID subscriptionId, java.time.OffsetDateTime expectedSince,
+                                       java.time.OffsetDateTime newSince) {
+        return jdbc.update("""
+                UPDATE billing_subscriptions SET past_due_since = ?, updated_at = now()
+                 WHERE id = ? AND tenant_id = ? AND state = 'past_due' AND mode = 'test' AND past_due_since = ?
+                """, newSince, subscriptionId, tenantId, expectedSince) == 1;
+    }
+
+    /** Test tool X3 — moves {@code trial_ends_at} of a {@code trialing} subscription (a trial has no mode). */
+    public boolean testSetTrialEnd(UUID tenantId, UUID subscriptionId, java.time.Instant expectedEnd,
+                                   java.time.Instant newEnd) {
+        return jdbc.update("""
+                UPDATE billing_subscriptions SET trial_ends_at = ?, updated_at = now()
+                 WHERE id = ? AND tenant_id = ? AND state = 'trialing' AND mode IS NULL AND trial_ends_at = ?
+                """, java.sql.Timestamp.from(newEnd), subscriptionId, tenantId,
+                java.sql.Timestamp.from(expectedEnd)) == 1;
+    }
 }

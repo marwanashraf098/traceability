@@ -51,6 +51,8 @@ public class ExchangeCatalogue {
                 BigDecimal price = rs.getBigDecimal("price").setScale(2, RoundingMode.HALF_UP);
                 BigDecimal diff = price.subtract(paid).setScale(2, RoundingMode.HALF_UP);
                 if (pricing.sameOrLowerOnly() && diff.signum() > 0) return;
+                // V281: "Block cheaper exchanges" — whole EGP both sides, no tolerance (PortalAmounts.Difference.cheaper).
+                if (pricing.blockCheaper() && new PortalAmounts.Difference(paid, price).cheaper()) return;
                 if (pricing.maxDifference() != null && diff.compareTo(pricing.maxDifference()) > 0) return;
                 if (diff.compareTo(PortalAmounts.COD_LIMIT) > 0) return;
                 UUID productId = rs.getObject("product_id", UUID.class);

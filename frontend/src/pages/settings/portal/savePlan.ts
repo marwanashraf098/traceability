@@ -4,6 +4,7 @@ import type {
 } from '../../../api'
 import { PortalFont, portalFontOrDefault } from '../../../portal/fonts'
 import { PriceMode, priceModeOf } from './policySummary'
+import { cleanPortalTitle } from '../../../portal/title'
 
 /**
  * Settings → Returns portal, redesign Pass B — ONE "Save changes" for the whole tab.
@@ -38,6 +39,11 @@ export interface PortalDraft {
   font: PortalFont
   refundMethods: string[]
   requirePhotos: boolean
+  /** V281 — the portal title per language, as typed ('' = the default). */
+  titleEn: string
+  titleAr: string
+  /** V281 — "Allow returns (refunds)"; off = the portal is exchange-only. */
+  refundsOn: boolean
 }
 
 export interface PricingDraft {
@@ -45,6 +51,8 @@ export interface PricingDraft {
   freeVariantSwaps: boolean
   /** "Same-product swaps can refund the customer" (V223). */
   sameProductSwapRefunds: boolean
+  /** V281 — "Block cheaper exchanges". */
+  blockCheaper: boolean
   priceMode: PriceMode
   /** The cap field's text (kept while another mode is chosen). */
   capText: string
@@ -131,6 +139,9 @@ export function portalDraftOf(s: PortalSettings): PortalDraft {
     font: portalFontOrDefault(s.font),
     refundMethods: s.refundMethods ?? [],
     requirePhotos: !!s.requirePhotos,
+    titleEn: s.titleEn ?? '',
+    titleAr: s.titleAr ?? '',
+    refundsOn: s.refundsEnabled !== false,
   }
 }
 
@@ -139,6 +150,7 @@ export function pricingDraftOf(p: ExchangePricing): PricingDraft {
     anyProduct: !!p.anyProduct,
     freeVariantSwaps: !!p.freeVariantSwaps,
     sameProductSwapRefunds: !!p.sameProductSwapRefunds,
+    blockCheaper: !!p.blockCheaper,
     priceMode: priceModeOf({ sameOrLowerOnly: !!p.sameOrLowerOnly, maxDifference: numOrNull(p.maxDifference) }),
     capText: str(p.maxDifference),
   }
@@ -203,10 +215,11 @@ export function priceWrite(mode: PriceMode, capText: string): { sameOrLowerOnly:
   return { sameOrLowerOnly: false, maxDifference: null }
 }
 
-/** The PUT body. {@code sameProductSwapRefunds} is sent only when it differs from {@code saved} (absent = kept). */
+/** The PUT body. {@code sameProductSwapRefunds} / {@code blockCheaper} are sent only when they differ from {@code saved} (absent = kept). */
 export function pricingBody(p: PricingDraft, saved?: ExchangePricing): ExchangePricing {
   const body: ExchangePricing = { anyProduct: p.anyProduct, ...priceWrite(p.priceMode, p.capText), freeVariantSwaps: p.freeVariantSwaps }
   if (saved && p.sameProductSwapRefunds !== !!saved.sameProductSwapRefunds) body.sameProductSwapRefunds = p.sameProductSwapRefunds
+  if (saved && p.blockCheaper !== !!saved.blockCheaper) body.blockCheaper = p.blockCheaper
   return body
 }
 
@@ -246,15 +259,24 @@ export function portalBody(saved: PortalSettings, d: PortalDraft): PortalSetting
     ...(d.font !== portalFontOrDefault(saved.font) ? { font: d.font } : {}),
     ...(!sameMethods(d.refundMethods, saved.refundMethods ?? []) ? { refundMethods: orderedMethods(d.refundMethods) } : {}),
     ...(d.requirePhotos !== !!saved.requirePhotos ? { requirePhotos: d.requirePhotos } : {}),
+    ...(titleEdited(d.titleEn, saved.titleEn) ? { titleEn: cleanPortalTitle(d.titleEn) } : {}),
+    ...(titleEdited(d.titleAr, saved.titleAr) ? { titleAr: cleanPortalTitle(d.titleAr) } : {}),
+    ...(d.refundsOn !== (saved.refundsEnabled !== false) ? { refundsEnabled: d.refundsOn } : {}),
   }
+}
+
+/** V281 — a title is edited when its cleaned form differs from the saved one (spaces alone never are). */
+export function titleEdited(draft: string, saved: string | null | undefined): boolean {
+  return cleanPortalTitle(draft) !== cleanPortalTitle(saved)
 }
 
 // ── what's edited ───────────────────────────────────────────────────────────────
 
 export type PortalField = 'slug' | 'enabled' | 'autoApprove' | 'returnWindowDays' | 'logoUrl' | 'brandColor' | 'policyText'
   | 'returnLocationId' | 'pickupBooking' | 'exchangesEnabled' | 'font' | 'refundMethods' | 'requirePhotos'
+  | 'titleEn' | 'titleAr' | 'refundsEnabled'
 
-export type PricingKey = 'pricing.swapTo' | 'pricing.freeSwaps' | 'pricing.sameProductRefunds' | 'pricing.priceMode'
+export type PricingKey = 'pricing.swapTo' | 'pricing.freeSwaps' | 'pricing.sameProductRefunds' | 'pricing.blockCheaper' | 'pricing.priceMode'
 
 export type EditedKey = `portal.${PortalField}` | 'otherCouriers' | PricingKey
   | 'rule.exchange' | 'rule.refund' | 'waiver' | 'reasons' | 'replacementFees' | `variant.${string}`
@@ -277,6 +299,9 @@ export function portalEdited(saved: PortalSettings, d: PortalDraft): PortalField
   if (d.font !== portalFontOrDefault(saved.font)) out.push('font')
   if (!sameMethods(d.refundMethods, saved.refundMethods ?? [])) out.push('refundMethods')
   if (d.requirePhotos !== !!saved.requirePhotos) out.push('requirePhotos')
+  if (titleEdited(d.titleEn, saved.titleEn)) out.push('titleEn')
+  if (titleEdited(d.titleAr, saved.titleAr)) out.push('titleAr')
+  if (d.refundsOn !== (saved.refundsEnabled !== false)) out.push('refundsEnabled')
   return out
 }
 
@@ -294,6 +319,7 @@ export function pricingEdited(saved: ExchangePricing, d: PricingDraft): PricingK
   if (d.anyProduct !== s.anyProduct) out.push('pricing.swapTo')
   if (d.freeVariantSwaps !== s.freeVariantSwaps) out.push('pricing.freeSwaps')
   if (d.sameProductSwapRefunds !== s.sameProductSwapRefunds) out.push('pricing.sameProductRefunds')
+  if (d.blockCheaper !== s.blockCheaper) out.push('pricing.blockCheaper')
   // Compared as modes, not as the written pair: a stored conflicting state (lower AND a cap) reads "lower" and is not
   // edited until something is changed — saving then writes (true, null).
   if (d.priceMode !== s.priceMode || (d.priceMode === 'cap' && num(d.capText) !== numOrNull(saved.maxDifference))) {

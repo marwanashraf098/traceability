@@ -35,12 +35,18 @@ export interface PolicyInput {
   autoApprove: boolean
   pickupBooking: boolean
   exchanges: boolean
+  /** V281 — "Allow returns (refunds)"; absent = on. */
+  refunds?: boolean
+  /** V281 — refundMethodsApply; absent = whether returns are on. */
+  refundMethodsApply?: boolean
   refundMethods: string[]
   fees: null | {
     anyProduct: boolean
     freeVariantSwaps: boolean
     sameOrLowerOnly: boolean
     maxDifference: number | null
+    /** V281 — "Block cheaper exchanges"; absent = off. */
+    blockCheaper?: boolean
     rules: Record<FeeKind, FeeRuleSummary | null>
   }
 }
@@ -53,13 +59,16 @@ const METHOD_ORDER = ['bank_transfer', 'instapay', 'wallet', 'cash']
 export function policySummary(s: PolicyInput): PolicyLine[] {
   const lines: PolicyLine[] = []
   if (!s.enabled) lines.push({ key: 'off' })
+  const refunds = s.refunds !== false
+  if (!refunds) lines.push({ key: 'refundsOff' })
 
   if (s.windowDays != null) {
     lines.push({ key: s.otherCouriers ? 'windowOtherCouriers' : 'window', count: s.windowDays })
   }
   if (s.requirePhotos) lines.push({ key: 'photos' })
 
-  lines.push({ key: (s.autoApprove ? 'auto' : 'manual') + (s.pickupBooking ? 'Booking' : '') })
+  // V281: with returns off every request is an exchange, and exchanges are never approved automatically.
+  lines.push({ key: (refunds ? (s.autoApprove ? 'auto' : 'manual') : 'approveExchanges') + (s.pickupBooking ? 'Booking' : '') })
 
   if (!s.exchanges) {
     lines.push({ key: 'exchangesOff' })
@@ -74,17 +83,24 @@ export function policySummary(s: PolicyInput): PolicyLine[] {
       lines.push({ key: f.anyProduct ? 'exchangeAny' : 'exchangeSame' })
       if (f.anyProduct && f.freeVariantSwaps) lines.push({ key: 'swapsFree' })
       const mode = priceModeOf(f)
-      lines.push(mode === 'lower' ? { key: 'priceLower' }
-        : mode === 'cap' ? { key: 'priceCap', amount: f.maxDifference ?? 0 }
-          : { key: 'priceNoLimit' })
+      if (f.blockCheaper && mode === 'lower') {
+        lines.push({ key: 'priceExact' })
+      } else {
+        lines.push(mode === 'lower' ? { key: 'priceLower' }
+          : mode === 'cap' ? { key: 'priceCap', amount: f.maxDifference ?? 0 }
+            : { key: 'priceNoLimit' })
+        if (f.blockCheaper) lines.push({ key: 'cheaperBlocked' })
+      }
     }
   }
 
-  const methods = METHOD_ORDER.filter(m => s.refundMethods.includes(m))
-  lines.push(methods.length ? { key: 'refundMethods', methods } : { key: 'refundMethodsNone' })
+  if (s.refundMethodsApply ?? refunds) {
+    const methods = METHOD_ORDER.filter(m => s.refundMethods.includes(m))
+    lines.push(methods.length ? { key: 'refundMethods', methods } : { key: 'refundMethodsNone' })
+  }
 
   if (s.fees) {
-    const on = (['exchange', 'refund'] as FeeKind[]).filter(k => s.fees!.rules[k]?.enabled)
+    const on = (['exchange', 'refund'] as FeeKind[]).filter(k => s.fees!.rules[k]?.enabled && (k !== 'refund' || refunds))
     if (on.length === 0) lines.push({ key: 'noFees' })
     for (const k of on) {
       const rule = s.fees.rules[k]!

@@ -26,6 +26,11 @@ export interface PortalConfig {
   requirePhotos?: boolean
   /** G4a — present (true) only when the store also accepts returns for orders shipped with other couriers. */
   otherCouriers?: boolean
+  /** V281 — the store's heading per language; each present only when set (absent = the default heading). */
+  titleEn?: string
+  titleAr?: string
+  /** V281 — present (false) only when the store doesn't take returns for a refund: the portal is exchange-only. */
+  refundsEnabled?: boolean
 }
 
 /** Step 5b — one axis of a product's options (colour, size, …). */
@@ -129,7 +134,8 @@ export interface LookupResult {
    * F3 — present only when this order can be exchanged and a price difference can apply: anyProduct = the catalogue of
    * other products is offered; freeVariantSwaps false = a same-product swap also pays / gets back the difference.
    */
-  exchangePricing?: { anyProduct: boolean; freeVariantSwaps: boolean }
+  /** V281: blockCheaper present (true) only when the store blocks cheaper exchanges. */
+  exchangePricing?: { anyProduct: boolean; freeVariantSwaps: boolean; blockCheaper?: boolean }
   /**
    * Merge exchange requests (2026-12-01) — present only when this order may have a multi-item exchange: the most items
    * one exchange may hold. Each exchange line then carries its own replacementVariantId.

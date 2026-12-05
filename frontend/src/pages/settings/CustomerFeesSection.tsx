@@ -29,6 +29,8 @@ export interface FeesEditorProps {
   /** "Up to a limit" chosen with an empty amount — blocks Save. */
   capError?: boolean
   onAreaFeesSaved: (s: CustomerFeeSettings) => void
+  /** V281 — returns are off: the return fee and its area fees are greyed (kept, not charged). */
+  refundsOff?: boolean
 }
 
 /**
@@ -159,7 +161,8 @@ function FeesEditor(props: FeesEditorProps) {
       <FeeRulesTable {...props} />
       <WaiverEditor {...props} />
       <ReplacementFeesSwitch {...props} />
-      <AreaOverrides overrides={props.saved.overrides} owner={props.owner} onSaved={props.onAreaFeesSaved} />
+      <AreaOverrides overrides={props.saved.overrides} owner={props.owner} onSaved={props.onAreaFeesSaved}
+        refundsOff={!!props.refundsOff} />
     </>
   )
 }
@@ -269,8 +272,9 @@ function ExchangePricingEditor({ draft, onChange, owner, edited, errors, capErro
       <PricingSwitch title={t('settings.portal.fees.pricing.freeSwaps')} help={t('settings.portal.fees.pricing.freeSwapsHelp')}
         checked={p.freeVariantSwaps} onChange={v => set({ freeVariantSwaps: v })} disabled={ro}
         edited={edited.has('pricing.freeSwaps')} />
-      {/* V223 — only matters while same-product swaps use the price difference. */}
-      {!p.freeVariantSwaps && (
+      {/* V223 — only matters while same-product swaps use the price difference and cheaper ones aren't blocked (V281:
+          the value is kept while hidden). */}
+      {!p.freeVariantSwaps && !p.blockCheaper && (
         <PricingSwitch title={t('settings.portal.fees.pricing.sameProductRefunds')}
           help={t('settings.portal.fees.pricing.sameProductRefundsHelp')}
           checked={p.sameProductSwapRefunds} onChange={v => set({ sameProductSwapRefunds: v })} disabled={ro}
@@ -296,6 +300,14 @@ function ExchangePricingEditor({ draft, onChange, owner, edited, errors, capErro
               ? <p className="text-small text-critical" role="alert" data-testid="error-max-difference">{t('settings.portal.fees.priceMode.capRequired')}</p>
               : <p className="text-small text-muted">{t('settings.portal.fees.priceMode.capHelp')}</p>}
           </div>
+        )}
+      </div>
+      <div className="px-6 py-5 space-y-2" data-testid="block-cheaper">
+        <PricingSwitch inline title={t('settings.portal.fees.pricing.blockCheaper')} help={t('settings.portal.fees.pricing.blockCheaperHelp')}
+          checked={p.blockCheaper} onChange={v => set({ blockCheaper: v })} disabled={ro}
+          edited={edited.has('pricing.blockCheaper')} />
+        {p.blockCheaper && p.priceMode === 'lower' && (
+          <p className="text-small text-muted" data-testid="block-cheaper-exact">{t('settings.portal.fees.pricing.blockCheaperExact')}</p>
         )}
       </div>
       {errors.pricing && <div className="px-6 py-4"><ErrorLine error={errors.pricing} testId="error-exchange-pricing" /></div>}
@@ -340,14 +352,18 @@ function FeeRulesTable(props: FeesEditorProps) {
   )
 }
 
-function RuleEditor({ kind, draft, onChange, owner, edited, errors }: FeesEditorProps & { kind: FeeKind }) {
+function RuleEditor({ kind, draft, onChange, owner, edited, errors, refundsOff }: FeesEditorProps & { kind: FeeKind }) {
   const { t } = useTranslation()
   const r = draft.rules[kind]
   const set = (patch: Partial<RuleDraft>) => onChange(d => ({ ...d, rules: { ...d.rules, [kind]: { ...d.rules[kind], ...patch } } }))
-  const ro = !owner
+  // V281: the return fee isn't charged while returns are off — greyed, its values kept.
+  const notCharged = kind === 'refund' && !!refundsOff
+  const ro = !owner || notCharged
   const title = t(`settings.portal.fees.${kind}.title`)
   return (
-    <div className="px-6 py-4 space-y-3" data-testid={`fee-rule-${kind}`}>
+    <div className={cn('px-6 py-4 space-y-3', notCharged && 'opacity-60')} data-testid={`fee-rule-${kind}`}
+      aria-disabled={notCharged || undefined}>
+      {notCharged && <p className="text-small text-warning-text" data-testid="fee-refund-off">{t('settings.portal.fees.refundOff')}</p>}
       <div className={cn('flex flex-col gap-3', FEE_GRID)}>
         <div className={cn('flex items-start gap-4 sm:block', !r.enabled && 'opacity-70')}>
           <div className="flex-1 min-w-0">
@@ -481,8 +497,10 @@ function ReplacementFeesSwitch({ draft, onChange, owner, edited, errors }: FeesE
 
 // ── area overrides ───────────────────────────────────────────────────────────
 
-function AreaOverrides({ overrides, owner, onSaved }: {
+function AreaOverrides({ overrides, owner, onSaved, refundsOff }: {
   overrides: FeeAreaOverride[]; owner: boolean; onSaved: (s: CustomerFeeSettings) => void
+  /** V281 — return-fee rows are shown greyed while returns are off (still removable). */
+  refundsOff: boolean
 }) {
   const { t, i18n } = useTranslation()
   const ar = i18n.language === 'ar'
@@ -516,9 +534,14 @@ function AreaOverrides({ overrides, owner, onSaved }: {
             </thead>
             <tbody className="divide-y divide-line">
               {overrides.map(o => (
-                <tr key={o.id} data-testid="fee-area-row">
+                <tr key={o.id} data-testid="fee-area-row" className={cn(refundsOff && o.kind === 'refund' && 'opacity-60')}>
                   <td className="py-2 pe-3 text-primary"><bdi>{areaName(o)}</bdi></td>
-                  <td className="py-2 pe-3 text-primary">{t(`settings.portal.fees.${o.kind}.short`)}</td>
+                  <td className="py-2 pe-3 text-primary">
+                    {t(`settings.portal.fees.${o.kind}.short`)}
+                    {refundsOff && o.kind === 'refund' && (
+                      <span className="block text-caption text-muted" data-testid="fee-area-refund-off">{t('settings.portal.fees.areas.refundOff')}</span>
+                    )}
+                  </td>
                   <td className="py-2 pe-3 text-primary">{describeFee(o, t)}</td>
                   {owner && (
                     <td className="py-2 text-end">
