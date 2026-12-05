@@ -4,6 +4,23 @@
 
 ## Current state
 
+**Super admin A2a — global search: BUILT, PUSHED, NOT MERGED (2026-12-04), branch `feat/admin-a2a-search`.**
+- Migrations V269 (hatch #18 `admin_resolve` / `admin_tenant_list`, EXECUTE traced_admin only) + V270–V278 (nine
+  `CREATE INDEX CONCURRENTLY`, one per file with `.conf`). Rebased onto origin/main with Kashier S7a (V268) merged — recheck numbers at merge.
+  Prod sizing (orders ~52 k rows / 35 MB) → all of V269–V278 go with the normal deploy, no night window; check the nine
+  indexes are valid afterwards (docs/runbooks/admin-a2a-search-rollout.md).
+- New env var `ADMIN_AUDIT_PEPPER` (≥ 32; unset → search 503, nothing else changes). nginx: admin host logs path-only.
+- A1b follow-ups done: HSTS from nginx only (admin chain disables Spring's); HEAD /admin.html + /admin-assets/** permitted.
+- Decisions: hatch signature is `admin_resolve(kind, value)` so normalising stays in Java (IdentifierDetector, one place);
+  summaries read merchant_orders (portal pre-connect / shadow orders: label only, no summary — decide in A2b, would need
+  an OrdersTableAccessGuardTest MUST_INCLUDE entry); a dedicated audit pepper (not the session pepper).
+- Test edits approved 2026-12-04: BazarSellersTest DEFINER list (+ admin_resolve, admin_tenant_list), adminApp.test.tsx
+  (7 Soon badges), MigrationSmokeTest / NotTracedBackfillTest counts, AdminEndpointCoverageTest a5.
+- Gotcha: EXPLAIN tests on tiny fixtures lie — with two matching rows the planner prefers a full index scan; the hatch
+  test seeds ~400 filler rows and asserts each A2a index BY NAME (an Index Cond on a non-leading column of another
+  index is a full index scan too).
+- Next: A2b — record detail views behind the `/record` placeholder.
+
 **Super admin A1b — admin panel foundation: MERGED + DEPLOYED (2026-12-04).** Merges: A1b d5a79222 (V267), prod build
 fix 94e0248e (Maven snapshot ranges → pins + enforcer), 443 block 9e72d537. admin.tracedtech.com is live with one founder.
 - Prod: V267 applied 18:36 Cairo. Role script run: traced_admin can log in, no BYPASSRLS, not superuser, no tenant table

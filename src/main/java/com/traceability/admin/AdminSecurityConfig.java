@@ -46,11 +46,17 @@ public class AdminSecurityConfig {
             .logout(AbstractHttpConfigurer::disable)
             .requestCache(AbstractHttpConfigurer::disable)
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+            // A2a follow-up (a): HSTS comes from nginx's admin server block only (like every other host — it also
+            // covers nginx's own answers: 404s, robots.txt, 429s). Spring's copy made the header appear twice.
+            .headers(h -> h.httpStrictTransportSecurity(hsts -> hsts.disable()))
             .exceptionHandling(e -> e
                 .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED))
                 .accessDeniedHandler((req, res, denied) -> res.setStatus(HttpServletResponse.SC_FORBIDDEN)))
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(ant(HttpMethod.GET, "/admin.html"), ant(HttpMethod.GET, "/admin-assets/**")).permitAll()
+                // A2a follow-up (b): HEAD of the same public paths (nginx rewrites every page path to /admin.html) —
+                // was 401 while GET was 200. Spring MVC answers HEAD from the GET handlers.
+                .requestMatchers(ant(HttpMethod.HEAD, "/admin.html"), ant(HttpMethod.HEAD, "/admin-assets/**")).permitAll()
                 .requestMatchers(ants(HttpMethod.POST, AdminEndpoints.PUBLIC)).permitAll()
                 .requestMatchers(ants(null, AdminEndpoints.ANY_SESSION)).hasAnyAuthority(
                         Stage.PASSWORD.authority(), Stage.ENROLLING.authority(), Stage.SECOND_PASSKEY.authority(), full)

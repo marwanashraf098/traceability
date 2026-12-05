@@ -26,8 +26,8 @@ export default function AdminApp() {
   const [view, setView] = useState<View>({ kind: 'loading' })
 
   const navigate = useCallback((to: string) => {
-    if (to !== window.location.pathname) window.history.pushState(null, '', to)
-    setPath(to)
+    if (to !== window.location.pathname + window.location.search) window.history.pushState(null, '', to)
+    setPath(to.split('?')[0])
   }, [])
 
   const refresh = useCallback(() => {
@@ -35,7 +35,8 @@ export default function AdminApp() {
       .then((s) => {
         const v = viewFor(s)
         setView(v)
-        if (v.kind === 'shell' && !NAV.some((n) => n.path === window.location.pathname)) navigate('/audit')
+        const known = NAV.some((n) => n.path === window.location.pathname) || window.location.pathname === '/record'
+        if (v.kind === 'shell' && !known) navigate('/audit')
       })
       .catch((e) => {
         if (e instanceof AdminApiError && e.status === 401) {

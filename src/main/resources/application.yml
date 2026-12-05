@@ -296,6 +296,11 @@ traced:
       url: ${ADMIN_DB_URL:}
       username: ${ADMIN_DB_USER:traced_admin}
       password: ${ADMIN_DB_PASSWORD:}
+    # A2a: the peppered hash of a phone / email typed into admin search (decision 8; SearchTermHasher). Not the session
+    # pepper (that one is rotated to log admins out). Unset / < 32 chars → search answers 503, nothing else changes.
+    audit-pepper: ${ADMIN_AUDIT_PEPPER:}
+    search:
+      per-minute: ${ADMIN_SEARCH_PER_MINUTE:60}
   # Shopify Main-location reconciler ("check-up", V201) — R1 is REPORT-ONLY: reads Shopify, records differences on
   # main_reconcile_runs / main_reconcile_diffs and Part 1's would-be subtracts; never writes to Shopify. report-only
   # must stay true (false refuses to start — write mode is R2). shops: comma-separated shop domains, empty = every store.
