@@ -54,6 +54,80 @@ export interface RecordResponse {
   type: string; id: string; tenantId: string; tenantName: string | null; view: Record<string, unknown>
 }
 
+// A3a — Merchants
+export interface TenantFlags { isTest: boolean; ignoreInHealth: boolean; note?: string; updatedAt?: string }
+export interface Hint { kind: string; label: string; match?: string; otherTenantId?: string }
+export interface MerchantRow {
+  tenantId: string; name: string; createdAt: string; flags: TenantFlags; hints: Hint[]; unavailable?: boolean
+  status?: string; statusLabel?: string; couriers?: string[]
+  shopify?: { state: 'none' | 'connected' | 'disconnected'; shopDomains?: string[]; disconnectedAt?: string;
+    disconnectReason?: string; storeStatus?: string }
+  pieces?: number; barcodedPct?: number; shippedLast30Days?: number; packedInTracedPct?: number
+  openPortalRequests?: number; lastActivityAt?: string
+}
+export interface MerchantsList { asOf: string; statuses: { key: string; label: string }[]; rows: MerchantRow[] }
+export interface SignupRow {
+  tenantId: string; name: string; createdAt: string; unavailable?: boolean; status?: string; statusLabel?: string
+  ownerUserId?: string; ownerEmail?: string; ownerPhone?: string; shopDomains?: string[]; hints: Hint[]
+}
+export interface DemoLead {
+  id: string; name?: string; email?: string; phone?: string; source: string; consented: boolean; createdAt: string
+}
+
+// A3b — Health
+export type Level = 'green' | 'amber' | 'red' | 'grey'
+export interface HealthTile { key: string; label: string; level: Level; lines: string[] }
+export interface TenantHealth {
+  tenantId: string; name: string; level: Level; unavailable?: boolean
+  shopify?: { level: Level; received15m: number; processed15m: number; received1h: number; processed1h: number;
+    failed1h: number; oldestUnprocessedMinutes?: number }
+  bosta?: { level: Level; account: boolean; keyRejected: boolean; pollNeeded: boolean; lastPolledAt?: string;
+    minutesSincePoll?: number; errors1h: number }
+  disconnectedStores?: { shopDomain: string; disconnectedAt?: string; webhooksLastHour: number }[]
+}
+export interface HealthAlert {
+  rule: string; tenantId?: string; tenantName?: string; firing: boolean; firstFiredAt: string; lastSeenAt: string
+  lastNotifiedAt?: string; resolvedAt?: string; numbers: Record<string, unknown>
+}
+export interface HealthPage {
+  asOf: string; tiles: HealthTile[]; tenants: TenantHealth[]; ignored: { tenantId: string; name: string }[]
+  alerts: HealthAlert[]; alertsEnabled: boolean
+  platform: null | {
+    db_size_bytes?: number; max_connections?: number; connections_by_state?: Record<string, number>
+    longest_active_query_seconds?: number | null; oldest_idle_in_transaction_seconds?: number | null
+    statements?: { queryid: number; calls: number; mean_ms: number; total_ms: number; query: string }[] | null
+    jobrunr?: null | { servers?: number; newest_heartbeat_age_seconds?: number | null; jobs_by_state?: Record<string, number>;
+      failed_last_15m?: number; failed_last_1h?: number; failed_last_24h?: number;
+      top_failing?: { signature: string; count: number }[] }
+  }
+}
+
+// A3c — Shopify stock sync (read-only)
+export type StockLevel = 'red' | 'amber' | 'green' | 'grey' | 'off'
+export interface StockDrift { at: string; mode: string; variantsChecked: number; differences: number; confirmed: number; stale: boolean }
+export interface StockLastError { source: string; at: string; errorClass?: string; message?: string }
+export interface StockRow {
+  tenantId: string; name: string; level: StockLevel; unavailable?: boolean
+  syncEnabled?: boolean; storeStatus?: string | null; hold?: string | null; setup?: string | null
+  failing?: number; ambiguous?: number; gaveUp?: number; waiting?: number; oldestFailingAt?: string | null
+  lastError?: StockLastError | null; mainLinked?: boolean; locationProblems?: number; drift?: StockDrift | null
+}
+export interface StockBucket { count: number; oldestAt?: string | null }
+export interface StockDetail {
+  tenantId: string; name: string; level: StockLevel
+  summary: { storeConnected: boolean; storeStatus?: string | null; syncEnabled: boolean; hold?: string | null; setup?: string | null
+    adjustments: Record<string, StockBucket>; batches: Record<string, Record<string, StockBucket>>
+    lastError?: StockLastError | null; mainLinked: boolean; locationProblems: number; drift?: StockDrift | null }
+  failingSkus: { variantId: string; sku?: string | null; variant?: string | null; product?: string | null; count: number;
+    ambiguous: number; oldestAt?: string; sources: string[]; lastError?: string | null }[]
+  failingBatches: { kind: string; id: string; status: string; createdAt: string; attempts?: number | null; error?: string | null }[]
+  locations: { id: string; name: string; isMain: boolean; linked: boolean; syncStatus: string; shopifyState: string;
+    mode: string; syncError?: string | null; problem?: string | null }[]
+  driftRows: { variantId: string; sku?: string | null; variant?: string | null; product?: string | null; status: string;
+    traced?: number | null; shopifyOnHand?: number | null; shopifyAvailable?: number | null; shopifyDamaged?: number | null;
+    tracedDamaged?: number | null; delta?: number | null; since?: string | null; skipReason?: string | null }[]
+}
+
 export const adminApi = {
   session: () => call<SessionInfo>('GET', '/auth/session'),
   loginPassword: (email: string, password: string) =>
@@ -78,6 +152,17 @@ export const adminApi = {
   search: (q: string) => call<SearchResult>('GET', `/search?q=${encodeURIComponent(q)}`),
   reveal: (tenantId: string, entityType: string, entityId: string, field: string) =>
     call<{ value: string }>('POST', '/reveal', { tenantId, entityType, entityId, field }),
+  merchants: () => call<MerchantsList>('GET', '/merchants'),
+  signups: () => call<{ asOf: string; rows: SignupRow[] }>('GET', '/merchants/signups'),
+  demoLeads: () => call<{ rows: DemoLead[]; limit: number }>('GET', '/merchants/demo-leads'),
+  revealDemoLead: (id: string, field: string) =>
+    call<{ value: string }>('POST', `/merchants/demo-leads/${encodeURIComponent(id)}/reveal`, { field }),
+  tenantFlags: (tenantId: string) => call<TenantFlags>('GET', `/merchants/${encodeURIComponent(tenantId)}/flags`),
+  updateTenantFlags: (tenantId: string, change: { isTest?: boolean; ignoreInHealth?: boolean; note?: string }) =>
+    call<TenantFlags>('PUT', `/merchants/${encodeURIComponent(tenantId)}/flags`, change),
+  health: () => call<HealthPage>('GET', '/health'),
+  stock: () => call<{ asOf: string; merchants: StockRow[] }>('GET', '/stock'),
+  stockMerchant: (tenantId: string) => call<StockDetail>('GET', `/stock/${encodeURIComponent(tenantId)}`),
   record: (type: string, tenantId: string, id: string) =>
     call<RecordResponse>('GET',
       `/records/${encodeURIComponent(type)}/${encodeURIComponent(tenantId)}/${encodeURIComponent(id)}`),

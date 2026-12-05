@@ -50,18 +50,38 @@ public class AdminMailer {
             log.warn("admin security email not sent: recipients unreadable ({})", e.getClass().getSimpleName());
             return;
         }
-        StringBuilder body = new StringBuilder("<p>Traced admin security notice.</p><ul>");
+        send("[Traced admin] " + subject, to, "<p>Traced admin security notice.</p>", lines,
+                "<p>If this wasn't you or another founder, revoke sessions and passkeys in the admin panel.</p>");
+    }
+
+    /**
+     * A3b founder alert digest to ONE founder, sent NOW on the caller's thread (not the mailer thread): it throws
+     * whatever the gateway throws (EmailSendException from SMTP), so the caller records the notice as sent only after
+     * this returned. Each section is one alert's lines (rule, status, merchant, numbers) — never customer data, a
+     * payload or an error text.
+     */
+    public void sendAlertNow(String to, String subject, List<List<String>> sections) {
+        StringBuilder body = new StringBuilder("<p>Traced platform alert.</p>");
+        for (List<String> lines : sections) {
+            body.append("<ul>");
+            for (String l : lines) body.append("<li>").append(HtmlUtils.htmlEscape(l)).append("</li>");
+            body.append("</ul>");
+        }
+        body.append("<p>Time: ").append(WHEN.format(ZonedDateTime.now())).append("</p><p>Details: admin panel → Health.</p>");
+        email.send(to, "[Traced alert] " + subject, body.toString());
+    }
+
+    private void send(String fullSubject, List<String> to, String intro, List<String> lines, String outro) {
+        StringBuilder body = new StringBuilder(intro).append("<ul>");
         for (String l : lines) body.append("<li>").append(HtmlUtils.htmlEscape(l)).append("</li>");
-        body.append("<li>Time: ").append(WHEN.format(ZonedDateTime.now())).append("</li></ul>")
-            .append("<p>If this wasn't you or another founder, revoke sessions and passkeys in the admin panel.</p>");
+        body.append("<li>Time: ").append(WHEN.format(ZonedDateTime.now())).append("</li></ul>").append(outro);
         String html = body.toString();
-        String fullSubject = "[Traced admin] " + subject;
         for (String addr : to) {
             sender.execute(() -> {
                 try {
                     email.send(addr, fullSubject, html);
                 } catch (RuntimeException e) {
-                    log.warn("admin security email failed ({})", e.getClass().getSimpleName());
+                    log.warn("admin email failed ({})", e.getClass().getSimpleName());
                 }
             });
         }

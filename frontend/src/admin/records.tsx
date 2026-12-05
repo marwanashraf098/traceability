@@ -3,6 +3,7 @@
 // only the record's type, merchant and id — never a search query (that stays in memory, for "Back to results").
 import { useEffect, useState, type ReactNode } from 'react'
 import { adminApi, AdminApiError, type RecordResponse } from './api'
+import { MerchantFlags } from './flags'
 import { lastSearch } from './searchMemory'
 import { withStepUp } from './stepUp'
 import { passkeyErrorMessage } from './webauthn'
@@ -416,6 +417,7 @@ function MerchantView({ v, tenantId, navigate }: { v: J; tenantId: string; navig
             s(billing, 'scheduledPlan') && `→ ${s(billing, 'scheduledPlan')}`].filter(Boolean).join(' · ') || null],
         ]} />
       </section>
+      <MerchantFlags tenantId={tenantId} />
       <Section title="Connections">
         <table className="adm-table">
           <thead><tr><th>Connection</th><th>Status</th><th>Details</th></tr></thead>
@@ -460,6 +462,13 @@ function MerchantView({ v, tenantId, navigate }: { v: J; tenantId: string; navig
 
 const TITLES: Record<string, string> = {
   order: 'Order', piece: 'Piece', shipment: 'AWB', unlinked_delivery: 'AWB', merchant: 'Merchant',
+  return_request: 'Order', exchange: 'Order', user: 'Merchant',
+}
+
+/** The shell's page title for a /record/… path (A3 follow-up — it said "Search" on every record page). */
+export function recordTitle(path: string): string {
+  const ref = parseRecordPath(path)
+  return ref ? (TITLES[ref.type] ?? 'Record') : 'Record'
 }
 
 export function RecordView({ path, navigate }: { path: string; navigate: Nav }) {
