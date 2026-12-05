@@ -5,10 +5,11 @@
 ## Current state
 
 **Returns portal — editable title, returns off (exchange-only), block cheaper exchanges (ClickUp 123ru7v3z61;
-2026-12-05; MIGRATION V281; BUILT, NOT MERGED, NOT DEPLOYED — branch `feat/portal-title-refunds-off-block-cheaper`).**
-Commits: a63bc8a9 (V281: `portal_title_en / _ar` ≤ 60, `portal_refunds_enabled` default true,
-`portal_exchange_block_cheaper` default false; MigrationSmokeTest / NotTracedBackfillTest bumps), d2c3ae93 (title),
-e4ae2686 (returns off), e2f2382f (block cheaper).
+2026-12-05; MIGRATION V281; MERGED to main 2026-12-05, NOT DEPLOYED — branch `feat/portal-title-refunds-off-block-cheaper`,
+rebased on f202fad9; V281 free on main and prod (prod highest V280, checked before merge)).**
+Commits: 0baa9ba6 (V281: `portal_title_en / _ar` ≤ 60, `portal_refunds_enabled` default true,
+`portal_exchange_block_cheaper` default false; MigrationSmokeTest / NotTracedBackfillTest bumps), 08c191dc (title),
+3b00c043 (returns off), 30a1e4d4 (block cheaper), 38e5c772 (settings GET keys only when not the default).
 - Title: PUT /tenant/portal-settings titleEn / titleAr (absent = keep, "" = clear, one line of plain text, 400
   TITLE_FORMAT / TITLE_LENGTH); public config keys only when set; default heading "Start a return" / "Start an exchange"
   (returns off); document.title follows the active language, fallback "Returns".
