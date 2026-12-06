@@ -461,7 +461,8 @@ export function isBostaCourier(order: Pick<OrderDetail, 'courier'>): boolean {
 }
 
 export interface OrderListParams {
-  status?: string
+  // No `status` (2026-12-06): the raw orders.status filter was removed — orders.status is the warehouse
+  // pipeline field and never follows the courier. Use deliveryState / tab.
   // Filters on the shipment's own internal_state (LATERAL-joined), not orders.status —
   // orders.status is never written to 'with_courier'/'returned' by the app, only the
   // shipment row reflects courier-pipeline state. Use this for delivery-facet filters.
@@ -495,7 +496,6 @@ function setOrderFilters(q: URLSearchParams, f: OrderListFilters | undefined) {
 /** opts.signal: abort an in-flight list when a newer one starts (Orders search) — the caller ignores the AbortError. */
 export function listOrders(params: OrderListParams = {}, opts: { signal?: AbortSignal } = {}) {
   const q = new URLSearchParams()
-  if (params.status)        q.set('status', params.status)
   if (params.deliveryState) q.set('deliveryState', params.deliveryState)
   if (params.q)        q.set('q', params.q)
   if (params.tracking) q.set('tracking', params.tracking)

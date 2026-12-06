@@ -451,7 +451,8 @@ function MerchantView({ v, tenantId, navigate }: { v: J; tenantId: string; navig
             <thead><tr><th>Order</th><th>Status</th><th>Placed</th></tr></thead>
             <tbody>{arr(v, 'recentOrders').map((o) => (
               <tr key={s(o, 'id')}><td><Link to={recordPath('order', tenantId, s(o, 'id') ?? '')} navigate={navigate}>{s(o, 'number')}</Link></td>
-                <td>{words(s(o, 'status'))}</td><td>{when(o.placedAt)}</td></tr>))}
+                <td><span className={`adm-status adm-tone-${s(o, 'statusTone') ?? 'neutral'}`}>{words(s(o, 'status'))}</span></td>
+                <td>{when(o.placedAt)}</td></tr>))}
             </tbody>
           </table>
         )}

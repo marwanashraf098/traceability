@@ -24,6 +24,30 @@ branch `admin-a3p`, MERGED to main 2026-12-06, NOT deployed yet). ClickUp 123ru7
   once in a loaded full run, green alone and in the rerun) — not on the flake list yet.
 - Gotcha: surefire `-Dtest=A#x+B#y` runs only A — use a comma between classes.
 
+**Order status follows the waybill (2026-12-06; NO migration; MERGED + DEPLOYED 2026-12-06, merge commit 3a8aebdf,
+PR #17). ClickUp 123ru7v3w2k, option (a): no backfill, no new writes to orders.status. STATUS: CLOSED.**
+- New invariant (CLAUDE.md): orders.status is the warehouse pipeline field only; merchant / admin views read
+  OrderStatusDeriver or the newest live forward leg. One rule `OrderLineFreeze.newestLiveForwardLegMovedSql`.
+- L1 pack_set_aside closes once the newest live forward leg moved. L2 print-batch progress: moved / frozen orders count
+  as packed. L3 COD edit → 409 `COD_FROZEN_WITH_COURIER` via `isPhysicallyWithCourier` (ANY forward leg moved —
+  stricter than newest-live on the 61 rebooks). L4 awaiting-waybill hint excludes Shopify-fulfilled and non-Bosta
+  carriers. L5 admin "Last orders" shows the derived key. Drawer Hold / Cancel hide on the derived status (cancel-pending
+  now hides them too).
+- Orders list `?status=` filter removed (ignored); legacy Java overloads kept @Deprecated, status must be null.
+- Guard `OrderStatusRawReadGuardTest` (58 allowlisted pipeline reads, each with a reason).
+- **Deployed 2026-12-06:** merge commit 3a8aebdf; image built 17:02 UTC, after the 16:58 UTC pull.
+- **Live checks:**
+  - L1: open set-aside alerts 338 → 186 (pre-deploy read-only estimate was 339 → 189); BROEK 139 → 4. The 179 left at
+    Allshades are real (waybill never picked up).
+  - L5: admin "Last orders" (Little Toes) shows Delivered while orders.status is still new / awaiting_pickup.
+  - L3: COD edit has no routed UI — covered by `OrderStatusFollowsWaybillTest` (revert-to-confirm).
+- **Known reds on main (tracked separately, not caused by this):** `ShopifyNativeReturnsMirrorTest.z1_golden` (ClickUp
+  123ru7v47tq); frontend `bazarC1.test.tsx` "network failure: Checking… keeps the camera closed", time-dependent
+  (ClickUp 123ru7v47uh).
+- **Flake seen:** frontend `analyticsSummary.test.tsx` r2 fails only under parallel load.
+- **Follow-ups (not started):** Watermelon generic-courier orders are not tagged not_traced (the tagger is Bosta-only);
+  remove the legacy @Deprecated status-param signatures in a later cleanup.
+
 **Super admin A3 — merchants list, platform health + founder alerts, Shopify stock sync (2026-12-05; MIGRATIONS
 V282, V283; MERGED + DEPLOYED 2026-12-06 ~01:52 Cairo, main a04a9bd3). ClickUp 123ru7v4683.**
 - Commits: 94e58761 (A3a), 57696a8f (A3b), c26b5288 (A3c), + docs. Full write-up: `REPORT-A3.md`; deploy:
