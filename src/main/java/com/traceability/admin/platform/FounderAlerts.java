@@ -106,6 +106,15 @@ public class FounderAlerts {
     /** One run. Returns the number of e-mails delivered (one per founder at most); -1 when switched off. */
     public int run() {
         if (!enabled()) return -1;
+        long t0 = System.nanoTime();
+        try {
+            return runTimed();
+        } finally {
+            log.info("admin alerts timing run ms={}", AdminTimings.ms(t0));
+        }
+    }
+
+    private int runTimed() {
         PlatformHealthService.Snapshot s = health.fresh();
         Instant now = Instant.now();
         Evaluation ev = HealthRules.evaluate(s.platform(), s.tenants(), now);

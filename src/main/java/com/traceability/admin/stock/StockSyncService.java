@@ -64,7 +64,18 @@ public class StockSyncService {
         return o;
     }
 
+    private static final org.slf4j.Logger TIMING = org.slf4j.LoggerFactory.getLogger("com.traceability.admin.timing");
+
     public Map<String, Object> list(AdminPrincipal p, Client client) {
+        long t0 = System.nanoTime();
+        try {
+            return listTimed(p, client);
+        } finally {
+            TIMING.info("admin endpoint timing view=stock ms={}", com.traceability.admin.platform.AdminTimings.ms(t0));
+        }
+    }
+
+    private Map<String, Object> listTimed(AdminPrincipal p, Client client) {
         Snap s = cache.get(() -> new Snap(Instant.now(), loop.forEach(loop.tenants(), "stock", facts::summary)));
         Instant now = Instant.now();
         List<Map<String, Object>> rows = new ArrayList<>();

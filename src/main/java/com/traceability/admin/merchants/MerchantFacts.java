@@ -1,6 +1,7 @@
 package com.traceability.admin.merchants;
 
 import com.traceability.admin.platform.AdminTenantLoop;
+import com.traceability.admin.platform.AdminTimings;
 import com.traceability.tenancy.TenantContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -58,7 +59,7 @@ public class MerchantFacts {
     public Facts read(UUID tenantId) {
         if (!tenantId.equals(TenantContext.get())) throw new IllegalStateException("tenant context mismatch");
         jdbc.execute(AdminTenantLoop.STATEMENT_TIMEOUT_SQL);
-        Map<String, Object> t = jdbc.queryForMap("""
+        Map<String, Object> t = AdminTimings.time("merchants.tenant", () -> jdbc.queryForMap("""
                 SELECT t.is_demo, COALESCE(t.generic_courier_enabled, false) AS generic,
                        EXISTS (SELECT 1 FROM tenant_courier_simulation s WHERE s.tenant_id = t.id) AS simulated,
                        (SELECT COUNT(*) FROM pieces p WHERE p.tenant_id = t.id) AS pieces,
@@ -72,9 +73,9 @@ public class MerchantFacts {
                            AND r.status IN ('requested', 'approved', 'pickup_booked', 'received', 'refund_pending'))
                            AS open_requests
                   FROM tenants t WHERE t.id = ?""",
-                ACTIVITY_EVENTS.toArray(new String[0]), PACKING_EVENTS.toArray(new String[0]), tenantId);
+                ACTIVITY_EVENTS.toArray(new String[0]), PACKING_EVENTS.toArray(new String[0]), tenantId));
 
-        Map<String, Object> o = jdbc.queryForMap("""
+        Map<String, Object> o = AdminTimings.time("merchants.orders30", () -> jdbc.queryForMap("""
                 WITH recent AS (
                     SELECT o.id FROM merchant_orders o
                      WHERE o.tenant_id = ? AND o.placed_at >= now() - interval '30 days'
@@ -92,7 +93,7 @@ public class MerchantFacts {
                          WHERE oi.tenant_id = ? AND EXISTS (SELECT 1 FROM allocations a WHERE a.order_item_id = oi.id)) AS tracked,
                        (SELECT COUNT(*) FROM shipped) AS shipped,
                        (SELECT COUNT(*) FROM shipped s JOIN packed p ON p.order_id = s.id) AS packed""",
-                tenantId, tenantId, tenantId, tenantId, tenantId);
+                tenantId, tenantId, tenantId, tenantId, tenantId));
 
         List<String> couriers = jdbc.queryForList("""
                 SELECT provider::text FROM courier_accounts WHERE tenant_id = ? AND status = 'active' ORDER BY provider""",

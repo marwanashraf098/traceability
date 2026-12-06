@@ -61,7 +61,8 @@ public class PlatformHealthService {
     /** The hatch's jsonb as a map; null when it can't be read (the page then shows grey tiles). */
     Map<String, Object> platform() {
         try {
-            String json = db.jdbc().queryForObject("SELECT admin_platform_health()::text", String.class);
+            String json = AdminTimings.time("health.platform_hatch",
+                    () -> db.jdbc().queryForObject("SELECT admin_platform_health()::text", String.class));
             return json == null ? null : JSON.readValue(json, new TypeReference<Map<String, Object>>() {});
         } catch (Exception e) {
             log.warn("admin platform health unreadable ({})", e.getClass().getSimpleName());
@@ -99,6 +100,15 @@ public class PlatformHealthService {
     // ── the page ─────────────────────────────────────────────────────────────────────────────────────────────────
 
     public Map<String, Object> page(AdminPrincipal p, Client client) {
+        long t0 = System.nanoTime();
+        try {
+            return pageTimed(p, client);
+        } finally {
+            log.info("admin endpoint timing view=health ms={}", AdminTimings.ms(t0));
+        }
+    }
+
+    private Map<String, Object> pageTimed(AdminPrincipal p, Client client) {
         Snapshot s = snapshot();
         Instant now = Instant.now();
         Map<String, Object> out = new LinkedHashMap<>();

@@ -58,6 +58,8 @@ public class MerchantsService {
                     + "([^\\p{L}\\p{N}]|\\d|$)|^\\s*[\\p{N}\\p{P}\\s]*$|^.{0,2}$");
 
     public static final int DEMO_LEADS_LIMIT = 500;
+    private static final org.slf4j.Logger TIMING = org.slf4j.LoggerFactory.getLogger("com.traceability.admin.timing");
+
 
     private final AdminTenantLoop loop;
     private final MerchantFacts facts;
@@ -88,6 +90,15 @@ public class MerchantsService {
     // ── views ───────────────────────────────────────────────────────────────────────────────────────────────────
 
     public Map<String, Object> merchants(AdminPrincipal p, Client client) {
+        long t0 = System.nanoTime();
+        try {
+            return merchantsTimed(p, client);
+        } finally {
+            TIMING.info("admin endpoint timing view=merchants ms={}", com.traceability.admin.platform.AdminTimings.ms(t0));
+        }
+    }
+
+    private Map<String, Object> merchantsTimed(AdminPrincipal p, Client client) {
         Snapshot s = snapshot();
         Map<UUID, Flags> f = flags.all();
         Instant now = Instant.now();
@@ -106,6 +117,15 @@ public class MerchantsService {
     }
 
     public Map<String, Object> signups(AdminPrincipal p, Client client) {
+        long t0 = System.nanoTime();
+        try {
+            return signupsTimed(p, client);
+        } finally {
+            TIMING.info("admin endpoint timing view=signups ms={}", com.traceability.admin.platform.AdminTimings.ms(t0));
+        }
+    }
+
+    private Map<String, Object> signupsTimed(AdminPrincipal p, Client client) {
         Snapshot s = snapshot();
         Map<UUID, Flags> f = flags.all();
         Instant now = Instant.now();
