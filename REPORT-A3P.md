@@ -182,6 +182,31 @@ flake list on one sighting; watch it.
 (files A3p doesn't touch); both green alone, and the whole suite re-run without the backend load: 330 files / 2,750
 tests, all green.
 
+## Merge of origin/main 3a8aebdf (PR #17 "Order status follows the waybill") into admin-a3p (2026-12-06)
+
+Conflict hunks, and how each was resolved:
+
+| File | Hunk | Resolution |
+|---|---|---|
+| `docs/PROGRESS.md` | "Current state" top: A3p's block vs PR #17's block, both inserted at the same place | Kept both, unchanged — A3p first, PR #17 right after. The only textual conflict. |
+| `frontend/src/admin/records.tsx` | no conflict — auto-merged (different hunks) | Both kept: A3p's `import { MerchantSnapshot }` + `<MerchantSnapshot tenantId=… />` ("Updated N min ago", Refresh now) under the flags; PR #17's "Last orders" status cell as a toned chip (`statusTone`). |
+| `frontend/src/api.ts` | no conflict — A3p never changed this file (A3p's API changes are in `frontend/src/admin/api.ts`) | PR #17's version taken as is (`status` filter removed from `OrderListParams` / `listOrders`). |
+
+Checked against PR #17's new rule (orders.status is the pipeline field; admin views read OrderStatusDeriver):
+- A3p's reads never show an order status: `MerchantFacts` reads `max(placed_at)` (last order) and counts with
+  `o.status <> 'cancelled'` (the allowed cancelled comparison); `OrderStatusRawReadGuardTest` 4/4 green on the merge.
+- `AdminRecordReads` (PR #17's L5 change: "Last orders" through `OrderDetailService.detail`) and the order view header
+  (`derivedStatus`) — nothing asserted the status shown, so **new `AdminOrderStatusDerivedHttpAppUserTest`** (2):
+  d1 order view header = `status.delivered` for a stored-`awaiting_pickup` order whose leg was delivered, + a tone, and
+  the why-stuck line still answers ("Nothing blocking found"); d2 the merchant 360's "Last orders" row = the derived
+  key + tone, and a stored-`new` order with the courier never reads "new". Revert check: the header / row status set
+  back to the stored column → d1 and d2 red; restored → green.
+- Targeted after the merge, all green: AdminOrderStatusDerived 2, AdminRecords 10, AdminRecordsReadOnly 3,
+  OrderStatusRawReadGuard 4, OrderStatusFollowsWaybill 4, Day7 8, AdminSnapshot 10, AdminMerchants 8, AdminHealth 10,
+  AdminStockSync 5, SnapshotErrorText 4, SnapshotTiers 7, HealthRules 12, MigrationSmoke 2, NotTracedBackfill 1,
+  AdminEndpointCoverage 6, OrdersTableAccessGuard 3.
+- Migrations: PR #17 adds none; origin/main still ends at V283 — V284 free.
+
 ## Files
 
 - Migration: `V284__admin_a3p_tenant_snapshot.sql`.
@@ -192,7 +217,7 @@ tests, all green.
   `AdminTenantLoop` (timings); frontend `api.ts`, `merchants.tsx`, `health.tsx`, `stock.tsx`, `records.tsx`.
 - Tests: new `SnapshotTiersTest`, `AdminSnapshotHttpAppUserTest`, `SnapshotErrorTextTest`, `AdminA3pPerfHarnessTest`
   (opt-in); setup-only edits to the three A3 HTTP tests; count pins in `MigrationSmokeTest` (283) and
-  `NotTracedBackfillTest` (228), approved.
+  `NotTracedBackfillTest` (228), approved; new `AdminOrderStatusDerivedHttpAppUserTest` (after the PR #17 merge).
 - Docs: `docs/runbooks/admin-a3p-rollout.md`, `docs/PROGRESS.md`, `docs/requirements-checklist.md`.
 
 Merged to main 2026-12-06 (not deployed yet — `docs/runbooks/admin-a3p-rollout.md`). Commits on `admin-a3p`: 5cf40eb4
