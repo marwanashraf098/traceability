@@ -20,6 +20,10 @@ import java.util.UUID;
  *   <li>{@code connections_high} — platform — client connections above 80 % of max_connections;</li>
  *   <li>{@code disconnected_store_webhooks} — tenant — a disconnected store still receiving webhooks;</li>
  *   <li>{@code bosta_poll_stale} — tenant — Bosta status poll older than 30 min for a tenant that needs polling.</li>
+ *   <li>{@code snapshot_stale} — platform — (A3p) a tenant's background snapshot row is missing or older than its
+ *       tier allows ({@code admin.snapshot.SnapshotTiers#overdue}): the tenant rules above would be running on old
+ *       data, so the founders are told instead of being quietly given old numbers. A tenant's facts are used for the
+ *       tenant rules only while its row is at most 10 minutes old — an older row makes that tenant unknown.</li>
  * </ul>
  * A part that couldn't be read (null) never fires and never resolves: its rules are reported in {@link
  * Evaluation#unknownPlatformRules} / the tenant is in {@link Evaluation#unknownTenants}.
@@ -32,7 +36,8 @@ public final class HealthRules {
         public String wire() { return name().toLowerCase(); }
     }
 
-    public static final List<String> PLATFORM_RULES = List.of("job_heartbeat_stale", "failed_jobs", "connections_high");
+    public static final List<String> PLATFORM_RULES = List.of("job_heartbeat_stale", "failed_jobs", "connections_high",
+            "snapshot_stale");
     public static final List<String> TENANT_RULES = List.of("webhook_stall", "disconnected_store_webhooks", "bosta_poll_stale");
 
     public record TenantInput(UUID tenantId, String name, TenantHealthFacts.Facts facts) {}
@@ -40,6 +45,12 @@ public final class HealthRules {
     public record Firing(String ruleKey, UUID tenantId, String tenantName, String summary, Map<String, Object> numbers) {}
 
     public record Evaluation(List<Firing> firings, List<String> unknownPlatformRules, List<UUID> unknownTenants) {}
+
+    /**
+     * The background snapshot's state for {@code snapshot_stale}: {@code known} false right after startup (the job
+     * hasn't run yet — neither fire nor resolve); {@code overdue} tenants whose row is missing or too old.
+     */
+    public record SnapshotState(boolean known, int overdue, Long oldestRowMinutes) {}
 
     // ── platform readings ────────────────────────────────────────────────────────────────────────────────────────
 
@@ -131,9 +142,26 @@ public final class HealthRules {
     // ── alerts ───────────────────────────────────────────────────────────────────────────────────────────────────
 
     public static Evaluation evaluate(Map<String, Object> platform, List<TenantInput> tenants, Instant now) {
+        return evaluate(platform, tenants, null, now);
+    }
+
+    /** As above, plus {@code snapshot_stale} from {@code snapshot} (null = not evaluated at all). */
+    public static Evaluation evaluate(Map<String, Object> platform, List<TenantInput> tenants, SnapshotState snapshot,
+                                      Instant now) {
         List<Firing> out = new ArrayList<>();
         List<String> unknown = new ArrayList<>();
         List<UUID> unknownTenants = new ArrayList<>();
+
+        if (snapshot != null) {
+            if (!snapshot.known()) {
+                unknown.add("snapshot_stale");
+            } else if (snapshot.overdue() > 0) {
+                out.add(new Firing("snapshot_stale", null, null, "The merchant snapshot is stale",
+                        numbers("merchants_overdue", (long) snapshot.overdue(),
+                                "oldest_row_minutes", snapshot.oldestRowMinutes(),
+                                "threshold_minutes", ALERT_SNAPSHOT_MAX_AGE_MINUTES)));
+            }
+        }
 
         Map<String, Object> j = jobrunr(platform);
         if (j == null) {
@@ -193,6 +221,9 @@ public final class HealthRules {
         }
         return new Evaluation(out, unknown, unknownTenants);
     }
+
+    /** Shown with snapshot_stale: an ACTIVE tenant's row may be at most this old (SnapshotTiers.ALERT_MAX_AGE). */
+    static final long ALERT_SNAPSHOT_MAX_AGE_MINUTES = 10;
 
     static Map<String, Object> numbers(Object... kv) {
         Map<String, Object> m = new LinkedHashMap<>();

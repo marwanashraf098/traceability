@@ -59,6 +59,10 @@ public class AdminTenantLoop {
         Instant deadline = Instant.now().plus(BUDGET);
         List<Result<T>> out = new ArrayList<>(tenants.size());
         int failed = 0, skipped = 0;
+        long loop0 = System.nanoTime();
+        AdminTimings.drain();
+        List<long[]> perTenant = new ArrayList<>();
+        List<UUID> ids = new ArrayList<>();
         for (Tenant t : tenants) {
             if (Instant.now().isAfter(deadline)) {
                 out.add(new Result<>(t, null));
@@ -66,14 +70,26 @@ public class AdminTenantLoop {
                 continue;
             }
             T v = null;
+            long t0 = System.nanoTime();
             try {
                 v = TenantContext.runAs(t.id(), () -> read.apply(t.id()));
             } catch (RuntimeException e) {
                 failed++;
                 log.warn("admin {} read unavailable tenant={} ({})", what, t.id(), e.getClass().getSimpleName());
             }
+            long ms = AdminTimings.ms(t0);
+            perTenant.add(new long[] {ms, ids.size()});
+            ids.add(t.id());
+            if (log.isDebugEnabled()) log.debug("admin {} timing tenant={} ms={}", what, t.id(), ms);
             out.add(new Result<>(t, v));
         }
+        perTenant.sort((a, b) -> Long.compare(b[0], a[0]));
+        StringBuilder slow = new StringBuilder();
+        for (int i = 0; i < Math.min(3, perTenant.size()); i++) {
+            slow.append(i == 0 ? "" : ",").append(ids.get((int) perTenant.get(i)[1])).append('=').append(perTenant.get(i)[0]);
+        }
+        log.info("admin {} timing loop tenants={} ms={} slowest=[{}] groups={}", what, tenants.size(),
+                AdminTimings.ms(loop0), slow, AdminTimings.drain());
         if (skipped > 0) log.warn("admin {} read: {} tenants past the {} s budget", what, skipped, BUDGET.toSeconds());
         if (failed > 0) log.info("admin {} read: {} of {} tenants unavailable", what, failed, tenants.size());
         return out;

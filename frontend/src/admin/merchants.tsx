@@ -9,6 +9,7 @@ import {
 } from './api'
 import { FlagChips, FlagsEditor } from './flags'
 import { recordPath, RevealFields } from './records'
+import { SnapshotBar } from './snapshot'
 import { withStepUp } from './stepUp'
 import { passkeyErrorMessage } from './webauthn'
 
@@ -160,7 +161,7 @@ function AllMerchants({ data, navigate, onFlags }: {
         <label className="adm-check"><input type="checkbox" checked={hideJunk} onChange={(e) => setHideJunk(e.target.checked)} />
           Hide test &amp; junk</label>
         {status && <button className="adm-btn" onClick={() => setStatus(null)}>Show every status</button>}
-        <span className="adm-muted-inline">{rows.length} of {data.rows.length} · as of {new Date(data.asOf).toLocaleTimeString()}</span>
+        <span className="adm-muted-inline">{rows.length} of {data.rows.length}</span>
       </div>
       <div className="adm-scroll">
         <table className="adm-table adm-table-wide">
@@ -197,9 +198,10 @@ function MerchantTr({ r, navigate, editing, onEdit, onCancel, onSaved }: {
           <a href={to} className="adm-a adm-strong" onClick={(e) => { e.preventDefault(); navigate(to) }}>{r.name}</a>
           <HintBadges hints={r.hints} />
         </td>
-        <td>{r.unavailable ? <span className="adm-status">unavailable</span> : <StatusBadge status={r.status} label={r.statusLabel} />}</td>
+        <td>{r.computing ? <span className="adm-status">computing…</span>
+          : r.unavailable ? <span className="adm-status">unavailable</span> : <StatusBadge status={r.status} label={r.statusLabel} />}</td>
         <td>{when(r.createdAt)}</td>
-        <td>{r.unavailable ? '—' : `${shopifyText(r)} · ${courierText(r)}`}</td>
+        <td>{r.unavailable || r.computing ? '—' : `${shopifyText(r)} · ${courierText(r)}`}</td>
         <td className={r.packedInTracedPct !== undefined && r.packedInTracedPct < 50 ? 'adm-bad' : undefined}>
           {pct(r.packedInTracedPct)}{r.shippedLast30Days ? <span className="adm-muted-inline"> of {r.shippedLast30Days}</span> : null}
         </td>
@@ -233,7 +235,8 @@ function Signups({ rows, navigate }: { rows: SignupRow[]; navigate: Nav }) {
               <td>{when(r.createdAt)}</td>
               <td><a href={to} className="adm-a adm-strong" onClick={(e) => { e.preventDefault(); navigate(to) }}>{r.name}</a>
                 <HintBadges hints={r.hints} /></td>
-              <td>{r.unavailable ? <span className="adm-status">unavailable</span> : <StatusBadge status={r.status} label={r.statusLabel} />}</td>
+              <td>{r.computing ? <span className="adm-status">computing…</span>
+                : r.unavailable ? <span className="adm-status">unavailable</span> : <StatusBadge status={r.status} label={r.statusLabel} />}</td>
               <td>{[r.ownerEmail, r.ownerPhone].filter(Boolean).join(' · ') || '—'}
                 {r.ownerUserId && <RevealFields tenantId={r.tenantId} entityType="user" entityId={r.ownerUserId}
                                                 fields={[r.ownerEmail && 'email', r.ownerPhone && 'phone'].filter(Boolean) as string[]} />}</td>
@@ -324,6 +327,7 @@ export function Merchants({ navigate }: { navigate: Nav }) {
         </div>
       </div>
       {error && <p className="adm-error" role="alert">{error}</p>}
+      {tab === 'all' && list && <SnapshotBar asOf={list.asOf} onReload={() => load('all')} />}
       {tab === 'all' && (list
         ? <AllMerchants data={list} navigate={navigate} onFlags={() => load('all')} />
         : !error && <p className="adm-muted" role="status">Loading merchants…</p>)}

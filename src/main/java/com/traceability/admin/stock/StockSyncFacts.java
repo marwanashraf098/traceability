@@ -1,6 +1,7 @@
 package com.traceability.admin.stock;
 
 import com.traceability.admin.platform.AdminTenantLoop;
+import com.traceability.admin.platform.AdminTimings;
 import com.traceability.inventory.IncrementRecoveryRules;
 import com.traceability.inventory.IncrementRecoveryRules.SetupProblem;
 import com.traceability.tenancy.TenantContext;
@@ -106,18 +107,18 @@ public class StockSyncFacts {
     @Transactional(readOnly = true)
     public Summary summary(UUID tenantId) {
         check(tenantId);
-        List<Map<String, Object>> st = jdbc.queryForList("""
+        List<Map<String, Object>> st = AdminTimings.time("stock.store", () -> jdbc.queryForList("""
                 SELECT status::text AS status, shopify_inventory_sync_enabled FROM stores
                  WHERE tenant_id = ? AND status <> 'disconnected'
-                 ORDER BY (status = 'connected') DESC, last_sync_at DESC NULLS LAST LIMIT 1""", tenantId);
+                 ORDER BY (status = 'connected') DESC, last_sync_at DESC NULLS LAST LIMIT 1""", tenantId));
         boolean connected = !st.isEmpty();
         String storeStatus = connected ? (String) st.get(0).get("status") : null;
         boolean enabled = connected && Boolean.TRUE.equals(st.get(0).get("shopify_inventory_sync_enabled"));
-        SetupProblem hold = IncrementRecoveryRules.holdReason(jdbc, tenantId);
-        SetupProblem setup = IncrementRecoveryRules.setupProblem(jdbc, tenantId);
+        SetupProblem hold = AdminTimings.time("stock.hold", () -> IncrementRecoveryRules.holdReason(jdbc, tenantId));
+        SetupProblem setup = AdminTimings.time("stock.setup", () -> IncrementRecoveryRules.setupProblem(jdbc, tenantId));
 
-        Map<String, Object> a = jdbc.queryForMap(ADJ_BUCKETS_SQL.formatted(ADJ_FAILED, ADJ_AMBIGUOUS, ADJ_WAITING,
-                IncrementRecoveryRules.GAVE_UP_SQL), tenantId);
+        Map<String, Object> a = AdminTimings.time("stock.adjustments", () -> jdbc.queryForMap(ADJ_BUCKETS_SQL.formatted(ADJ_FAILED, ADJ_AMBIGUOUS, ADJ_WAITING,
+                IncrementRecoveryRules.GAVE_UP_SQL), tenantId));
         Map<String, Bucket> adj = new LinkedHashMap<>();
         adj.put("failed", bucket(a, "failed"));
         adj.put("ambiguous", bucket(a, "amb"));
@@ -126,14 +127,14 @@ public class StockSyncFacts {
 
         Map<String, Map<String, Bucket>> batches = new LinkedHashMap<>();
         for (String k : List.of("transfer", "plan_hold", "stock_take")) {
-            Map<String, Object> b = jdbc.queryForMap("""
+            Map<String, Object> b = AdminTimings.time("stock.batches", () -> jdbc.queryForMap("""
                     SELECT count(*) FILTER (WHERE status = 'failed') AS failed_n,
                            min(created_at) FILTER (WHERE status = 'failed') AS failed_at,
                            count(*) FILTER (WHERE status = 'failed_ambiguous') AS amb_n,
                            min(created_at) FILTER (WHERE status = 'failed_ambiguous') AS amb_at,
                            count(*) FILTER (WHERE status IN ('queued', 'pending')) AS wait_n,
                            min(created_at) FILTER (WHERE status IN ('queued', 'pending')) AS wait_at
-                      FROM %s WHERE tenant_id = ?""".formatted(BATCH_TABLES.get(k)), tenantId);
+                      FROM %s WHERE tenant_id = ?""".formatted(BATCH_TABLES.get(k)), tenantId));
             Map<String, Bucket> m = new LinkedHashMap<>();
             m.put("failed", bucket(b, "failed"));
             m.put("ambiguous", bucket(b, "amb"));
@@ -141,7 +142,7 @@ public class StockSyncFacts {
             batches.put(k, m);
         }
 
-        List<LastError> errs = jdbc.query("""
+        List<LastError> errs = AdminTimings.time("stock.last_error", () -> jdbc.query("""
                 SELECT * FROM (
                   (SELECT 'adjustment:' || sia.trigger_type AS source, COALESCE(sia.last_attempt_at, sia.created_at) AS at,
                           COALESCE(sia.failure_class, sia.status) AS cls, sia.error
@@ -160,15 +161,15 @@ public class StockSyncFacts {
                 ) e ORDER BY at DESC LIMIT 1""",
                 (rs, i) -> new LastError(rs.getString("source"), ts(rs.getObject("at")), rs.getString("cls"),
                         cut(rs.getString("error"))),
-                tenantId, tenantId, tenantId, tenantId);
+                tenantId, tenantId, tenantId, tenantId));
 
-        List<Map<String, Object>> locs = locations(tenantId);
+        List<Map<String, Object>> locs = AdminTimings.time("stock.locations", () -> locations(tenantId));
         boolean mainLinked = locs.stream().anyMatch(l -> Boolean.TRUE.equals(l.get("isMain")) && Boolean.TRUE.equals(l.get("linked")));
         long problems = locs.stream().filter(l -> l.get("problem") != null).count();
 
         return new Summary(connected, storeStatus, enabled, hold == null ? null : hold.name(),
                 setup == null ? null : setup.name(), adj, batches, errs.isEmpty() ? null : errs.get(0), mainLinked,
-                problems, drift(tenantId));
+                problems, AdminTimings.time("stock.drift", () -> drift(tenantId)));
     }
 
     /** The drill-down: summary + failing SKUs + failing batch pushes + locations + drift rows. */

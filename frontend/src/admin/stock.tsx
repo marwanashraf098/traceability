@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { adminApi, AdminApiError, type StockDetail, type StockDrift, type StockLevel, type StockRow } from './api'
 import { ago } from './merchants'
+import { SnapshotBar } from './snapshot'
 
 const LEVEL: Record<StockLevel, { text: string; cls: string }> = {
   red: { text: 'Problem', cls: 'adm-level-red' },
@@ -37,6 +38,8 @@ function Level({ level }: { level: StockLevel }) {
 }
 
 function state(r: StockRow): string {
+  if (r.computing) return 'computing…'
+  if (r.notChecked) return 'Not checked (test / ignored)'
   if (r.unavailable) return 'Couldn’t be checked'
   if (!r.syncEnabled) return r.storeStatus ? 'Inventory sync is off' : 'No connected store'
   if (r.hold) return HOLD[r.hold] ?? r.hold
@@ -182,10 +185,7 @@ export function Stock() {
 
   return (
     <div className="adm-stack-sm">
-      <div className="adm-row adm-wrap">
-        <p className="adm-muted">As of {new Date(asOf).toLocaleTimeString()} · read-only, from what Traced stored.</p>
-        <button className="adm-btn" onClick={load}>Refresh</button>
-      </div>
+      <SnapshotBar asOf={asOf} onReload={load} extra="read-only, from what Traced stored" />
       <div className="adm-tiles" role="group" aria-label="Filter by state">
         {(['red', 'amber', 'green', 'off'] as StockLevel[]).map((l) => (
           <button key={l} className={only === l ? 'adm-tile adm-tile-on' : 'adm-tile'} aria-pressed={only === l}
@@ -203,7 +203,8 @@ export function Stock() {
             <tr key={r.tenantId}>
               <td><button className="adm-link" onClick={() => setOpen(r.tenantId)}>{r.name}</button></td>
               <td><Level level={r.level} /> <span className="adm-muted-inline">{state(r)}</span></td>
-              {r.unavailable ? <td colSpan={7} className="adm-muted-inline">unavailable</td> : <>
+              {r.computing || r.notChecked || r.unavailable
+                ? <td colSpan={7} className="adm-muted-inline">{r.computing ? 'computing…' : r.notChecked ? 'not checked' : 'unavailable'}</td> : <>
                 <td>{r.failing}</td>
                 <td>{r.ambiguous ? <span className="adm-level-red">{r.ambiguous}</span> : 0}</td>
                 <td>{r.waiting}</td>

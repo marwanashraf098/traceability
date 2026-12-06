@@ -4,6 +4,26 @@
 
 ## Current state
 
+**Super admin A3p — Merchants / Health / Stock sync fast: background snapshot (2026-12-06; MIGRATION V284; BUILT on
+branch `admin-a3p`, MERGED to main 2026-12-06, NOT deployed yet). ClickUp 123ru7v47hm.** Ships alone, before A4a.
+- Write-up + before / after numbers: `REPORT-A3P.md`; deploy: `docs/runbooks/admin-a3p-rollout.md`.
+- `admin_tenant_snapshot` (V284, RLS + FORCE, traced_admin only) written ONLY by `admin.snapshot.TenantSnapshots`
+  (job `admin-tenant-snapshot`, every 5 min UTC + one at startup; sequential, the A3 readers under runAs + RLS, 5 s per
+  read, a failed section = "section:Class" in `error`, no overlap via an in-JVM flag). Tiers in `SnapshotTiers` (pure):
+  flagged → quiet / cheap facts only, activity in 30 days → active (every run), no store + no pieces → quiet (60 min),
+  else dormant (30 min). Owner contact / shop domains / duplicate keys never stored — `TenantDirectory` (memory).
+- Pages read the snapshot (one SELECT): 5 ms-RTT harness 6–13 s → 39–84 ms. "Updated N min ago", "computing…",
+  Refresh now (one merchant inline; all = queued, 1 per 2 min, 429), audited `snapshot_refresh`. Hatch #19 cached 30 s
+  for the page. Founder alerts: tenant rules use a row only while ≤ 10 min old; new platform rule `snapshot_stale`.
+- Decisions approved (REPORT-A3P deviations 1–8): flagged tenants lose the 30-day packed / barcoded numbers and the
+  stock row ("not checked"); activity checked before the quiet rule; stock `lastError.message` is stored ONLY after
+  `SnapshotErrorText.scrub` (tokens / credentials / query strings → `[redacted]`, ≤ 300 chars); the startup run
+  (ApplicationReadyEvent, non-blocking) refills `TenantDirectory` so Signups isn't empty after a deploy.
+- Count pins: MigrationSmokeTest 283, NotTracedBackfillTest 228 (V284). Full suite: only ExchangeBackfillTest +
+  ShopifyNativeReturnsMirrorTest.z1 red. RlsCoverageTest.analyticsFinances_reflectSeededOrder = suspected flake (red
+  once in a loaded full run, green alone and in the rerun) — not on the flake list yet.
+- Gotcha: surefire `-Dtest=A#x+B#y` runs only A — use a comma between classes.
+
 **Order status follows the waybill (2026-12-06; NO migration; MERGED + DEPLOYED 2026-12-06, merge commit 3a8aebdf,
 PR #17). ClickUp 123ru7v3w2k, option (a): no backfill, no new writes to orders.status. STATUS: CLOSED.**
 - New invariant (CLAUDE.md): orders.status is the warehouse pipeline field only; merchant / admin views read

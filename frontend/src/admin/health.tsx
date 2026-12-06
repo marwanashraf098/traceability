@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { adminApi, AdminApiError, type HealthAlert, type HealthPage, type Level, type TenantHealth } from './api'
 import { recordPath } from './records'
 import { ago } from './merchants'
+import { SnapshotBar } from './snapshot'
 
 type Nav = (path: string) => void
 
@@ -97,15 +98,12 @@ export function Health({ navigate }: { navigate: Nav }) {
   if (error) return <p className="adm-error" role="alert">{error}</p>
   if (!page) return <p className="adm-muted" role="status">Checking every merchant…</p>
   const p = page.platform
-  const attention = page.tenants.map((t) => ({ t, items: t.unavailable ? ['Couldn’t be checked'] : needsAttention(t) }))
+  const attention = page.tenants.map((t) => ({ t, items: t.computing ? [] : t.unavailable ? ['Couldn’t be checked'] : needsAttention(t) }))
     .filter((x) => x.items.length > 0)
 
   return (
     <div className="adm-stack-sm">
-      <div className="adm-row adm-wrap">
-        <p className="adm-muted">As of {new Date(page.asOf).toLocaleTimeString()} · refreshed at most once a minute.</p>
-        <button className="adm-btn" onClick={load}>Refresh</button>
-      </div>
+      <SnapshotBar asOf={page.asOf} onReload={load} extra="platform numbers at most 30 s old" />
       <div className="adm-card-grid" role="list" aria-label="Health tiles">
         {page.tiles.map((t) => (
           <div key={t.key} role="listitem" aria-label={t.label} className={`adm-metric adm-metric-${t.level}`}>
@@ -144,7 +142,8 @@ export function Health({ navigate }: { navigate: Nav }) {
               <tr key={t.tenantId}>
                 <td>{t.name}</td>
                 <td><LevelText level={t.level} /></td>
-                {t.unavailable ? <td colSpan={5} className="adm-muted-inline">unavailable</td> : <>
+                {t.computing ? <td colSpan={5} className="adm-muted-inline">computing…</td>
+                  : t.unavailable ? <td colSpan={5} className="adm-muted-inline">unavailable</td> : <>
                   <td>{t.shopify!.processed15m} / {t.shopify!.received15m}</td>
                   <td>{t.shopify!.processed1h} / {t.shopify!.received1h}</td>
                   <td>{t.shopify!.oldestUnprocessedMinutes !== undefined ? `${t.shopify!.oldestUnprocessedMinutes} min` : '—'}</td>

@@ -9,28 +9,20 @@ import com.traceability.admin.merchants.ActivityStatus.Signals;
 import com.traceability.admin.merchants.ActivityStatus.Status;
 import com.traceability.admin.merchants.AdminTenantFlags.Flags;
 import com.traceability.admin.platform.AdminTenantLoop;
-import com.traceability.admin.platform.AdminTenantLoop.Result;
 import com.traceability.admin.platform.AdminTenantLoop.Tenant;
-import com.traceability.admin.platform.TtlCache;
-import com.traceability.admin.search.IdentifierDetector;
 import com.traceability.admin.search.Masking;
-import com.traceability.integrations.shopify.ShopDomainNormalizer;
+import com.traceability.admin.snapshot.TenantDirectory;
+import com.traceability.admin.snapshot.TenantSnapshots;
 import org.springframework.stereotype.Service;
 
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
-import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -38,14 +30,15 @@ import java.util.regex.Pattern;
 
 /**
  * Super admin A3a — the Merchants page: one row per tenant, the signups tab, the demo leads tab, and read-only
- * duplicate / junk hints (never an action). Facts come from {@link MerchantFacts} per tenant through
- * {@link AdminTenantLoop} and are cached {@link TtlCache#DEFAULT_TTL}; the founder flags are read fresh on every load
- * (so an edit shows at once) and the status is classified then ({@link ActivityStatus}).
+ * duplicate / junk hints (never an action). Since A3p the per-tenant facts come from the background snapshot
+ * ({@link TenantSnapshots}, one SELECT — the page never loops over tenants) and the masked owner contact, shop domains
+ * and duplicate keys from {@link TenantDirectory} (memory, never stored); the founder flags are read fresh on every load
+ * (so an edit shows at once) and the status is classified then ({@link ActivityStatus}). A tenant with no snapshot row
+ * yet is {@code computing}; one whose read failed is {@code unavailable}.
  *
  * <p>Customer / owner data leaves here MASKED ({@link Masking}); the unmasked owner email / phone is only ever sent by
  * the existing {@code POST /reveal} (entity type {@code user}, step-up + audit), a demo lead's by
- * {@link #revealDemoLead}. Duplicate hints compare HMACs (a key made at startup, never stored) of the owner email,
- * phone and shop domains — the cached snapshot holds no plaintext owner email or phone.
+ * {@link #revealDemoLead}. Duplicate hints compare HMACs (a key made at startup, never stored).
  *
  * <p>Every load writes ONE admin_audit_log row {@code merchants_list} (view, rows, unavailable) — no PII.
  */
@@ -58,36 +51,50 @@ public class MerchantsService {
                     + "([^\\p{L}\\p{N}]|\\d|$)|^\\s*[\\p{N}\\p{P}\\s]*$|^.{0,2}$");
 
     public static final int DEMO_LEADS_LIMIT = 500;
+    private static final org.slf4j.Logger TIMING = org.slf4j.LoggerFactory.getLogger("com.traceability.admin.timing");
+
 
     private final AdminTenantLoop loop;
-    private final MerchantFacts facts;
     private final AdminTenantFlags flags;
     private final AdminDb db;
     private final AdminAudit audit;
-    private final TtlCache<Snapshot> cache = new TtlCache<>();
-    private final byte[] dupKey = new byte[32];
+    private final TenantSnapshots snapshots;
+    private final TenantDirectory directory;
 
-    public MerchantsService(AdminTenantLoop loop, MerchantFacts facts, AdminTenantFlags flags, AdminDb db,
-                            AdminAudit audit) {
+    public MerchantsService(AdminTenantLoop loop, AdminTenantFlags flags, AdminDb db, AdminAudit audit,
+                            TenantSnapshots snapshots, TenantDirectory directory) {
         this.loop = loop;
-        this.facts = facts;
         this.flags = flags;
         this.db = db;
         this.audit = audit;
-        new SecureRandom().nextBytes(dupKey);
+        this.snapshots = snapshots;
+        this.directory = directory;
     }
 
-    /** One tenant, masked; {@code signals} without the founder test flag (merged per load). */
-    record Entry(Tenant tenant, boolean unavailable, boolean demoOrSimulated, Signals signals, List<String> couriers,
-                 Map<String, Object> shopify, long shipped30, Integer packedPct, Integer barcodedPct,
-                 long openPortalRequests, UUID ownerUserId, String ownerEmail, String ownerPhone,
-                 List<String> shopDomains, List<Map<String, String>> duplicateHints) {}
+    /**
+     * One tenant, masked; {@code signals} without the founder test flag (merged per load). {@code computing}: no
+     * snapshot row yet. {@code shipped30} null: the tier left the last-30-days numbers out (a flagged tenant).
+     */
+    record Entry(Tenant tenant, boolean computing, boolean unavailable, Instant computedAt, boolean demoOrSimulated,
+                 Signals signals, List<String> couriers, Map<String, Object> shopify, Long shipped30,
+                 Integer packedPct, Integer barcodedPct, long openPortalRequests, UUID ownerUserId, String ownerEmail,
+                 String ownerPhone, List<String> shopDomains, List<Map<String, String>> duplicateHints) {}
 
-    record Snapshot(Instant at, List<Entry> entries) {}
+    /** {@code at}: the newest snapshot row (when the page's data was last refreshed); {@code oldestAt}: the oldest. */
+    record Snapshot(Instant at, Instant oldestAt, List<Entry> entries) {}
 
     // ── views ───────────────────────────────────────────────────────────────────────────────────────────────────
 
     public Map<String, Object> merchants(AdminPrincipal p, Client client) {
+        long t0 = System.nanoTime();
+        try {
+            return merchantsTimed(p, client);
+        } finally {
+            TIMING.info("admin endpoint timing view=merchants ms={}", com.traceability.admin.platform.AdminTimings.ms(t0));
+        }
+    }
+
+    private Map<String, Object> merchantsTimed(AdminPrincipal p, Client client) {
         Snapshot s = snapshot();
         Map<UUID, Flags> f = flags.all();
         Instant now = Instant.now();
@@ -100,12 +107,22 @@ public class MerchantsService {
         auditList(p, client, "merchants", rows.size(), unavailable);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("asOf", s.at().toString());
+        if (s.oldestAt() != null) out.put("oldestAt", s.oldestAt().toString());
         out.put("statuses", statuses());
         out.put("rows", rows);
         return out;
     }
 
     public Map<String, Object> signups(AdminPrincipal p, Client client) {
+        long t0 = System.nanoTime();
+        try {
+            return signupsTimed(p, client);
+        } finally {
+            TIMING.info("admin endpoint timing view=signups ms={}", com.traceability.admin.platform.AdminTimings.ms(t0));
+        }
+    }
+
+    private Map<String, Object> signupsTimed(AdminPrincipal p, Client client) {
         Snapshot s = snapshot();
         Map<UUID, Flags> f = flags.all();
         Instant now = Instant.now();
@@ -119,7 +136,9 @@ public class MerchantsService {
                     r.put("tenantId", e.tenant().id().toString());
                     r.put("name", e.tenant().name());
                     r.put("createdAt", iso(e.tenant().createdAt()));
-                    if (e.unavailable()) {
+                    if (e.computing()) {
+                        r.put("computing", true);
+                    } else if (e.unavailable()) {
                         r.put("unavailable", true);
                     } else {
                         Status st = status(e, fl, now);
@@ -183,73 +202,76 @@ public class MerchantsService {
 
     // ── snapshot ────────────────────────────────────────────────────────────────────────────────────────────────
 
+    /** Built per load from the stored snapshot (one SELECT) and the in-memory directory — never a per-tenant read. */
     Snapshot snapshot() {
-        return cache.get(this::load);
-    }
-
-    void invalidate() {
-        cache.invalidate();
-    }
-
-    private Snapshot load() {
         List<Tenant> tenants = loop.tenants();
-        List<Result<MerchantFacts.Facts>> results = loop.forEach(tenants, "merchants", facts::read);
-        // HMACs of the owner email / phone / shop domains → the tenants that share each (never stored).
+        Map<UUID, TenantSnapshots.Row> rows = snapshots.all();
+        Map<UUID, TenantDirectory.Entry> dir = directory.all();
+        // The tenants sharing each duplicate key (HMACs from the directory — never a plaintext owner contact).
         Map<String, List<UUID>> byKey = new HashMap<>();
-        Map<UUID, Map<String, String>> keysOf = new HashMap<>();
-        for (Result<MerchantFacts.Facts> r : results) {
-            if (r.unavailable()) continue;
-            Map<String, String> keys = new LinkedHashMap<>();
-            MerchantFacts.Facts f = r.value();
-            String email = f.ownerEmail() == null ? null : f.ownerEmail().strip().toLowerCase(Locale.ROOT);
-            if (email != null && !email.isEmpty()) keys.put(hmac("email:" + email), "email");
-            String phone = f.ownerPhone() == null ? null
-                    : IdentifierDetector.canonicalPhone(f.ownerPhone().replaceAll("\\s+", ""));
-            if (phone != null) keys.put(hmac("phone:" + phone), "phone");
-            for (MerchantFacts.Store st : f.stores()) {
-                String d = shop(st.shopDomain());
-                if (d != null) keys.put(hmac("shop:" + d), "shop");
-            }
-            keysOf.put(r.tenant().id(), keys);
-            for (String k : keys.keySet()) byKey.computeIfAbsent(k, x -> new ArrayList<>()).add(r.tenant().id());
+        for (Tenant t : tenants) {
+            TenantDirectory.Entry d = dir.get(t.id());
+            if (d == null) continue;
+            for (String k : d.dupKeys().keySet()) byKey.computeIfAbsent(k, x -> new ArrayList<>()).add(t.id());
         }
         Map<UUID, String> names = new HashMap<>();
         for (Tenant t : tenants) names.put(t.id(), t.name());
 
+        Instant newest = null, oldest = null;
         List<Entry> entries = new ArrayList<>();
-        for (Result<MerchantFacts.Facts> r : results) {
-            Tenant t = r.tenant();
-            if (r.unavailable()) {
-                entries.add(new Entry(t, true, false, null, List.of(), null, 0, null, null, 0, null, null, null,
-                        List.of(), List.of()));
-                continue;
+        for (Tenant t : tenants) {
+            TenantSnapshots.Row row = rows.get(t.id());
+            TenantDirectory.Entry d = dir.get(t.id());
+            if (row != null && row.computedAt() != null) {
+                if (newest == null || row.computedAt().isAfter(newest)) newest = row.computedAt();
+                if (oldest == null || row.computedAt().isBefore(oldest)) oldest = row.computedAt();
             }
-            MerchantFacts.Facts f = r.value();
             List<Map<String, String>> dups = new ArrayList<>();
             Set<String> seen = new LinkedHashSet<>();
-            for (Map.Entry<String, String> k : keysOf.getOrDefault(t.id(), Map.of()).entrySet()) {
-                for (UUID other : byKey.getOrDefault(k.getKey(), List.of())) {
-                    if (other.equals(t.id()) || !seen.add(k.getValue() + ":" + other)) continue;
-                    String what = switch (k.getValue()) {
-                        case "email" -> "owner email";
-                        case "phone" -> "owner phone";
-                        default -> "Shopify store";
-                    };
-                    dups.add(Map.of("kind", "duplicate", "match", k.getValue(), "otherTenantId", other.toString(),
-                            "label", "Same " + what + " as " + names.getOrDefault(other, "another merchant")));
+            if (d != null) {
+                for (Map.Entry<String, String> k : d.dupKeys().entrySet()) {
+                    for (UUID other : byKey.getOrDefault(k.getKey(), List.of())) {
+                        if (other.equals(t.id()) || !seen.add(k.getValue() + ":" + other)) continue;
+                        String what = switch (k.getValue()) {
+                            case "email" -> "owner email";
+                            case "phone" -> "owner phone";
+                            default -> "Shopify store";
+                        };
+                        dups.add(Map.of("kind", "duplicate", "match", k.getValue(), "otherTenantId", other.toString(),
+                                "label", "Same " + what + " as " + names.getOrDefault(other, "another merchant")));
+                    }
                 }
             }
+            if (row == null || row.computedAt() == null) {
+                entries.add(new Entry(t, true, false, null, false, null, List.of(), null, null, null, null, 0, null,
+                        null, null, List.of(), dups));
+                continue;
+            }
+            MerchantFacts.Facts f = row.merchants();
+            if (f == null) {
+                entries.add(new Entry(t, false, true, row.computedAt(), false, null, List.of(), null, null, null, null, 0,
+                        null, null, null, List.of(), dups));
+                continue;
+            }
             boolean anyStore = !f.stores().isEmpty();
-            boolean connected = f.stores().stream().anyMatch(s -> "connected".equals(s.status()));
+            boolean connected = f.stores().stream().anyMatch(st -> "connected".equals(st.status()));
             Signals sig = new Signals(false, anyStore, connected, f.pieces(), f.lastActivityAt(), f.lastPackingAt());
             List<String> couriers = new ArrayList<>(f.couriers());
             if (f.genericCourier()) couriers.add("other");
-            entries.add(new Entry(t, false, f.demo() || f.simulated(), sig, couriers, shopify(f), f.shipped30(),
-                    pct(f.packed30(), f.shipped30()), pct(f.trackedLines30(), f.lines30()), f.openPortalRequests(),
-                    f.ownerUserId(), Masking.email(f.ownerEmail()), Masking.phone(f.ownerPhone()),
-                    f.stores().stream().map(MerchantFacts.Store::shopDomain).toList(), dups));
+            List<String> domains = new ArrayList<>();
+            for (MerchantFacts.Store st : f.stores()) {
+                String dom = directory.shopDomain(t.id(), st.id());
+                if (dom != null) domains.add(dom);
+            }
+            boolean with30 = f.orders30() != null;
+            entries.add(new Entry(t, false, false, row.computedAt(), f.demo() || f.simulated(), sig, couriers,
+                    shopify(t.id(), f), with30 ? f.shipped30() : null,
+                    with30 ? pct(f.packed30(), f.shipped30()) : null, with30 ? pct(f.trackedLines30(), f.lines30()) : null,
+                    f.openPortalRequests(), f.ownerUserId(), d == null ? null : d.maskedEmail(),
+                    d == null ? null : d.maskedPhone(), domains, dups));
         }
-        return new Snapshot(Instant.now(), entries);
+        Instant at = newest == null ? Instant.now() : newest;
+        return new Snapshot(at, oldest, entries);
     }
 
     // ── rows ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -260,6 +282,12 @@ public class MerchantsService {
         r.put("name", e.tenant().name());
         r.put("createdAt", iso(e.tenant().createdAt()));
         r.put("flags", flagsJson(fl));
+        if (e.computing()) {
+            r.put("computing", true);
+            r.put("hints", hints(e, fl, now));
+            return r;
+        }
+        r.put("computedAt", iso(e.computedAt()));
         if (e.unavailable()) {
             r.put("unavailable", true);
             r.put("hints", hints(e, fl, now));
@@ -272,7 +300,11 @@ public class MerchantsService {
         r.put("shopify", e.shopify());
         r.put("pieces", e.signals().pieces());
         put(r, "barcodedPct", e.barcodedPct());
-        r.put("shippedLast30Days", e.shipped30());
+        if (e.shipped30() != null) {
+            r.put("shippedLast30Days", e.shipped30());
+        } else {
+            r.put("partial", true); // a flagged tenant: the last-30-days numbers aren't computed (SnapshotTiers)
+        }
         put(r, "packedInTracedPct", e.packedPct());
         r.put("openPortalRequests", e.openPortalRequests());
         put(r, "lastActivityAt", iso(e.signals().lastActivityAt()));
@@ -292,7 +324,7 @@ public class MerchantsService {
         if (TEST_LIKE.matcher(e.tenant().name() == null ? "" : e.tenant().name()).find() && !fl.isTest()) {
             h.add(Map.of("kind", "test_like_name", "label", "Name looks like a test account"));
         }
-        if (!e.unavailable() && !fl.isTest() && !e.demoOrSimulated()
+        if (!e.unavailable() && !e.computing() && !fl.isTest() && !e.demoOrSimulated()
                 && ActivityStatus.noActivityAfterSignup(e.tenant().createdAt(), e.signals(), now)) {
             h.add(Map.of("kind", "no_activity", "label",
                     "Signed up over " + ActivityStatus.JUNK_AFTER.toDays() + " days ago, no activity"));
@@ -300,7 +332,7 @@ public class MerchantsService {
         return h;
     }
 
-    private static Map<String, Object> shopify(MerchantFacts.Facts f) {
+    private Map<String, Object> shopify(UUID tenantId, MerchantFacts.Facts f) {
         Map<String, Object> m = new LinkedHashMap<>();
         if (f.stores().isEmpty()) {
             m.put("state", "none");
@@ -308,7 +340,12 @@ public class MerchantsService {
         }
         boolean connected = f.stores().stream().anyMatch(s -> "connected".equals(s.status()));
         m.put("state", connected ? "connected" : "disconnected");
-        m.put("shopDomains", f.stores().stream().map(MerchantFacts.Store::shopDomain).toList());
+        List<String> domains = new ArrayList<>();
+        for (MerchantFacts.Store st : f.stores()) {
+            String d = directory.shopDomain(tenantId, st.id());
+            if (d != null) domains.add(d);
+        }
+        m.put("shopDomains", domains);
         if (!connected) {
             f.stores().stream().filter(s -> s.disconnectedAt() != null)
                     .max(Comparator.comparing(MerchantFacts.Store::disconnectedAt))
@@ -345,24 +382,6 @@ public class MerchantsService {
         d.put("rows", rows);
         if (unavailable > 0) d.put("unavailable", unavailable);
         audit.record(p.adminUserId(), "merchants_list", client.ip(), client.userAgent(), d);
-    }
-
-    private String hmac(String v) {
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(dupKey, "HmacSHA256"));
-            return HexFormat.of().formatHex(mac.doFinal(v.getBytes(StandardCharsets.UTF_8)));
-        } catch (java.security.GeneralSecurityException e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    private static String shop(String raw) {
-        try {
-            return ShopDomainNormalizer.normalize(raw).shopDomain();
-        } catch (ShopDomainNormalizer.NotShopifyAddress e) {
-            return raw == null || raw.isBlank() ? null : raw.strip().toLowerCase(Locale.ROOT);
-        }
     }
 
     static Integer pct(long part, long whole) {

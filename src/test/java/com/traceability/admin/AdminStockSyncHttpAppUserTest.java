@@ -2,6 +2,7 @@ package com.traceability.admin;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.traceability.TestPostgres;
+import com.traceability.admin.snapshot.TenantSnapshots;
 import com.traceability.admin.stock.StockSyncFacts;
 import com.traceability.integrations.shopify.ShopifyGateway;
 import com.traceability.integrations.shopify.ShopifyTokenProvider;
@@ -127,6 +128,7 @@ class AdminStockSyncHttpAppUserTest {
     @MockBean EmailGateway emailGateway;
 
     @Autowired MockMvc mvc;
+    @Autowired TenantSnapshots snapshots;
 
     JdbcTemplate pg;
     AdminHttp http;
@@ -196,6 +198,7 @@ class AdminStockSyncHttpAppUserTest {
         UUID running = run("sync", "sweep", "running", "now() - interval '1 minute'", 0, 0, 0);
         run("held", "sweep", "completed", "now() - interval '2 days'", 3, 0, 0);   // a stale sweep (> 24 h)
         diff("sync", running, "SKU-D", "unconfirmed", 1, 70, 69);
+        snapshots.run(true); // A3p: the list reads the background snapshot
     }
 
     UUID store(String tenant, String status, boolean syncOn) {

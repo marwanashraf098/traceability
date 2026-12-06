@@ -7,10 +7,12 @@ import com.traceability.admin.AdminDb;
 import com.traceability.admin.AdminLoginService.Client;
 import com.traceability.admin.AdminPrincipal;
 import com.traceability.admin.merchants.AdminTenantFlags;
-import com.traceability.admin.platform.AdminTenantLoop.Result;
 import com.traceability.admin.platform.AdminTenantLoop.Tenant;
 import com.traceability.admin.platform.HealthRules.Level;
 import com.traceability.admin.platform.HealthRules.TenantInput;
+import com.traceability.admin.snapshot.SnapshotTiers;
+import com.traceability.admin.snapshot.TenantDirectory;
+import com.traceability.admin.snapshot.TenantSnapshots;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -19,7 +21,9 @@ import org.springframework.stereotype.Service;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.Clock;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,10 +32,12 @@ import java.util.UUID;
 
 /**
  * Super admin A3b — the Health page and the founder alerts' input. Platform aggregates come from hatch #19
- * ({@code admin_platform_health()}, admin pool); each tenant's integration health from {@link TenantHealthFacts} under
- * {@link AdminTenantLoop} (runAs + RLS, 5 s per tenant, one failing tenant = "unavailable"). Tenants flagged
- * ignore_in_health are not read at all and are listed separately. Cached 60 s for the page; the alert job always
- * reads fresh ({@link #fresh()}).
+ * ({@code admin_platform_health()}, admin pool) — cached {@link #PLATFORM_TTL} for the page, read fresh by the alert
+ * job. Since A3p each tenant's integration health ({@link TenantHealthFacts}) comes from the background snapshot
+ * ({@link TenantSnapshots}, one SELECT; a tenant with no row is "computing", one whose read failed "unavailable").
+ * Tenants flagged ignore_in_health are listed separately (the snapshot never reads their health). The alert job uses a
+ * tenant's facts only while its row is at most 10 minutes old ({@link SnapshotTiers#freshForAlerts}) — an older row
+ * makes the tenant unknown — and carries the snapshot's staleness for the {@code snapshot_stale} rule.
  */
 @Service
 public class PlatformHealthService {
@@ -39,29 +45,45 @@ public class PlatformHealthService {
     private static final Logger log = LoggerFactory.getLogger(PlatformHealthService.class);
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    /** Hatch #19's result is cached this long for the page (A3p). */
+    public static final Duration PLATFORM_TTL = Duration.ofSeconds(30);
+
     private final AdminDb db;
     private final AdminTenantLoop loop;
-    private final TenantHealthFacts facts;
     private final AdminTenantFlags flags;
     private final AdminAudit audit;
-    private final TtlCache<Snapshot> cache = new TtlCache<>();
+    private final TenantSnapshots snapshots;
+    private final TenantDirectory directory;
+    private final TtlCache<Map<String, Object>> platformCache = new TtlCache<>(PLATFORM_TTL, Clock.systemUTC());
 
-    public PlatformHealthService(AdminDb db, AdminTenantLoop loop, TenantHealthFacts facts, AdminTenantFlags flags,
-                                 AdminAudit audit, @Value("${traced.admin.alerts.enabled:false}") boolean alertsEnabled) {
+    public PlatformHealthService(AdminDb db, AdminTenantLoop loop, AdminTenantFlags flags, AdminAudit audit,
+                                 TenantSnapshots snapshots, TenantDirectory directory,
+                                 @Value("${traced.admin.alerts.enabled:false}") boolean alertsEnabled) {
         this.alertsEnabled = alertsEnabled;
         this.db = db;
         this.loop = loop;
-        this.facts = facts;
         this.flags = flags;
         this.audit = audit;
+        this.snapshots = snapshots;
+        this.directory = directory;
     }
 
-    public record Snapshot(Instant at, Map<String, Object> platform, List<TenantInput> tenants, List<Tenant> ignored) {}
+    /**
+     * {@code at}: the newest snapshot row behind {@code tenants}; {@code computedAt}: per tenant (absent = no row yet,
+     * "computing"); {@code snapshotState}: for the {@code snapshot_stale} rule.
+     */
+    public record Snapshot(Instant at, Map<String, Object> platform, List<TenantInput> tenants, List<Tenant> ignored,
+                           Map<UUID, Instant> computedAt, HealthRules.SnapshotState snapshotState) {
+        public Snapshot(Instant at, Map<String, Object> platform, List<TenantInput> tenants, List<Tenant> ignored) {
+            this(at, platform, tenants, ignored, Map.of(), null);
+        }
+    }
 
     /** The hatch's jsonb as a map; null when it can't be read (the page then shows grey tiles). */
     Map<String, Object> platform() {
         try {
-            String json = db.jdbc().queryForObject("SELECT admin_platform_health()::text", String.class);
+            String json = AdminTimings.time("health.platform_hatch",
+                    () -> db.jdbc().queryForObject("SELECT admin_platform_health()::text", String.class));
             return json == null ? null : JSON.readValue(json, new TypeReference<Map<String, Object>>() {});
         } catch (Exception e) {
             log.warn("admin platform health unreadable ({})", e.getClass().getSimpleName());
@@ -69,8 +91,23 @@ public class PlatformHealthService {
         }
     }
 
-    Snapshot load() {
-        Map<String, Object> platform = platform();
+    /**
+     * @param forAlerts true: the hatch is read fresh, a tenant's facts are used only while its row is fresh enough for
+     *                  alerts, and the snapshot's staleness is computed; false: the page (cached hatch, any row).
+     */
+    Snapshot load(boolean forAlerts) {
+        Map<String, Object> platform;
+        if (forAlerts) {
+            platform = platform();
+            if (platform != null) {
+                Map<String, Object> fresh = platform;
+                platformCache.invalidate();
+                platformCache.get(() -> fresh);
+            }
+        } else {
+            platform = platformCache.get(this::platform);
+        }
+        Instant now = Instant.now();
         Map<UUID, AdminTenantFlags.Flags> f = flags.all();
         List<Tenant> all = loop.tenants();
         List<Tenant> watched = new ArrayList<>(), ignored = new ArrayList<>();
@@ -79,26 +116,49 @@ public class PlatformHealthService {
             if (fl != null && fl.ignoreInHealth()) ignored.add(t);
             else watched.add(t);
         }
+        Map<UUID, TenantSnapshots.Row> rows = AdminTimings.time("health.snapshot", snapshots::all);
         List<TenantInput> inputs = new ArrayList<>();
-        for (Result<TenantHealthFacts.Facts> r : loop.forEach(watched, "health", facts::read)) {
-            inputs.add(new TenantInput(r.tenant().id(), r.tenant().name(), r.value()));
+        Map<UUID, Instant> computedAt = new HashMap<>();
+        Instant newest = null;
+        for (Tenant t : watched) {
+            TenantSnapshots.Row r = rows.get(t.id());
+            TenantHealthFacts.Facts h = null;
+            if (r != null && r.computedAt() != null) {
+                computedAt.put(t.id(), r.computedAt());
+                if (newest == null || r.computedAt().isAfter(newest)) newest = r.computedAt();
+                if (!forAlerts || SnapshotTiers.freshForAlerts(r.computedAt(), now)) h = r.health();
+            }
+            inputs.add(new TenantInput(t.id(), t.name(), h));
         }
-        return new Snapshot(Instant.now(), platform, inputs, ignored);
+        HealthRules.SnapshotState state = null;
+        if (forAlerts) {
+            TenantSnapshots.Staleness st = snapshots.staleness(rows, watched, now);
+            state = new HealthRules.SnapshotState(st.known(), st.overdue(), st.oldestRowMinutes());
+        }
+        return new Snapshot(newest == null ? now : newest, platform, inputs, ignored, computedAt, state);
     }
 
     public Snapshot snapshot() {
-        return cache.get(this::load);
+        return load(false);
     }
 
-    /** For the alert job: always a fresh read, which then also serves the page for the next 60 s. */
+    /** For the alert job: hatch #19 read fresh (and re-primes the page's 30 s cache), the snapshot's fresh rows only. */
     public Snapshot fresh() {
-        cache.invalidate();
-        return cache.get(this::load);
+        return load(true);
     }
 
     // ── the page ─────────────────────────────────────────────────────────────────────────────────────────────────
 
     public Map<String, Object> page(AdminPrincipal p, Client client) {
+        long t0 = System.nanoTime();
+        try {
+            return pageTimed(p, client);
+        } finally {
+            log.info("admin endpoint timing view=health ms={}", AdminTimings.ms(t0));
+        }
+    }
+
+    private Map<String, Object> pageTimed(AdminPrincipal p, Client client) {
         Snapshot s = snapshot();
         Instant now = Instant.now();
         Map<String, Object> out = new LinkedHashMap<>();
@@ -108,8 +168,9 @@ public class PlatformHealthService {
         List<Map<String, Object>> rows = new ArrayList<>();
         int unavailable = 0;
         for (TenantInput t : s.tenants()) {
-            Map<String, Object> r = tenantRow(t, now);
-            if (t.facts() == null) unavailable++;
+            Instant at = s.computedAt().get(t.tenantId());
+            Map<String, Object> r = tenantRow(t, now, at, storeId -> directory.shopDomain(t.tenantId(), storeId));
+            if (t.facts() == null && at != null) unavailable++;
             rows.add(r);
         }
         rows.sort((a, b) -> Integer.compare(rank((String) b.get("level")), rank((String) a.get("level"))));
@@ -185,9 +246,20 @@ public class PlatformHealthService {
     }
 
     static Map<String, Object> tenantRow(TenantInput t, Instant now) {
+        return tenantRow(t, now, now, id -> null);
+    }
+
+    static Map<String, Object> tenantRow(TenantInput t, Instant now, Instant computedAt,
+                                         java.util.function.Function<UUID, String> shopDomain) {
         Map<String, Object> r = new LinkedHashMap<>();
         r.put("tenantId", t.tenantId().toString());
         r.put("name", t.name());
+        if (computedAt == null) {
+            r.put("computing", true);
+            r.put("level", Level.GREY.wire());
+            return r;
+        }
+        r.put("computedAt", computedAt.toString());
         var f = t.facts();
         if (f == null) {
             r.put("unavailable", true);
@@ -222,7 +294,8 @@ public class PlatformHealthService {
         List<Map<String, Object>> ds = new ArrayList<>();
         for (var d : f.disconnectedStores()) {
             Map<String, Object> m = new LinkedHashMap<>();
-            m.put("shopDomain", d.shopDomain());
+            String dom = d.shopDomain() != null ? d.shopDomain() : shopDomain.apply(d.storeId());
+            if (dom != null) m.put("shopDomain", dom);
             if (d.disconnectedAt() != null) m.put("disconnectedAt", d.disconnectedAt().toString());
             m.put("webhooksLastHour", d.webhooksLastHour());
             ds.add(m);

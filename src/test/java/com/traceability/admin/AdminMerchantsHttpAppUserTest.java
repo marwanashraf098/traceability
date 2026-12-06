@@ -2,6 +2,7 @@ package com.traceability.admin;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.traceability.TestPostgres;
+import com.traceability.admin.snapshot.TenantSnapshots;
 import com.traceability.admin.merchants.MerchantFacts;
 import com.traceability.integrations.shopify.ShopifyGateway;
 import com.traceability.integrations.shopify.ShopifyTokenProvider;
@@ -113,6 +114,7 @@ class AdminMerchantsHttpAppUserTest {
     @MockBean ShopifyTokenProvider tokenProvider;
     @MockBean EmailGateway emailGateway;
     @SpyBean MerchantFacts facts;
+    @Autowired TenantSnapshots snapshots;
 
     @Autowired MockMvc mvc;
 
@@ -190,6 +192,7 @@ class AdminMerchantsHttpAppUserTest {
 
         Mockito.doThrow(new IllegalStateException("simulated read failure"))
                 .when(facts).read(eq(t.get("broken")));
+        snapshots.run(true); // A3p: the pages read the background snapshot
     }
 
     // ── fixtures ────────────────────────────────────────────────────────────────────────────────────────────────
