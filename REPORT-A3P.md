@@ -73,6 +73,60 @@ No PII, no tenant names — tenant ids only:
 - **Hatch #19** cached 30 s for the Health page (`PlatformHealthService.PLATFORM_TTL`); the alert job's fresh read
   re-primes it.
 
+## Step 3 — AFTER (warm snapshot), same harness
+
+`warm()` runs one forced snapshot run before the rounds; every round still clears the page caches (incl. the 30 s
+hatch #19 cache — so Health below includes a fresh hatch read each time).
+
+| View | BEFORE 0 ms RTT | AFTER 0 ms RTT | BEFORE 5 ms RTT | **AFTER 5 ms RTT** |
+|---|---|---|---|---|
+| GET /admin-api/merchants | 325 / 338 | 12 / 15 | 8,151 / 8,291 | **50 / 53** |
+| GET /admin-api/merchants/signups | 312 / 604 | 8 / 11 | 8,166 / 8,476 | **48 / 51** |
+| GET /admin-api/health | 186 / 250 | 10 / 17 | 6,089 / 6,297 | **76 / 82** |
+| GET /admin-api/stock | 311 / 326 | 6 / 8 | 13,366 / 13,610 | **39 / 40** |
+| founder alert run (every 2 min) | 205 / 209 | 7 / 11 | 5,984 / 6,201 | **84 / 101** |
+| snapshot run, forced (all 120) | — | 876 / 1,009 | — | 29,740 / 30,208 |
+| snapshot run, steady state (due only) | — | 145 / 157 | — | 4,002 / 4,238 |
+
+(median / max ms, 5 rounds.) Target < 500 ms per page with a warm snapshot: met with a wide margin. The per-tenant cost
+moved to the job: a forced run of all 120 tenants is ~30 s at 5 ms RTT (well inside its 5-minute slot); a normal run
+computes the 15 active tenants and skips the rest (~4 s). On prod (122 tenants, ~10–20 statements each) expect the
+same shape; `admin snapshot timing run … ms=` reports it every 5 min.
+
+## Tests
+
+New:
+- `SnapshotTiersTest` (pure, 7): t1 flagged → quiet / cheap; t2 activity in 30 days (incl. a live integration signal
+  with no store) → active; t3 no store + no pieces → quiet, else dormant; t4 due (no row / flag change / active always /
+  dormant 30 min / quiet 60 min); t5 overdue; t6 alerts use rows ≤ 10 min; r1 refresh limiter 1 per 2 min.
+- `AdminSnapshotHttpAppUserTest` (app_user + admin pool, 10): g1 RLS + FORCE, grants exactly traced_admin S/I/U/D,
+  app_user 42501; **e1 equivalence** — every tenant's stored merchants / health / stock sections equal the A3 live
+  readers' output (stripped), plus spot-checked real numbers; flagged tenant: core only, health never read; f1 a failing
+  tenant's row carries "health:IllegalStateException", every other tenant computed; k1 tiers + cadence (non-forced run
+  recomputes only the active tenant); o1 no overlapping runs; p1 PII guard — every stored key path in an allowlist, no
+  owner e-mail / phone / shop domain / name stored, `error` only "section:Class"; q1 a row > 10 min old is never used
+  (an open alert is kept, not resolved on old "fine" data) and `snapshot_stale` fires, then resolves after a fresh run;
+  r1 refresh one (200, audited with tenant id) / all (202 → 429 within 2 min), audit carries no PII; h1 hatch #19
+  cached for the second Health load, and no page reads tenant facts; m1 a tenant with no row → "computing" on all three
+  pages.
+- Existing A3 tests adapted, setup only (see deviation 8): AdminHealthHttpAppUserTest 10/10,
+  AdminMerchantsHttpAppUserTest 8/8, AdminStockSyncHttpAppUserTest 5/5, HealthRulesTest 12/12 unchanged.
+
+### Revert-to-confirm (each mutation alone, restored from HEAD + touched after)
+
+| # | Mutation | Red test |
+|---|---|---|
+| R1 | a failing section's exception not caught | f1 |
+| R2 | overlap guard removed | o1 |
+| R3 | alerts use snapshot rows of any age | q1 (first version of q1 stayed green — rewritten so an old "fine" row would resolve the alert; now red) |
+| R4 | `snapshot_stale` never fires | q1 |
+| R5 | refresh rate limit removed | r1 |
+| R6 | owner e-mail / phone written to the snapshot | p1 |
+| R7 | Health page reads hatch #19 on every load | h1 |
+| R8 | "no store, no pieces" checked before activity | SnapshotTiersTest.t2 |
+| R9 | dormant recomputed every run | SnapshotTiersTest.t4 + k1 |
+| R10 | Merchants page drops the snapshot's facts | AdminMerchantsHttpAppUserTest.m1 (e1 alone stays green — it checks the stored row, not the page) |
+
 ## Deviations / decisions to review
 
 1. **No owner contact or shop domain in the table** (stricter than "no PII": the spec allowed ids only, and shop
@@ -96,3 +150,33 @@ No PII, no tenant names — tenant ids only:
    (`snapshots.run(true)` in `runAndCollect()` and at the start of a0, a7 (after `stallAgain()`), a8, a9),
    `AdminMerchantsHttpAppUserTest` and `AdminStockSyncHttpAppUserTest` (one `snapshots.run(true)` at the end of
    `@BeforeAll`). `TenantHealthFacts.DisconnectedStore` keeps its 3-argument constructor so `HealthRulesTest` is untouched.
+
+## Full suites (2026-12-06)
+
+**Backend** (`mvn -o test`, 3 JVMs): 5,972 tests, 5 failures + 1 error:
+- ExchangeBackfillTest — allowed (expected red).
+- ShopifyNativeReturnsMirrorTest.z1 — allowed.
+- **MigrationSmokeTest** (expected 282 files, was 283) and **NotTracedBackfillTest** (expected 227 pending after V56,
+  was 228) — the per-migration count pins; V284 adds one. Bumping them is an assertion change in an existing test,
+  so **not done — needs your OK** (282 → 283, 227 → 228).
+- GenericG4bIsolationGoldenTest — the context didn't load after 288 s in the full run; alone: 3/3 green.
+- RlsCoverageTest.analyticsFinances_reflectSeededOrder — red in the full run; alone: 96/96 green. Not on the CLAUDE.md
+  flake list; not touched by A3p (analytics, merchant side). Flagging it rather than calling it a known flake.
+
+**Frontend** (`vitest run`): first run (alongside the backend suite) 2 failures in bazarC1.test.tsx / printJobs.test.tsx
+(files A3p doesn't touch); both green alone, and the whole suite re-run without the backend load: 330 files / 2,750
+tests, all green.
+
+## Files
+
+- Migration: `V284__admin_a3p_tenant_snapshot.sql`.
+- New: `admin/snapshot/{SnapshotTiers, TenantSnapshots, TenantDirectory, AdminSnapshotJob, AdminSnapshotController,
+  SnapshotRefreshLimiter}.java`, `admin/platform/AdminTimings.java`; frontend `admin/snapshot.tsx`.
+- Changed: `MerchantFacts` (store ids, core / identity reads, last order), `MerchantsService`, `PlatformHealthService`,
+  `HealthRules` (+ `snapshot_stale`), `FounderAlerts`, `TenantHealthFacts` (store id), `StockSyncService`,
+  `AdminTenantLoop` (timings); frontend `api.ts`, `merchants.tsx`, `health.tsx`, `stock.tsx`, `records.tsx`.
+- Tests: new `SnapshotTiersTest`, `AdminSnapshotHttpAppUserTest`, `AdminA3pPerfHarnessTest` (opt-in); setup-only
+  edits to the three A3 HTTP tests.
+- Docs: `docs/runbooks/admin-a3p-rollout.md`, `docs/PROGRESS.md`, `docs/requirements-checklist.md`.
+
+NOT merged. Commits on `admin-a3p`: 5cf40eb4 (step 1), a12d6fc4 (step 2), + test / docs commits.

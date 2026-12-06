@@ -4,6 +4,21 @@
 
 ## Current state
 
+**Super admin A3p — Merchants / Health / Stock sync fast: background snapshot (2026-12-06; MIGRATION V284; BUILT on
+branch `admin-a3p`, NOT merged). ClickUp 123ru7v47hm.** Ships alone, before A4a.
+- Write-up + before / after numbers: `REPORT-A3P.md`; deploy: `docs/runbooks/admin-a3p-rollout.md`.
+- `admin_tenant_snapshot` (V284, RLS + FORCE, traced_admin only) written ONLY by `admin.snapshot.TenantSnapshots`
+  (job `admin-tenant-snapshot`, every 5 min UTC + one at startup; sequential, the A3 readers under runAs + RLS, 5 s per
+  read, a failed section = "section:Class" in `error`, no overlap via an in-JVM flag). Tiers in `SnapshotTiers` (pure):
+  flagged → quiet / cheap facts only, activity in 30 days → active (every run), no store + no pieces → quiet (60 min),
+  else dormant (30 min). Owner contact / shop domains / duplicate keys never stored — `TenantDirectory` (memory).
+- Pages read the snapshot (one SELECT): 5 ms-RTT harness 6–13 s → 39–84 ms. "Updated N min ago", "computing…",
+  Refresh now (one merchant inline; all = queued, 1 per 2 min, 429), audited `snapshot_refresh`. Hatch #19 cached 30 s
+  for the page. Founder alerts: tenant rules use a row only while ≤ 10 min old; new platform rule `snapshot_stale`.
+- Decisions to confirm (REPORT-A3P deviations): flagged tenants lose the 30-day packed / barcoded numbers and the
+  stock row ("not checked"); stock `lastError.message` is stored; activity checked before the quiet rule.
+- Gotcha: surefire `-Dtest=A#x+B#y` runs only A — use a comma between classes.
+
 **Super admin A3 — merchants list, platform health + founder alerts, Shopify stock sync (2026-12-05; MIGRATIONS
 V282, V283; MERGED + DEPLOYED 2026-12-06 ~01:52 Cairo, main a04a9bd3). ClickUp 123ru7v4683.**
 - Commits: 94e58761 (A3a), 57696a8f (A3b), c26b5288 (A3c), + docs. Full write-up: `REPORT-A3.md`; deploy:
