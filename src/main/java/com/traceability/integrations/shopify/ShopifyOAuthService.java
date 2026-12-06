@@ -895,13 +895,18 @@ public class ShopifyOAuthService {
      * rule: write_X implicitly satisfies read_X (Shopify never echoes read_X explicitly
      * when write_X is present). A plain containsAll would be permanently unsatisfiable.
      */
-    private static boolean scopesMatch(String storedScopes, String declaredScopes) {
+    public static boolean scopesMatch(String storedScopes, String declaredScopes) {
         if (storedScopes == null) return false;
         for (String req : declaredScopes.split(",")) {
             String r = req.strip();
             if (!r.isEmpty() && !ShopifyGateway.isScopeGranted(r, storedScopes)) return false;
         }
         return true;
+    }
+
+    /** The scopes Traced declares (application.yml shopify.scopes = shopify.app.toml) — R1's owner notice compares with it. */
+    public String declaredScopes() {
+        return scopes;
     }
 
     /** The declared scope list as a canonical set string (sorted, trimmed, comma-joined) — the guard's key. */

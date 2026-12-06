@@ -51,8 +51,8 @@ public class ConnectionsController {
     }
 
     /**
-     * Shopify-native returns S1: show the owner "Approve Traced's new Shopify permissions" while the connected store
-     * hasn't granted the returns / fulfillment-order scopes. OFF until `shopify app deploy` has released them — before
+     * Shopify-native returns S1 (widened R1, 2026-12-06): show the owner "Approve Traced's new Shopify permissions"
+     * while the connected store hasn't granted every declared scope. OFF until `shopify app deploy` has released them — before
      * that a merchant has nothing to approve.
      */
     @Value("${shopify.new-scopes-notice:false}")
@@ -66,13 +66,17 @@ public class ConnectionsController {
     }
 
     /**
-     * The owner's notice (null = none): the store is a connected OAuth (App Store) store whose stored scopes lack
-     * read_returns / read_merchant_managed_fulfillment_orders. Opening the app in Shopify admin shows Shopify's own
-     * approval prompt. Custom-app stores configure scopes on their own app — never offered.
+     * The owner's notice (null = none): the store is a connected OAuth (App Store) store whose stored scopes lack ANY
+     * scope Traced declares (`shopify.scopes` = shopify.app.toml; R1 2026-12-06 — was the S1 returns read scopes only).
+     * Same rule as the token re-exchange guard, `ShopifyOAuthService.scopesMatch` (write_X covers read_X). Opening the
+     * app in Shopify admin shows Shopify's own approval prompt. Custom-app stores configure scopes on their own app —
+     * never offered.
      */
-    static boolean newPermissionsNeeded(boolean noticeOn, String role, StoreRepository.Store store) {
-        return noticeOn && ownerOfOauthStore(role, store)
-            && !com.traceability.integrations.shopify.ShopifyReturnsScopes.granted(store.accessTokenScopes());
+    static boolean newPermissionsNeeded(boolean noticeOn, String role, StoreRepository.Store store,
+                                        String declaredScopes) {
+        return noticeOn && ownerOfOauthStore(role, store) && declaredScopes != null
+            && !com.traceability.integrations.shopify.ShopifyOAuthService.scopesMatch(store.accessTokenScopes(),
+                                                                                      declaredScopes);
     }
 
     /**
@@ -193,7 +197,7 @@ public class ConnectionsController {
                 // the app asks for required scopes) and/or the optional read_markets (only its request URL asks for it).
                 if (oauthService != null) {
                     Map<String, Object> perms = new LinkedHashMap<>();
-                    if (newPermissionsNeeded(newScopesNotice, principal.role(), store)) {
+                    if (newPermissionsNeeded(newScopesNotice, principal.role(), store, oauthService.declaredScopes())) {
                         perms.put("openAppUrl", oauthService.buildAdminAppUrl(store.shopDomain(), null));
                     }
                     List<String> model = jdbc.queryForList(

@@ -427,7 +427,10 @@ shopify:
   # write_shipping: kept as it is (L1b-2, 2026-11-16 — dropping it is a separate decision). Since L1b-2 Traced makes
   # NO delivery-profile write; the only shipping call is the default-profile membership READ, which read_shipping
   # alone allows (verified live 2026-11-16).
-  scopes: ${SHOPIFY_SCOPES:read_products,read_orders,read_fulfillments,read_customers,write_inventory,write_locations,write_shipping,read_returns,write_returns,read_merchant_managed_fulfillment_orders}
+  # Returns → Shopify R1 (2026-12-06): + write_orders (refundCreate, orderMarkAsPaid) and
+  # write_merchant_managed_fulfillment_orders (fulfillmentOrderMove / Hold / ReleaseHold, fulfillmentCreate) — released
+  # as app version traced-27; ShopifyScopeListsTest pins this list = the toml's.
+  scopes: ${SHOPIFY_SCOPES:read_products,read_orders,read_fulfillments,read_customers,write_inventory,write_locations,write_shipping,read_returns,write_returns,read_merchant_managed_fulfillment_orders,write_orders,write_merchant_managed_fulfillment_orders}
   # Shopify-native returns S1: the owner's "Approve Traced's new Shopify permissions" notice (Settings →
   # Connections). Turn on only after `shopify app deploy` has released the new scopes.
   new-scopes-notice: ${SHOPIFY_NEW_SCOPES_NOTICE:false}

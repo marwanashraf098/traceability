@@ -211,6 +211,66 @@ PR #17). ClickUp 123ru7v3w2k, option (a): no backfill, no new writes to orders.s
 - **Follow-ups (not started):** Watermelon generic-courier orders are not tagged not_traced (the tagger is Bosta-only);
   remove the legacy @Deprecated status-param signatures in a later cleanup.
 
+**Returns → Shopify R0 — Step 0 refresh (2026-12-06; DIAGNOSIS ONLY, no code / migration / commit).** Read main at
+47d38c3e. Findings: merges happen only while every request is 'requested' (before any Shopify return), so one Shopify
+return = the survivor's; merged requests are never synced. "Merge into…" does not exist on main. Same-size exchange =
+V248 `exchange_kind 'replacement'` (note wording only). Rule (b) in ShopifyNativeExchange, generic_multiple_parcels and
+the S3d exchange routing all key on SHADOWS, and a Traced-created return never gets one — a Traced-created exchange
+line would trip rule (b), raise generic_multiple_parcels and land Traced's own exchange fulfillment on the original.
+Main reconcile known gap still open. Lookup cancel-exchange's javadoc says "No Shopify write" but it nudges the sync
+(cancel / close the return) — doc drift. Next migration V284 (main + prod). Docs conflict on WHEN the exchange FO is
+created (returnCreate with AWAITING_RETURN_ITEMS vs returnProcess) — dev-store check (a) decides. COD exchanges with a
+balance get Shopify's AWAITING_PAYMENT hold, which blocks fulfil-at-dispatch until paid. Dev-store checks NOT run:
+the .env dev app is IP-restricted and lacks write_merchant_managed_fulfillment_orders / write_orders. Part 4 from stored
+`orders.raw` (financial_status snapshot, last 60 days, delivered COD): ~9,970 paid / ~4,000 pending, pending
+concentrated in 6 shops that never mark COD paid. Live transaction read not done (needs a token-reading path on prod).
+- **Returns → Shopify R1 BUILT (2026-12-06, branch `r1-shopify-write-scopes`). SUPERSEDED by the "R1 merged … quiet
+  release" line at the top of Current state — release steps 1–2 done that way; steps 3–6 wait for R3/R4.**
+  shopify.app.toml + application.yml `shopify.scopes` + `write_orders`, `write_merchant_managed_fulfillment_orders`
+  (`ShopifyScopeListsTest` pins the two lists equal; read_markets stays optional). Owner notice (Settings › Connections,
+  `newPermissions`, still behind `SHOPIFY_NEW_SCOPES_NOTICE`) now shows while the store lacks ANY declared scope
+  (`ShopifyOAuthService.scopesMatch`, the token re-exchange guard's rule; was the S1 read scopes only); new EN + AR body,
+  title and button unchanged (`NewPermissionsNoticeRuleTest`, `shopifyNewPermissionsR1.test.tsx`,
+  `newPermissionsNotice.browser.test.tsx`). No write uses the new scopes yet (R2+).
+  **Release steps (Marawan, ~Sat 13 Dec, after the 10 Dec billing popup):**
+  1. Merge the branch to main.
+  2. `shopify app config pull` into a SCRATCH copy of shopify.app.toml (never the repo's) and diff it against the repo's
+     toml: only the `scopes` line may differ (live traced-26 = the repo's old set, order aside, checked 2026-12-06).
+  3. `shopify app deploy --version traced-27 --message "R1: write_orders + write_merchant_managed_fulfillment_orders"`
+     (from the repo root; confirm the CLI's diff shows only the scopes change).
+  4. Deploy the app (app-only `--no-cache` rebuild, as usual). Check prod's `.env` first: if `SHOPIFY_SCOPES` is set
+     there it overrides application.yml — remove it or give it the same list.
+  5. Set `SHOPIFY_NEW_SCOPES_NOTICE=true` (`--force-recreate app`, not restart).
+  6. Watch `app/scopes_update` webhooks and `stores.access_token_scopes` gaining the two scopes.
+  **Rollback:** `shopify app release --version traced-26` + `SHOPIFY_NEW_SCOPES_NOTICE=false` (stores that already
+  approved keep the grant — harmless; every R2+ write checks the store's scopes first).
+- **R1 Step 0 — scopes (2026-12-06, diagnosis only).** Live app version = traced-26 (active since 2026-11-16); its
+  scopes equal shopify.app.toml (same set, different order — checked with `shopify app config pull` into a scratch copy).
+  R2–R5 need exactly two new required scopes: `write_orders` (refundCreate, orderMarkAsPaid) and
+  `write_merchant_managed_fulfillment_orders` (fulfillmentOrderMove / Hold / ReleaseHold, fulfillmentCreate);
+  returnProcess needs only write_returns (already live); read_locations is implied by write_locations. Prod: 51 connected
+  OAuth stores (38 have write_returns, 0 have write_orders), 5 custom_app_cc stores (never get new scopes from a deploy).
+  The existing owner notice (`newPermissions`, SHOPIFY_NEW_SCOPES_NOTICE) only checks the S1 read scopes and its copy is
+  returns-read specific — needs widening for R1. Nothing built.
+- **R0 Part 3 dev-store checks (2026-12-06, marwan-nnrumxdy, app "Traced R0 test", API 2026-04).** returnCreate with
+  exchange lines creates NO FO / no commit; returnProcess of the exchange line alone (returned item unprocessed) creates
+  it ON_HOLD AWAITING_PAYMENT at Shopify's routed location — ALWAYS, even for an even exchange on a paid order (the
+  replacement's full price is outstanding until the returned line is processed); only processing both lines together
+  on a paid even exchange gives OPEN. fulfillmentOrderMove works while ON_HOLD (commit moves with it). Our hold
+  (reason OTHER, handle) coexists with AWAITING_PAYMENT; our app can release either by id. returnClose does NOT refuse
+  with a held exchange FO. **Undo:** fulfillmentOrderCancel → Shopify makes a replacement FO (hold copied, commit kept);
+  removeFromReturn on a processed exchange line = silent no-op; returnCancel leaves the line, FO, commit and balance.
+  The ONLY undo that worked: refundCreate restockType CANCEL + locationId (the FO's location), no transactions →
+  FO closed, holds gone, commit released, balance fixed on a pending order — but on a PAID order (#1027) Shopify left
+  699.95 outstanding / PARTIALLY_PAID. Releasing our hold does NOT release Shopify's committed unit (FO goes OPEN).
+  Merge (cancel 2 + 1 new return) never over-committed. COD refund: parent = SALE SUCCESS ("Cash on Delivery (COD)",
+  manualPaymentGateway true); pending order → "Transaction cannot be refunded"; orderMarkAsPaid adds SALE SUCCESS
+  and refundCreate then works. @idempotent replay returns the same refund; changed payload → "Idempotency key has
+  been used with a different request payload." Return-reason catch-all handle here is `other-reason`. Prod tenant A
+  side effects: 9 test orders (#1020–#1028; 5 cancelled, 4 left 'new'), 9 mirrored returns (ended), 19 FOs (CLOSED),
+  no shadow, no inventory write, no piece event, reconcile diffs 0. Call log (tokens masked):
+  scratchpad r0/calls.log of that session (not kept in the repo).
+
 **Super admin A3 — merchants list, platform health + founder alerts, Shopify stock sync (2026-12-05; MIGRATIONS
 V282, V283; MERGED + DEPLOYED 2026-12-06 ~01:52 Cairo, main a04a9bd3). ClickUp 123ru7v4683.**
 - Commits: 94e58761 (A3a), 57696a8f (A3b), c26b5288 (A3c), + docs. Full write-up: `REPORT-A3.md`; deploy:

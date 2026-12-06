@@ -2831,7 +2831,7 @@
       },
       "newPermissions": {
         "title": "Approve Traced's new Shopify permissions",
-        "body": "Traced now asks Shopify for read access to returns and fulfillment orders, so it can follow returns and exchanges made in Shopify. Open Traced in your Shopify admin and approve the new permissions — nothing changes until you do.",
+        "body": "Traced needs a few more Shopify permissions to create returns, exchanges and refunds in Shopify for you. Open Traced in your Shopify admin and approve them — until you do, Traced keeps working as today but won't update returns in Shopify.",
         "cta": "Open Traced in Shopify",
         "marketsTitle": "Let Traced check your shipping rates",
         "marketsBody": "Your store uses Shopify’s market-based shipping. Allow Traced to read your markets (read only) so it can confirm Traced Main Warehouse is in your shipping rates. Nothing changes until you allow it.",
