@@ -29,7 +29,19 @@ public class BillingTokenDeletion {
 
     private static final Logger log = LoggerFactory.getLogger(BillingTokenDeletion.class);
 
-    public enum Outcome { DELETED, FAILED, NOTHING }
+    /** HELD: an open attempt still names this card — not deleted yet, no try spent; the sweep asks again. */
+    public enum Outcome { DELETED, FAILED, NOTHING, HELD }
+
+    /**
+     * A charge attempt that is still open (claimed, sending, unconfirmed or in review) and names the card: a renewal
+     * claimed on it may still send with its token, and ops may still settle it — the token must stay until it closes.
+     * (Change card, 2026-12-06; also covers "Use another card".)
+     */
+    static final String STILL_NAMED_SQL = """
+            SELECT EXISTS (SELECT 1 FROM billing_charge_attempts
+                            WHERE tenant_id = ? AND payment_method_id = ?
+                              AND status IN ('pending', 'failed_ambiguous', 'needs_review'))
+            """;
 
     private final BillingKashier kashier;
     private final KashierProvider provider;
@@ -54,6 +66,7 @@ public class BillingTokenDeletion {
     public Outcome delete(UUID tenantId, UUID paymentMethodId) {
         if (!provider.available()) return Outcome.NOTHING;
         String running = provider.config().mode().name().toLowerCase(java.util.Locale.ROOT);
+        boolean[] held = new boolean[1];
         Map<String, Object> pm = TenantContext.runAs(tenantId, () -> tx.execute(s -> {
             List<Map<String, Object>> rows = jdbc.queryForList("""
                     SELECT m.mode, m.card_token_encrypted, m.kashier_delete_attempts, c.customer_reference
@@ -63,9 +76,16 @@ public class BillingTokenDeletion {
                        AND m.kashier_delete_requested_at IS NOT NULL AND m.kashier_token_deleted_at IS NULL
                        AND m.kashier_delete_attempts < ?
                     """, paymentMethodId, tenantId, settings.tokenDeleteMaxAttempts());
-            return rows.isEmpty() ? null : rows.get(0);
+            if (rows.isEmpty()) return null;
+            held[0] = Boolean.TRUE.equals(jdbc.queryForObject(STILL_NAMED_SQL, Boolean.class, tenantId, paymentMethodId));
+            return rows.get(0);
         }));
         if (pm == null || !running.equals(pm.get("mode"))) return Outcome.NOTHING;
+        if (held[0]) {
+            log.info("billing old card token delete held tenant={} payment_method={} — an open charge attempt still names "
+                    + "it; the sweep asks again", tenantId, paymentMethodId);
+            return Outcome.HELD;
+        }
 
         String error;
         try {

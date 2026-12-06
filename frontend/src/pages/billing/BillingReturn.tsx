@@ -16,6 +16,8 @@ export default function BillingReturn() {
   stripBillingReturnQuery()   // before render; a no-op once main.tsx has done it
   const { t } = useTranslation()
   const [status, setStatus] = useState<CheckoutStatus | 'error' | null>(null)
+  // Change card: the same poll, its own copy (the new card, never the old plan text).
+  const [cardUpdate, setCardUpdate] = useState<{ brand?: string; last4?: string } | null>(null)
   const [slow, setSlow] = useState(false)
   const started = useRef(Date.now())
 
@@ -27,6 +29,7 @@ export default function BillingReturn() {
         .then(c => {
           if (cancelled) return
           setStatus(c.status)
+          setCardUpdate(c.kind === 'card_update' ? (c.card ?? {}) : null)
           if (c.status === 'confirming' || c.status === 'checking') {
             if (Date.now() - started.current > GIVE_UP_MS) { setSlow(true); return }
             timer = setTimeout(poll, POLL_MS)
@@ -43,15 +46,21 @@ export default function BillingReturn() {
     : status === 'none' ? 'none'
     : status
   const done = key !== 'confirming' && key !== 'checking'
+  const cardKey = cardUpdate && key !== 'none' && key !== 'error' ? `billing.return.cardUpdate.${key}` : null
+  const cardLabel = cardUpdate?.last4 ? `${cardUpdate.brand ?? t('settings.billing.history.cardFallback')} •••• ${cardUpdate.last4}` : null
+  const title = cardKey ? t(`${cardKey}.title`) : t(`billing.return.${key}.title`)
+  const body = !cardKey ? t(`billing.return.${key}.body`)
+    : key === 'active' ? (cardLabel ? t(`${cardKey}.body`, { card: cardLabel }) : t(`${cardKey}.bodyNoCard`))
+    : t(`${cardKey}.body`)
 
   return (
     <div className="min-h-[60vh] flex items-center justify-center px-4">
       <div className="max-w-md w-full rounded-2xl border border-line bg-surface p-6 text-center space-y-3"
-        data-testid="billing-return" data-status={key}>
-        <h1 className="text-h3 text-primary" role="status" aria-live="polite">{t(`billing.return.${key}.title`)}</h1>
-        <p className="text-small text-muted">{t(`billing.return.${key}.body`)}</p>
+        data-testid="billing-return" data-status={key} data-kind={cardUpdate ? 'card_update' : undefined}>
+        <h1 className="text-h3 text-primary" role="status" aria-live="polite">{title}</h1>
+        <p className="text-small text-muted">{body}</p>
         {done && (
-          <Link to="/settings?tab=billing" className="inline-block text-small text-trace-blue hover:text-trace-blue-hover">
+          <Link to={cardUpdate ? '/settings?tab=billing#payment-method' : '/settings?tab=billing'} className="inline-block text-small text-trace-blue hover:text-trace-blue-hover">
             {t('billing.return.back')}
           </Link>
         )}

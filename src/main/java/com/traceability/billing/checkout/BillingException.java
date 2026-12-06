@@ -37,7 +37,20 @@ public class BillingException extends ApiException {
             "حاولت الدفع ببطاقتك المحفوظة 3 مرات اليوم. استخدم بطاقة أخرى أو حاول غدًا."),
         NO_SAVED_CARD(HttpStatus.CONFLICT,
             "There's no saved card. Use another card.",
-            "لا توجد بطاقة محفوظة. استخدم بطاقة أخرى.");
+            "لا توجد بطاقة محفوظة. استخدم بطاقة أخرى."),
+        // Change card (active subscribers)
+        CARD_UPDATE_NOT_ACTIVE(HttpStatus.CONFLICT,
+            "You can change your card once you're on a paid plan.",
+            "يمكنك تغيير بطاقتك بعد الاشتراك في باقة مدفوعة."),
+        CARD_UPDATE_PAST_DUE(HttpStatus.CONFLICT,
+            "Your last renewal wasn't paid. Use \"Use another card\" in the payment box above.",
+            "لم يتم دفع آخر تجديد. استخدم \"استخدام بطاقة أخرى\" في مربع الدفع بالأعلى."),
+        CARD_UPDATE_UNAVAILABLE(HttpStatus.CONFLICT,
+            "Your card can't be changed here. Contact support.",
+            "لا يمكن تغيير بطاقتك من هنا. تواصل مع الدعم."),
+        CARD_UPDATE_LIMIT(HttpStatus.TOO_MANY_REQUESTS,
+            "You've started a card change 3 times today. Try again tomorrow.",
+            "بدأت تغيير البطاقة 3 مرات اليوم. حاول مرة أخرى غدًا.");
 
         final HttpStatus status;
         final String en;

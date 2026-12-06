@@ -32,10 +32,12 @@ public final class BillingReceiptEmail {
         boolean first = "first".equals(r.kind());
         boolean upgrade = "proration".equals(r.kind());   // S7a: a prorated upgrade
 
-        String descEn = "Traced " + plan + " plan"
+        boolean cardCheck = "card_check".equals(r.kind());   // Change card: the 1.00 EGP card check (kept)
+
+        String descEn = cardCheck ? "Traced · Card check" : "Traced " + plan + " plan"
                 + (ReceiptFormat.intervalEn(r.interval()).isEmpty() ? "" : " · " + ReceiptFormat.intervalEn(r.interval()))
                 + (first ? " · first payment" : upgrade ? " · plan upgrade (remaining days)" : " · renewal");
-        String descAr = "باقة Traced " + plan
+        String descAr = cardCheck ? "Traced · فحص البطاقة" : "باقة Traced " + plan
                 + (ReceiptFormat.intervalAr(r.interval()).isEmpty() ? "" : " · " + ReceiptFormat.intervalAr(r.interval()))
                 + (first ? " · أول دفعة" : upgrade ? " · ترقية الباقة (الأيام المتبقية)" : " · تجديد");
 

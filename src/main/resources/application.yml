@@ -184,6 +184,12 @@ traced:
       dry-run: ${TRACED_BILLING_DOWNGRADE_DRY_RUN:true}
     notices:
       enabled: ${TRACED_BILLING_NOTICES_ENABLED:false}
+    # Change card (BillingCardUpdateSettings): an ACTIVE subscriber replaces the saved card through a 1.00 EGP card check
+    # on Kashier's hosted page (kept, receipt 'card_check'); plan, anchor and period unchanged. Off → POST /billing/card
+    # is 404 and GET /billing carries no card keys. daily-cap: new card-check sessions per owner per Cairo day.
+    card-update:
+      enabled: ${TRACED_BILLING_CARD_UPDATE_ENABLED:false}
+      daily-cap: ${TRACED_BILLING_CARD_UPDATE_DAILY_CAP:3}
     # Plan changes (S7a, PlanChangeSettings). Every switch defaults off / dry run. enabled: the owner's upgrade /
     # downgrade / cancel / undo endpoints + the hourly end-of-period job (cancel → Free once the period ended). dry-run:
     # checks + logs "plan change DRY RUN …", writes and charges nothing. uninstall-cancel-enabled: Shopify app uninstall

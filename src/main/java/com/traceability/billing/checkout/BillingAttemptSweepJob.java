@@ -65,8 +65,9 @@ public class BillingAttemptSweepJob {
     /** Returns how many attempts were enqueued. */
     public int sweep() {
         if (!kashier.available()) return 0;
-        // S6a: "Use another card" sessions (kind 'recovery') are settled the same way.
-        String stale = "kind IN ('first', 'recovery') AND status = 'pending' "
+        // S6a: "Use another card" sessions (kind 'recovery') and Change card checks (kind 'card_verify') are settled the
+        // same way — a HELD card check (waiting for a renewal / proration) is asked again every run.
+        String stale = "kind IN ('first', 'recovery', 'card_verify') AND status = 'pending' "
                 + "AND created_at < now() - make_interval(secs => ?)";
         List<UUID> tenants = ownerJdbc.queryForList(
                 "SELECT DISTINCT tenant_id FROM billing_charge_attempts WHERE " + stale, UUID.class, staleSeconds);

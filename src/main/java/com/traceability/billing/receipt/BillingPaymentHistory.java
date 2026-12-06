@@ -31,6 +31,7 @@ public class BillingPaymentHistory {
     static final String VISIBLE_SQL = """
             a.kind = 'renewal'
             OR (a.kind IN ('first', 'recovery', 'proration') AND a.status IN ('succeeded', 'declined', 'needs_review', 'failed_ambiguous'))
+            OR (a.kind = 'card_verify' AND a.status = 'succeeded')
             """;
 
     private final JdbcTemplate jdbc;

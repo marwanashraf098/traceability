@@ -428,6 +428,14 @@ public class BillingCheckoutService {
         this.billingTrials = billingTrials;
     }
 
+    /** Change card — GET /billing's {@code card} / {@code cardUpdate}. Optional (a hand-built service has none). */
+    private BillingCardUpdateService cardUpdate;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setCardUpdate(BillingCardUpdateService cardUpdate) {
+        this.cardUpdate = cardUpdate;
+    }
+
     /** The Billing page: current plan, the plans on sale, an open checkout. */
     public Map<String, Object> overview() {
         UUID tenantId = TenantContext.require();
@@ -468,6 +476,12 @@ public class BillingCheckoutService {
             if (pastDue != null) out.put("pastDue", pastDue);
             // S6b — usage against the effective plan's limits (the usage bars).
             if (planLimits != null) out.put("usage", planLimits.usage(tenantId));
+            // Change card — present only while TRACED_BILLING_CARD_UPDATE_ENABLED is on.
+            if (cardUpdate != null && cardUpdate.settings().enabled()) {
+                Map<String, Object> card = cardUpdate.card(tenantId);
+                if (card != null) out.put("card", card);
+                out.put("cardUpdate", cardUpdate.cardUpdate(tenantId));
+            }
             return out;
         });
     }
@@ -477,9 +491,9 @@ public class BillingCheckoutService {
         UUID tenantId = TenantContext.require();
         return tx.execute(s -> {
             List<Map<String, Object>> rows = jdbc.queryForList("""
-                    SELECT id, status, plan_code, interval, amount_minor, kind
+                    SELECT id, status, plan_code, interval, amount_minor, kind, payment_method_id
                       FROM billing_charge_attempts
-                     WHERE tenant_id = ? AND kind IN ('first', 'recovery')
+                     WHERE tenant_id = ? AND kind IN ('first', 'recovery', 'card_verify')
                      ORDER BY created_at DESC, id DESC LIMIT 1
                     """, tenantId);
             Map<String, Object> out = new LinkedHashMap<>();
@@ -494,6 +508,18 @@ public class BillingCheckoutService {
             out.put("interval", r.get("interval"));
             out.put("amountMinor", r.get("amount_minor"));
             if ("recovery".equals(r.get("kind"))) out.put("kind", "recovery");   // S6a: absent for a first payment
+            if ("card_verify".equals(r.get("kind"))) {
+                out.put("kind", "card_update");
+                if (r.get("payment_method_id") != null) {
+                    jdbc.queryForList("SELECT brand, last4 FROM billing_payment_methods WHERE id = ? AND tenant_id = ?",
+                            r.get("payment_method_id"), tenantId).stream().findFirst().ifPresent(c -> {
+                                Map<String, Object> card = new LinkedHashMap<>();
+                                if (c.get("brand") != null) card.put("brand", c.get("brand"));
+                                if (c.get("last4") != null) card.put("last4", c.get("last4"));
+                                out.put("card", card);
+                            });
+                }
+            }
             return out;
         });
     }

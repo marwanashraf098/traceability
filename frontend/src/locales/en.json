@@ -3080,7 +3080,29 @@
         "cardFallback": "Card",
         "newer": "Newer",
         "older": "Older",
-        "receiptNote": "A receipt is emailed to the store owner after every payment."
+        "receiptNote": "A receipt is emailed to the store owner after every payment.",
+        "card_verify": "card check"
+      },
+      "paymentMethod": {
+        "title": "Payment method",
+        "none": "No card saved. You add one on Kashier's page when you choose a plan.",
+        "expires": "Expires {{expiry}}",
+        "expiresBeforeRenewal": "Expires {{expiry}} — before your renewal on {{date}}",
+        "expiringNote": "Change it now so your renewal doesn't fail. We also email you about this.",
+        "change": "Change card",
+        "processing": "A payment is being processed. You can change your card once it's done.",
+        "pastDue": "To pay with another card, use the payment box above.",
+        "startError": "Kashier's page couldn't be opened. Nothing was charged — try again.",
+        "dialog": {
+          "title": "Change your card",
+          "intro": "You'll enter the new card on Kashier's secure page. Your bank may ask you to confirm it.",
+          "same": "Your plan and renewal date stay the same.",
+          "renewals": "From now on, renewals use the new card.",
+          "removed": "{{card}} is removed once the new card is saved.",
+          "charge": "We charge EGP 1 to check your card. It isn't refunded.",
+          "back": "Back",
+          "continue": "Continue to Kashier"
+        }
       }
     },
     "sections": {
@@ -8326,7 +8348,38 @@
         "title": "Couldn't check the payment",
         "body": "Refresh this page in a moment."
       },
-      "back": "Back to Billing"
+      "back": "Back to Billing",
+      "cardUpdate": {
+        "confirming": {
+          "title": "Saving your new card…",
+          "body": "Waiting for Kashier to confirm. This usually takes a few seconds."
+        },
+        "checking": {
+          "title": "Checking your new card",
+          "body": "We're double-checking with Kashier. Your renewals keep using your saved card until it's confirmed."
+        },
+        "slow": {
+          "title": "Still confirming",
+          "body": "Kashier hasn't confirmed yet. You can leave this page — the new card is saved once it's confirmed."
+        },
+        "active": {
+          "title": "Card updated",
+          "body": "Card updated. Your renewals now use {{card}}.",
+          "bodyNoCard": "Card updated. Your renewals now use the new card."
+        },
+        "declined": {
+          "title": "The new card wasn't saved",
+          "body": "The new card wasn't saved, so nothing changed — your renewals still use your saved card. Try again or use another card."
+        },
+        "expired": {
+          "title": "The new card wasn't saved",
+          "body": "The new card wasn't saved, so nothing changed — your renewals still use your saved card. Try again or use another card."
+        },
+        "failed": {
+          "title": "The new card wasn't saved",
+          "body": "The new card wasn't saved, so nothing changed — your renewals still use your saved card. Try again or use another card."
+        }
+      }
     },
     "keep": {
       "title": "Choose what to keep",

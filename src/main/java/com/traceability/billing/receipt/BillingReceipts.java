@@ -120,7 +120,7 @@ public class BillingReceipts {
                   LEFT JOIN LATERAL (""" + CARD_SQL + """
                        ) pm ON true
                  WHERE a.id = ? AND a.tenant_id = ? AND a.status = 'succeeded'
-                   AND a.kind IN ('first', 'renewal', 'recovery', 'proration')
+                   AND a.kind IN ('first', 'renewal', 'recovery', 'proration', 'card_verify')
                    FOR UPDATE OF a
                 """, (rs, i) -> new Source(rs.getString("kind"), rs.getString("mode"), rs.getLong("amount_minor"),
                         rs.getString("currency"), rs.getString("transaction_id"), rs.getString("merchant_order_id"),
@@ -150,8 +150,7 @@ public class BillingReceipts {
                      billed_to)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
                 """, UUID.class, tenantId, attemptId, a.mode(), series, seq, number,
-                // S6a: a recovery ("Use another card") pays a renewal period — its receipt is a renewal receipt.
-                "recovery".equals(a.kind()) ? "renewal" : a.kind(), a.paidAt(),
+                receiptKind(a.kind()), a.paidAt(),
                 a.planCode(), a.interval(), a.periodStart(), a.periodEnd(), a.amountMinor(), a.currency(),
                 a.brand(), a.last4(), reference, a.billedTo());
         // S6a (H): the ledger records the receipt — in the same savepoint, so a failed issue leaves no row either.
@@ -161,6 +160,18 @@ public class BillingReceipts {
                         jsonb_build_object('receipt_id', ?::text, 'receipt_number', ?::text, 'attempt_id', ?::text))
                 """, tenantId, id.toString(), number, attemptId.toString());
         return new Issued(id, true);
+    }
+
+    /**
+     * The receipt's kind for an attempt's kind. S6a: a recovery ("Use another card") pays a renewal period — a renewal
+     * receipt. Change card: the 1.00 EGP card check — a 'card_check' receipt.
+     */
+    static String receiptKind(String attemptKind) {
+        return switch (attemptKind) {
+            case "recovery" -> "renewal";
+            case "card_verify" -> "card_check";
+            default -> attemptKind;
+        };
     }
 
     /**

@@ -278,7 +278,7 @@ public class KashierWebhookVerifier {
         if (ref == null || !ref.tenantId().equals(row.tenantId())) return;
         List<java.util.Map<String, Object>> attempts = jdbc.queryForList("""
                 SELECT amount_minor, currency FROM billing_charge_attempts
-                 WHERE id = ? AND tenant_id = ? AND kind IN ('first', 'recovery') AND status = 'pending' FOR UPDATE
+                 WHERE id = ? AND tenant_id = ? AND kind IN ('first', 'recovery', 'card_verify') AND status = 'pending' FOR UPDATE
                 """, ref.attemptId(), row.tenantId());
         if (attempts.isEmpty()) return;
         java.util.Map<String, Object> a = attempts.get(0);
