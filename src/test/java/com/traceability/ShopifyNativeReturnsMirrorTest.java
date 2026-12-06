@@ -105,7 +105,8 @@ class ShopifyNativeReturnsMirrorTest {
 
     static final String BASE_SCOPES =
         "read_products,read_orders,read_fulfillments,read_customers,write_inventory,write_locations,write_shipping";
-    static final String NEW_SCOPES = BASE_SCOPES + ",write_returns,read_merchant_managed_fulfillment_orders";
+    static final String NEW_SCOPES = BASE_SCOPES + ",write_returns,read_merchant_managed_fulfillment_orders"
+        + ",write_orders,write_merchant_managed_fulfillment_orders";
 
     @Autowired JdbcTemplate               jdbc;
     @Autowired ObjectMapper               mapper;

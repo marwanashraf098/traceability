@@ -233,6 +233,7 @@ concentrated in 6 shops that never mark COD paid. Live transaction read not done
   title and button unchanged (`NewPermissionsNoticeRuleTest`, `shopifyNewPermissionsR1.test.tsx`,
   `newPermissionsNotice.browser.test.tsx`). No write uses the new scopes yet (R2+).
   **Release steps (Marawan, ~Sat 13 Dec, after the 10 Dec billing popup):**
+  0. Rebase on main and rerun the suites on release day; merge only right before shopify app deploy.
   1. Merge the branch to main.
   2. `shopify app config pull` into a SCRATCH copy of shopify.app.toml (never the repo's) and diff it against the repo's
      toml: only the `scopes` line may differ (live traced-26 = the repo's old set, order aside, checked 2026-12-06).
