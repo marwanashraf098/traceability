@@ -298,7 +298,7 @@ public class TenantSnapshots {
             // The core couldn't be read: keep trying every run until it can.
             d = new Decision(Tier.ACTIVE, Reason.NONE);
         }
-        StockSyncFacts.Summary ss = d.full() ? read(tenantId, "stock", errors, () -> stock.summary(tenantId)) : null;
+        StockSyncFacts.Summary ss = d.full() ? strip(read(tenantId, "stock", errors, () -> stock.summary(tenantId))) : null;
 
         ObjectNode m = SNAPSHOT.createObjectNode();
         m.put("v", FORMAT);
@@ -345,6 +345,16 @@ public class TenantSnapshots {
         return new MerchantFacts.Facts(f.demo(), f.simulated(), f.genericCourier(), f.couriers(), stores, f.pieces(),
                 f.lastActivityAt(), f.lastPackingAt(), f.lastOrderAt(), f.orders30(), f.openPortalRequests(),
                 f.ownerUserId(), null, null);
+    }
+
+    /** The stored stock row keeps the last error's text only through {@link SnapshotErrorText#scrub}. */
+    public static StockSyncFacts.Summary strip(StockSyncFacts.Summary s) {
+        if (s == null || s.lastError() == null) return s;
+        StockSyncFacts.LastError e = s.lastError();
+        return new StockSyncFacts.Summary(s.storeConnected(), s.storeStatus(), s.syncEnabled(), s.hold(), s.setup(),
+                s.adjustments(), s.batches(),
+                new StockSyncFacts.LastError(e.source(), e.at(), e.errorClass(), SnapshotErrorText.scrub(e.message())),
+                s.mainLinked(), s.locationProblems(), s.drift());
     }
 
     public static TenantHealthFacts.Facts strip(TenantHealthFacts.Facts h) {
