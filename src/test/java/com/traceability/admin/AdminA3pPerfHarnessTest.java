@@ -163,6 +163,7 @@ class AdminA3pPerfHarnessTest {
     @Autowired MockMvc mvc;
     @Autowired ApplicationContext ctx;
     @Autowired FounderAlerts alerts;
+    @Autowired com.traceability.admin.snapshot.TenantSnapshots snapshots;
 
     JdbcTemplate pg;
     AdminHttp http;
@@ -290,8 +291,10 @@ class AdminA3pPerfHarnessTest {
         void run() throws Exception;
     }
 
-    /** Optional hook run before the rounds (the AFTER build warms its snapshot here). */
-    void warm() throws Exception {}
+    /** AFTER (A3p): the pages read the background snapshot — compute it once before the rounds (a warm snapshot). */
+    void warm() throws Exception {
+        snapshots.run(true);
+    }
 
     long[] measure(Step s) throws Exception {
         long[] ms = new long[ROUNDS];
@@ -320,6 +323,9 @@ class AdminA3pPerfHarnessTest {
         out.put("GET /admin-api/health", measure(() -> page("/admin-api/health")));
         out.put("GET /admin-api/stock", measure(() -> page("/admin-api/stock")));
         out.put("founder alert run", measure(() -> alerts.run()));
+        // A3p: where the per-tenant cost went — the background job (not a page load).
+        out.put("snapshot run, forced (every tenant)", measure(() -> snapshots.run(true)));
+        out.put("snapshot run, steady state (due only)", measure(() -> snapshots.run(false)));
         List<String> lines = new ArrayList<>();
         lines.add("A3P timings — " + TENANTS + " tenants (" + BUSY + " busy), " + ROUNDS + " rounds each, cold caches, "
                 + RTT_MS + " ms per DB round trip");
