@@ -47,18 +47,59 @@ public class MerchantFacts {
         this.jdbc = jdbc;
     }
 
-    public record Store(String shopDomain, String status, Instant disconnectedAt, Instant reconnectedAt,
+    /** A store row; {@code shopDomain} never leaves the job's memory (the snapshot keeps the id only). */
+    public record Store(UUID id, String shopDomain, String status, Instant disconnectedAt, Instant reconnectedAt,
                         String disconnectReason) {}
 
+    /** The last-30-days order numbers (the costly part — left out for a flagged tenant, see SnapshotTiers). */
+    public record Orders30(long lines, long trackedLines, long shipped, long packed) {}
+
+    /**
+     * {@code orders30} is null when only the core was read ({@link #readCore}). {@code lastOrderAt}: the newest
+     * merchant order's placed_at (the snapshot's activity signal). {@code ownerEmail / ownerPhone} are raw — they go
+     * only to the job's in-memory directory (masked + hashed there), never into the snapshot.
+     */
     public record Facts(boolean demo, boolean simulated, boolean genericCourier, List<String> couriers,
                         List<Store> stores, long pieces, Instant lastActivityAt, Instant lastPackingAt,
-                        long lines30, long trackedLines30, long shipped30, long packed30, long openPortalRequests,
-                        UUID ownerUserId, String ownerEmail, String ownerPhone) {}
+                        Instant lastOrderAt, Orders30 orders30, long openPortalRequests,
+                        UUID ownerUserId, String ownerEmail, String ownerPhone) {
+        public long lines30() { return orders30 == null ? 0 : orders30.lines(); }
+        public long trackedLines30() { return orders30 == null ? 0 : orders30.trackedLines(); }
+        public long shipped30() { return orders30 == null ? 0 : orders30.shipped(); }
+        public long packed30() { return orders30 == null ? 0 : orders30.packed(); }
+    }
 
+    /** Owner + stores only — fills the snapshot job's in-memory directory for a tenant that isn't due. */
+    public record Identity(UUID ownerUserId, String ownerEmail, String ownerPhone, List<Store> stores) {}
+
+    /** Everything (the Merchants row as A3 computed it live). */
     @Transactional(readOnly = true)
     public Facts read(UUID tenantId) {
+        return read(tenantId, true);
+    }
+
+    /** Everything but the last-30-days order numbers (a flagged tenant). */
+    @Transactional(readOnly = true)
+    public Facts readCore(UUID tenantId) {
+        return read(tenantId, false);
+    }
+
+    @Transactional(readOnly = true)
+    public Identity readIdentity(UUID tenantId) {
+        check(tenantId);
+        Map<String, Object> owner = owner(tenantId);
+        return new Identity(owner == null ? null : (UUID) owner.get("id"),
+                owner == null ? null : (String) owner.get("email"), owner == null ? null : (String) owner.get("phone"),
+                stores(tenantId));
+    }
+
+    private void check(UUID tenantId) {
         if (!tenantId.equals(TenantContext.get())) throw new IllegalStateException("tenant context mismatch");
         jdbc.execute(AdminTenantLoop.STATEMENT_TIMEOUT_SQL);
+    }
+
+    private Facts read(UUID tenantId, boolean withOrders30) {
+        check(tenantId);
         Map<String, Object> t = AdminTimings.time("merchants.tenant", () -> jdbc.queryForMap("""
                 SELECT t.is_demo, COALESCE(t.generic_courier_enabled, false) AS generic,
                        EXISTS (SELECT 1 FROM tenant_courier_simulation s WHERE s.tenant_id = t.id) AS simulated,
@@ -71,10 +112,28 @@ public class MerchantFacts {
                                          WHERE pe.tenant_id = t.id AND pe.event_type = et) x) AS last_packing,
                        (SELECT COUNT(*) FROM return_requests r WHERE r.tenant_id = t.id
                            AND r.status IN ('requested', 'approved', 'pickup_booked', 'received', 'refund_pending'))
-                           AS open_requests
+                           AS open_requests,
+                       (SELECT max(o.placed_at) FROM merchant_orders o WHERE o.tenant_id = t.id) AS last_order
                   FROM tenants t WHERE t.id = ?""",
                 ACTIVITY_EVENTS.toArray(new String[0]), PACKING_EVENTS.toArray(new String[0]), tenantId));
 
+        Orders30 orders30 = withOrders30 ? orders30(tenantId) : null;
+        List<String> couriers = AdminTimings.time("merchants.couriers", () -> jdbc.queryForList("""
+                SELECT provider::text FROM courier_accounts WHERE tenant_id = ? AND status = 'active' ORDER BY provider""",
+                String.class, tenantId));
+        List<Store> stores = stores(tenantId);
+        Map<String, Object> owner = owner(tenantId);
+
+        return new Facts(Boolean.TRUE.equals(t.get("is_demo")), Boolean.TRUE.equals(t.get("simulated")),
+                Boolean.TRUE.equals(t.get("generic")), couriers, stores, num(t.get("pieces")),
+                instant((Timestamp) t.get("last_activity")), instant((Timestamp) t.get("last_packing")),
+                instant((Timestamp) t.get("last_order")), orders30, num(t.get("open_requests")),
+                owner == null ? null : (UUID) owner.get("id"),
+                owner == null ? null : (String) owner.get("email"),
+                owner == null ? null : (String) owner.get("phone"));
+    }
+
+    private Orders30 orders30(UUID tenantId) {
         Map<String, Object> o = AdminTimings.time("merchants.orders30", () -> jdbc.queryForMap("""
                 WITH recent AS (
                     SELECT o.id FROM merchant_orders o
@@ -94,28 +153,23 @@ public class MerchantFacts {
                        (SELECT COUNT(*) FROM shipped) AS shipped,
                        (SELECT COUNT(*) FROM shipped s JOIN packed p ON p.order_id = s.id) AS packed""",
                 tenantId, tenantId, tenantId, tenantId, tenantId));
+        return new Orders30(num(o.get("lines")), num(o.get("tracked")), num(o.get("shipped")), num(o.get("packed")));
+    }
 
-        List<String> couriers = jdbc.queryForList("""
-                SELECT provider::text FROM courier_accounts WHERE tenant_id = ? AND status = 'active' ORDER BY provider""",
-                String.class, tenantId);
-        List<Store> stores = jdbc.query("""
-                SELECT shop_domain, status::text AS status, disconnected_at, reconnected_at, disconnect_reason
+    private List<Store> stores(UUID tenantId) {
+        return AdminTimings.time("merchants.stores", () -> jdbc.query("""
+                SELECT id, shop_domain, status::text AS status, disconnected_at, reconnected_at, disconnect_reason
                   FROM stores WHERE tenant_id = ? ORDER BY shop_domain""",
-                (rs, i) -> new Store(rs.getString("shop_domain"), rs.getString("status"),
+                (rs, i) -> new Store(rs.getObject("id", UUID.class), rs.getString("shop_domain"), rs.getString("status"),
                         instant(rs.getTimestamp("disconnected_at")), instant(rs.getTimestamp("reconnected_at")),
-                        rs.getString("disconnect_reason")), tenantId);
-        List<Map<String, Object>> owner = jdbc.queryForList("""
-                SELECT id, email, phone FROM users WHERE tenant_id = ? AND role = 'owner' AND active
-                 ORDER BY created_at, id LIMIT 1""", tenantId);
+                        rs.getString("disconnect_reason")), tenantId));
+    }
 
-        return new Facts(Boolean.TRUE.equals(t.get("is_demo")), Boolean.TRUE.equals(t.get("simulated")),
-                Boolean.TRUE.equals(t.get("generic")), couriers, stores, num(t.get("pieces")),
-                instant((Timestamp) t.get("last_activity")), instant((Timestamp) t.get("last_packing")),
-                num(o.get("lines")), num(o.get("tracked")), num(o.get("shipped")), num(o.get("packed")),
-                num(t.get("open_requests")),
-                owner.isEmpty() ? null : (UUID) owner.get(0).get("id"),
-                owner.isEmpty() ? null : (String) owner.get(0).get("email"),
-                owner.isEmpty() ? null : (String) owner.get(0).get("phone"));
+    private Map<String, Object> owner(UUID tenantId) {
+        List<Map<String, Object>> owner = AdminTimings.time("merchants.owner", () -> jdbc.queryForList("""
+                SELECT id, email, phone FROM users WHERE tenant_id = ? AND role = 'owner' AND active
+                 ORDER BY created_at, id LIMIT 1""", tenantId));
+        return owner.isEmpty() ? null : owner.get(0);
     }
 
     static long num(Object o) {

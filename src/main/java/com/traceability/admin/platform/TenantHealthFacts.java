@@ -43,7 +43,12 @@ public class TenantHealthFacts {
         this.jdbc = jdbc;
     }
 
-    public record DisconnectedStore(String shopDomain, Instant disconnectedAt, long webhooksLastHour) {}
+    /** {@code shopDomain} never leaves the job's memory — the snapshot keeps {@code storeId} only. */
+    public record DisconnectedStore(java.util.UUID storeId, String shopDomain, Instant disconnectedAt, long webhooksLastHour) {
+        public DisconnectedStore(String shopDomain, Instant disconnectedAt, long webhooksLastHour) {
+            this(null, shopDomain, disconnectedAt, webhooksLastHour);
+        }
+    }
 
     public record Facts(long received15m, long processed15m, long received1h, long processed1h, long failed1h,
                         Instant oldestUnprocessedAt, boolean bostaAccount, boolean bostaKeyRejected,
@@ -100,7 +105,7 @@ public class TenantHealthFacts {
         String[] topics = HealthThresholds.AFTER_DISCONNECT_TOPICS.toArray(new String[0]);
         long graceSeconds = HealthThresholds.DISCONNECT_GRACE.toSeconds();
         List<DisconnectedStore> stores = AdminTimings.time("health.disconnected", () -> jdbc.query("""
-                SELECT st.shop_domain, st.disconnected_at,
+                SELECT st.id, st.shop_domain, st.disconnected_at,
                        (SELECT count(*) FROM shopify_webhook_events e
                          WHERE e.shop_domain = st.shop_domain AND NOT (e.topic = ANY (?::text[]))
                            AND e.received_at > GREATEST(now() - interval '1 hour',
@@ -110,7 +115,7 @@ public class TenantHealthFacts {
                   FROM stores st
                  WHERE st.tenant_id = ? AND st.status = 'disconnected'
                  ORDER BY st.shop_domain""",
-                (rs, i) -> new DisconnectedStore(rs.getString("shop_domain"), ts(rs.getTimestamp("disconnected_at")),
+                (rs, i) -> new DisconnectedStore(rs.getObject("id", UUID.class), rs.getString("shop_domain"), ts(rs.getTimestamp("disconnected_at")),
                         rs.getLong("n")),
                 topics, graceSeconds, tenantId));
 

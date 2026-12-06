@@ -5,9 +5,8 @@ import com.traceability.admin.AdminException;
 import com.traceability.admin.AdminLoginService.Client;
 import com.traceability.admin.AdminPrincipal;
 import com.traceability.admin.platform.AdminTenantLoop;
-import com.traceability.admin.platform.AdminTenantLoop.Result;
 import com.traceability.admin.platform.AdminTenantLoop.Tenant;
-import com.traceability.admin.platform.TtlCache;
+import com.traceability.admin.snapshot.TenantSnapshots;
 import com.traceability.admin.stock.StockSyncFacts.Summary;
 import com.traceability.tenancy.TenantContext;
 import org.springframework.stereotype.Service;
@@ -21,8 +20,11 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Super admin A3c — the Stock sync page: one row per merchant (cross-tenant loop, cached 60 s) and a per-merchant
- * drill-down. Read-only; no retry here (A4). One {@code stock_sync_view} audit row per load (counts / tenant id only).
+ * Super admin A3c — the Stock sync page: one row per merchant and a per-merchant drill-down. Read-only; no retry here
+ * (A4). One {@code stock_sync_view} audit row per load (counts / tenant id only). Since A3p the list reads the
+ * background snapshot ({@link TenantSnapshots}, one SELECT): a merchant with no row yet is {@code computing}, one whose
+ * read failed {@code unavailable}, one the snapshot doesn't check (flagged Test account / Ignore in health —
+ * {@code SnapshotTiers}) {@code notChecked}. The drill-down stays a live read of that one merchant.
  */
 @Service
 public class StockSyncService {
@@ -33,15 +35,14 @@ public class StockSyncService {
     private final AdminTenantLoop loop;
     private final StockSyncFacts facts;
     private final AdminAudit audit;
-    private final TtlCache<Snap> cache = new TtlCache<>();
+    private final TenantSnapshots snapshots;
 
-    public StockSyncService(AdminTenantLoop loop, StockSyncFacts facts, AdminAudit audit) {
+    public StockSyncService(AdminTenantLoop loop, StockSyncFacts facts, AdminAudit audit, TenantSnapshots snapshots) {
         this.loop = loop;
         this.facts = facts;
         this.audit = audit;
+        this.snapshots = snapshots;
     }
-
-    record Snap(Instant at, List<Result<Summary>> rows) {}
 
     /** off (sync not on / no store) · red (ambiguous, gave up, held, main warehouse unlinked) · amber · green. */
     static String level(Summary s, Instant now) {
@@ -76,20 +77,34 @@ public class StockSyncService {
     }
 
     private Map<String, Object> listTimed(AdminPrincipal p, Client client) {
-        Snap s = cache.get(() -> new Snap(Instant.now(), loop.forEach(loop.tenants(), "stock", facts::summary)));
+        Map<UUID, TenantSnapshots.Row> snap = com.traceability.admin.platform.AdminTimings.time("stock.snapshot",
+                snapshots::all);
         Instant now = Instant.now();
+        Instant newest = null;
         List<Map<String, Object>> rows = new ArrayList<>();
         int unavailable = 0;
-        for (Result<Summary> r : s.rows()) {
+        for (Tenant t : loop.tenants()) {
+            TenantSnapshots.Row r = snap.get(t.id());
             Map<String, Object> m = new LinkedHashMap<>();
-            m.put("tenantId", r.tenant().id().toString());
-            m.put("name", r.tenant().name());
-            if (r.unavailable()) {
+            m.put("tenantId", t.id().toString());
+            m.put("name", t.name());
+            if (r == null || r.computedAt() == null) {
+                m.put("level", "grey");
+                m.put("computing", true);
+                rows.add(m);
+                continue;
+            }
+            if (newest == null || r.computedAt().isAfter(newest)) newest = r.computedAt();
+            m.put("computedAt", r.computedAt().toString());
+            if (r.stock() == null && r.partial() && !r.failed("stock")) {
+                m.put("level", "grey");
+                m.put("notChecked", true);
+            } else if (r.stock() == null) {
                 unavailable++;
                 m.put("level", "grey");
                 m.put("unavailable", true);
             } else {
-                Summary x = r.value();
+                Summary x = r.stock();
                 m.put("level", level(x, now));
                 m.put("syncEnabled", x.syncEnabled());
                 m.put("storeStatus", x.storeStatus());
@@ -111,7 +126,7 @@ public class StockSyncService {
         }
         rows.sort((a, b) -> Integer.compare(rank((String) b.get("level")), rank((String) a.get("level"))));
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("asOf", s.at().toString());
+        out.put("asOf", (newest == null ? now : newest).toString());
         out.put("merchants", rows);
         Map<String, Object> d = new LinkedHashMap<>();
         d.put("view", "list");

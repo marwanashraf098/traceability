@@ -75,7 +75,8 @@ public class FounderAlerts {
             "failed_jobs", "Many background jobs failed",
             "connections_high", "Database connections high",
             "disconnected_store_webhooks", "Disconnected store still receiving webhooks",
-            "bosta_poll_stale", "Bosta polling stale");
+            "bosta_poll_stale", "Bosta polling stale",
+            "snapshot_stale", "Merchant snapshot stale");
 
     static final Map<String, String> NOTICE_WORDS = Map.of(
             "firing", "FIRING", "still_firing", "STILL FIRING", "resolved", "RESOLVED");
@@ -117,7 +118,7 @@ public class FounderAlerts {
     private int runTimed() {
         PlatformHealthService.Snapshot s = health.fresh();
         Instant now = Instant.now();
-        Evaluation ev = HealthRules.evaluate(s.platform(), s.tenants(), now);
+        Evaluation ev = HealthRules.evaluate(s.platform(), s.tenants(), s.snapshotState(), now);
         Set<UUID> ignored = new HashSet<>();
         Map<UUID, String> names = new HashMap<>();
         for (AdminTenantLoop.Tenant t : s.ignored()) {

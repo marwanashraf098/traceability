@@ -2,6 +2,7 @@ package com.traceability.admin;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.traceability.TestPostgres;
+import com.traceability.admin.snapshot.TenantSnapshots;
 import com.traceability.admin.platform.FounderAlerts;
 import com.traceability.admin.platform.FounderAlertsJob;
 import com.traceability.admin.platform.PlatformHealthService;
@@ -123,6 +124,7 @@ class AdminHealthHttpAppUserTest {
     @MockBean EmailGateway emailGateway;
     @SpyBean TenantHealthFacts facts;
     @SpyBean MailSendLimiter limiter;
+    @Autowired TenantSnapshots snapshots;
 
     @Autowired MockMvc mvc;
     @Autowired FounderAlerts alerts;
@@ -216,6 +218,7 @@ class AdminHealthHttpAppUserTest {
 
     List<Sent> runAndCollect() throws Exception {
         int before = mailCount();
+        snapshots.run(true); // A3p: the tenant rules read the background snapshot
         alerts.run();   // alert digests are sent on the run's own thread
         return mailsSince(before);
     }
@@ -242,6 +245,7 @@ class AdminHealthHttpAppUserTest {
 
     @Test
     void a0_healthPage() throws Exception {
+        snapshots.run(true); // A3p: the page reads the background snapshot
         AdminHttp.Res r = http.get("/admin-api/health", adminCookie, adminIp);
         assertThat(r.status()).as(r.raw()).isEqualTo(200);
         JsonNode b = r.body();
@@ -367,6 +371,7 @@ class AdminHealthHttpAppUserTest {
     @Test
     void a7_rateLimited_notMarked_retriedNextRun() throws Exception {
         stallAgain();
+        snapshots.run(true); // A3p: the tenant rules read the background snapshot
         Mockito.doThrow(new EmailSendException(EmailSendException.Kind.RATE_LIMITED, 429, "rate_limited smtp 429: too many", null))
                 .when(emailGateway).send(anyString(), Mockito.startsWith("[Traced alert]"), anyString());
         assertThat(alerts.run()).isZero();
@@ -390,6 +395,7 @@ class AdminHealthHttpAppUserTest {
 
     @Test
     void a8_sendThrows_jobKeepsRunning() throws Exception {
+        snapshots.run(true); // A3p: the tenant rules read the background snapshot
         pg.update("UPDATE admin_alert_state SET last_notified_at = now() - interval '2 hours 1 minute' "
                 + "WHERE rule_key = 'webhook_stall' AND tenant_id = ?", t.get("stall"));
         Mockito.doThrow(new EmailSendException(EmailSendException.Kind.REFUSED, 550, "refused smtp 550: rejected", null))
@@ -416,6 +422,7 @@ class AdminHealthHttpAppUserTest {
         try {
             pg.update("UPDATE admin_alert_state SET last_notified_at = now() - interval '2 hours 1 minute' "
                     + "WHERE rule_key = 'webhook_stall' AND tenant_id = ?", t.get("stall"));
+            snapshots.run(true); // A3p: the tenant rules read the background snapshot
             // The FIRST founder (oldest) fails — the loop must still reach the second.
             Mockito.doThrow(new EmailSendException(EmailSendException.Kind.CONNECTION, null, "connection: timed out", null))
                     .when(emailGateway).send(eq(adminEmail), Mockito.startsWith("[Traced alert]"), anyString());
