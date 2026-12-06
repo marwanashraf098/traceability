@@ -109,6 +109,10 @@ New:
   r1 refresh one (200, audited with tenant id) / all (202 → 429 within 2 min), audit carries no PII; h1 hatch #19
   cached for the second Health load, and no page reads tenant facts; m1 a tenant with no row → "computing" on all three
   pages.
+- `SnapshotErrorTextTest` (pure, 4, approved guard on deviation 2): s1 `shpat_` / `shpca_` tokens, Bearer / Basic
+  credentials, key=value secrets and URL query strings become `[redacted]`; s2 a plain message is unchanged (incl. a
+  bare "?"), null stays null; s3 capped at 300 chars; s4 `TenantSnapshots.strip` scrubs the stored stock summary's
+  message and keeps the error class.
 - Existing A3 tests adapted, setup only (see deviation 8): AdminHealthHttpAppUserTest 10/10,
   AdminMerchantsHttpAppUserTest 8/8, AdminStockSyncHttpAppUserTest 5/5, HealthRulesTest 12/12 unchanged.
 
@@ -126,16 +130,21 @@ New:
 | R8 | "no store, no pieces" checked before activity | SnapshotTiersTest.t2 |
 | R9 | dormant recomputed every run | SnapshotTiersTest.t4 + k1 |
 | R10 | Merchants page drops the snapshot's facts | AdminMerchantsHttpAppUserTest.m1 (e1 alone stays green — it checks the stored row, not the page) |
+| R11 | `SnapshotErrorText.scrub` returns its input | SnapshotErrorTextTest (red; green again once restored) |
 
 ## Deviations / decisions to review
 
 1. **No owner contact or shop domain in the table** (stricter than "no PII": the spec allowed ids only, and shop
    domains / masked contacts aren't ids). They live in `TenantDirectory` (memory). Effect: right after a restart the
    Signups tab's masked contacts / shop domains and the duplicate hints fill in during the first run (a cheap identity
-   read per tenant not due).
+   read per tenant not due). **Approved, with a startup run** — already in place: `AdminSnapshotJob.onApplicationReady`
+   (ApplicationReadyEvent, after Flyway) enqueues one run without blocking startup, and that run fills the directory
+   for every tenant, so Signups isn't empty after a deploy.
 2. **Stock `lastError.message` is stored** — the stored Shopify / gateway error text of the newest failed stock push
    (what A3 already showed, never a customer field). If you want it out of the table, the page would show the class
-   only (or the message read live on the drill-down).
+   only (or the message read live on the drill-down). **Approved with a guard (built):** before it is stored the
+   message goes through `SnapshotErrorText.scrub` — Shopify tokens (`shp??_…`), Bearer / Basic / Token credentials,
+   key=value secrets and URL query strings → `[redacted]`, then capped at 300 chars (`SnapshotErrorTextTest`).
 3. **Flagged tenants (Test account / Ignore in health) get cheap facts only**: no last-30-days packed / barcoded
    numbers ("—", row marked `partial`), Stock sync row "not checked". A3 computed them. Status / flags / pieces / stores
    / couriers / last activity unchanged.
@@ -153,15 +162,21 @@ New:
 
 ## Full suites (2026-12-06)
 
-**Backend** (`mvn -o test`, 3 JVMs): 5,972 tests, 5 failures + 1 error:
+**Backend, first run** (`mvn -o test`, 3 JVMs, alongside other worktrees' suites): 5,972 tests, 5 failures + 1 error:
 - ExchangeBackfillTest — allowed (expected red).
 - ShopifyNativeReturnsMirrorTest.z1 — allowed.
 - **MigrationSmokeTest** (expected 282 files, was 283) and **NotTracedBackfillTest** (expected 227 pending after V56,
-  was 228) — the per-migration count pins; V284 adds one. Bumping them is an assertion change in an existing test,
-  so **not done — needs your OK** (282 → 283, 227 → 228).
+  was 228) — the per-migration count pins; V284 adds one. **Bumped with approval** (282 → 283, 227 → 228; f8e6a6d3).
 - GenericG4bIsolationGoldenTest — the context didn't load after 288 s in the full run; alone: 3/3 green.
 - RlsCoverageTest.analyticsFinances_reflectSeededOrder — red in the full run; alone: 96/96 green. Not on the CLAUDE.md
-  flake list; not touched by A3p (analytics, merchant side). Flagging it rather than calling it a known flake.
+  flake list; not touched by A3p (analytics, merchant side).
+
+**Backend, second run** (after the scrub guard + count bumps, f8e6a6d3; started only once the other worktrees' Maven
+runs had finished): **5,978 tests, 2 failures — ExchangeBackfillTest and ShopifyNativeReturnsMirrorTest.z1 (both
+allowed); everything else green**, including MigrationSmokeTest, NotTracedBackfillTest, GenericG4bIsolationGoldenTest
+and RlsCoverageTest. **RlsCoverageTest.analyticsFinances_reflectSeededOrder: suspected flake** — red once in a full run
+that shared the machine with two other suites, green alone (96/96) and green in this full run. Not added to the CLAUDE.md
+flake list on one sighting; watch it.
 
 **Frontend** (`vitest run`): first run (alongside the backend suite) 2 failures in bazarC1.test.tsx / printJobs.test.tsx
 (files A3p doesn't touch); both green alone, and the whole suite re-run without the backend load: 330 files / 2,750
@@ -171,12 +186,14 @@ tests, all green.
 
 - Migration: `V284__admin_a3p_tenant_snapshot.sql`.
 - New: `admin/snapshot/{SnapshotTiers, TenantSnapshots, TenantDirectory, AdminSnapshotJob, AdminSnapshotController,
-  SnapshotRefreshLimiter}.java`, `admin/platform/AdminTimings.java`; frontend `admin/snapshot.tsx`.
+  SnapshotRefreshLimiter, SnapshotErrorText}.java`, `admin/platform/AdminTimings.java`; frontend `admin/snapshot.tsx`.
 - Changed: `MerchantFacts` (store ids, core / identity reads, last order), `MerchantsService`, `PlatformHealthService`,
   `HealthRules` (+ `snapshot_stale`), `FounderAlerts`, `TenantHealthFacts` (store id), `StockSyncService`,
   `AdminTenantLoop` (timings); frontend `api.ts`, `merchants.tsx`, `health.tsx`, `stock.tsx`, `records.tsx`.
-- Tests: new `SnapshotTiersTest`, `AdminSnapshotHttpAppUserTest`, `AdminA3pPerfHarnessTest` (opt-in); setup-only
-  edits to the three A3 HTTP tests.
+- Tests: new `SnapshotTiersTest`, `AdminSnapshotHttpAppUserTest`, `SnapshotErrorTextTest`, `AdminA3pPerfHarnessTest`
+  (opt-in); setup-only edits to the three A3 HTTP tests; count pins in `MigrationSmokeTest` (283) and
+  `NotTracedBackfillTest` (228), approved.
 - Docs: `docs/runbooks/admin-a3p-rollout.md`, `docs/PROGRESS.md`, `docs/requirements-checklist.md`.
 
-NOT merged. Commits on `admin-a3p`: 5cf40eb4 (step 1), a12d6fc4 (step 2), + test / docs commits.
+Merged to main 2026-12-06 (not deployed yet — `docs/runbooks/admin-a3p-rollout.md`). Commits on `admin-a3p`: 5cf40eb4
+(step 1), a12d6fc4 (step 2), f8e6a6d3 (scrub guard + count pins), + test / docs commits.
