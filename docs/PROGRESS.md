@@ -4,6 +4,22 @@
 
 ## Current state
 
+**Order status follows the waybill (2026-12-06; NO migration; PR open on `fix/order-status-pipeline`, NOT merged /
+deployed). ClickUp 123ru7v3w2k, option (a): no backfill, no new writes to orders.status.**
+- New invariant (CLAUDE.md): orders.status is the warehouse pipeline field only; merchant / admin views read
+  OrderStatusDeriver or the newest live forward leg. One rule `OrderLineFreeze.newestLiveForwardLegMovedSql`.
+- L1 pack_set_aside closes once the newest live forward leg moved (prod read-only count: 339 open → 150 close on read,
+  10 of 12 tenants). L2 print-batch progress: moved / frozen orders count as packed. L3 COD edit → 409
+  `COD_FROZEN_WITH_COURIER` via `isPhysicallyWithCourier` (ANY forward leg moved — stricter than newest-live on the 61
+  rebooks). L4 awaiting-waybill hint excludes Shopify-fulfilled and non-Bosta carriers. L5 admin "Last orders" shows
+  the derived key. Drawer Hold / Cancel hide on the derived status (cancel-pending now hides them too).
+- Orders list `?status=` filter removed (ignored); legacy Java overloads kept @Deprecated, status must be null.
+- Guard `OrderStatusRawReadGuardTest` (58 allowlisted pipeline reads, each with a reason).
+- **Pre-existing reds seen on main 47d38c3e:** `ShopifyNativeReturnsMirrorTest.z1_golden` (order not in the queue
+  before ingest) and, from ~18:00 Cairo 2026-12-06, frontend `bazarC1.test.tsx` "network failure: Checking…" — both fail
+  with main's code; not investigated.
+- **Next:** review + merge the PR, deploy (no migration), watch the set-aside count drop.
+
 **Super admin A3 — merchants list, platform health + founder alerts, Shopify stock sync (2026-12-05; MIGRATIONS
 V282, V283; MERGED + DEPLOYED 2026-12-06 ~01:52 Cairo, main a04a9bd3). ClickUp 123ru7v4683.**
 - Commits: 94e58761 (A3a), 57696a8f (A3b), c26b5288 (A3c), + docs. Full write-up: `REPORT-A3.md`; deploy:

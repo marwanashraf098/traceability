@@ -61,7 +61,8 @@ function stubFetch(initialOrder: OrderDetail, cancelStatus: 200 | 409 = 200) {
     if (url.includes('/cancel') && init?.method === 'POST') {
       cancelCalls.push(url)
       if (cancelStatus === 409) return jsonConflict()
-      order = { ...order, status: 'cancelled' }
+      // Matches the real endpoint: the refetched detail's derived status is the deriver's cancelled branch.
+      order = { ...order, status: 'cancelled', derivedStatus: { ...order.derivedStatus, primaryKey: 'status.cancelled' } }
       return jsonOk({ status: 'cancelled', message: 'Order cancelled', remainingPacked: 0 })
     }
     if (url.includes('/notes')) return jsonOk([])

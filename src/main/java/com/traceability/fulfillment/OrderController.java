@@ -692,13 +692,30 @@ public class OrderController {
 
     // ── list ─────────────────────────────────────────────────────────────────
 
-    /** The list without the G3 carrier filter (every caller before G3). */
+    /**
+     * 2026-12-06 (ClickUp 123ru7v3w2k): the raw {@code ?status=} filter (o.status = ?) is gone — orders.status is the
+     * warehouse pipeline field and never follows the courier, so filtering a merchant list on it was wrong for every
+     * shipped order; no frontend / embedded caller sent it. The Java overloads below keep their leading
+     * {@code status} slot only so existing positional callers compile; anything but null is refused.
+     */
+    private static void requireNoStatusFilter(String status) {
+        if (status != null) {
+            throw new IllegalArgumentException(
+                "the raw order-status list filter was removed — filter with deliveryState / tab instead");
+        }
+    }
+
+    /** The list without the G3 carrier filter (every caller before G3). {@code status} must be null. */
+    // status param removed 2026-12-06 — must be null
+    @Deprecated
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
     public OrderPage list(String status, String deliveryState, String q, String tracking, int page, int size) {
         return list(status, deliveryState, q, tracking, page, size, null, false);
     }
 
-    /** The list without the tabs & filters (every caller before 2026-10-30). */
+    /** The list without the tabs & filters (every caller before 2026-10-30). {@code status} must be null. */
+    // status param removed 2026-12-06 — must be null
+    @Deprecated
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
     public OrderPage list(String status, String deliveryState, String q, String tracking, int page, int size,
                           String carrier, boolean attention) {
@@ -706,18 +723,30 @@ public class OrderController {
             null, null, null, null, null, null, null, false);
     }
 
+    /** The full list with the old leading {@code status} slot (positional callers). {@code status} must be null. */
+    // status param removed 2026-12-06 — must be null
+    @Deprecated
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
+    public OrderPage list(String status, String deliveryState, String q, String tracking, int page, int size,
+                          String carrier, boolean attention, String tab, String traced, String returns,
+                          String courier, String payment, String days, String reason, boolean withCounts) {
+        requireNoStatusFilter(status);
+        return list(deliveryState, q, tracking, page, size, carrier, attention,
+            tab, traced, returns, courier, payment, days, reason, withCounts);
+    }
+
     /**
      * Orders tabs & filters (2026-10-30): {@code tab} (OrderListFilters.TABS), {@code traced}, {@code returns},
      * {@code courier}, {@code payment}, {@code days} (7 | 30 | 90 | all; default 30 once {@code tab} is given — a
      * caller without {@code tab} keeps the all-time list), {@code reason} (a reason group, tab=attention only).
      * days is ignored while searching (q / tracking) and on tab=attention. {@code withCounts=true} adds the tab
-     * counts under the same filters (search ignored), from the SAME alert check. status / deliveryState / carrier /
-     * attention keep working unchanged.
+     * counts under the same filters (search ignored), from the SAME alert check. deliveryState / carrier /
+     * attention keep working unchanged. No {@code status} parameter (removed 2026-12-06 — see
+     * {@link #requireNoStatusFilter}); a {@code ?status=} on the URL is ignored like any unknown parameter.
      */
     @GetMapping
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
     public OrderPage list(
-            @RequestParam(required = false) String status,
             @RequestParam(required = false) String deliveryState,
             @RequestParam(required = false) String q,
             @RequestParam(required = false) String tracking,
@@ -759,10 +788,6 @@ public class OrderController {
         StringBuilder where = new StringBuilder(
             "WHERE o.tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid");
 
-        if (status != null && !status.isBlank()) {
-            where.append(" AND o.status = ?::order_status");
-            params.add(status);
-        }
         // Orders-rebuild pass (a) fix — o.status alone cannot express "in transit" /
         // "delivered" / "returned" for the courier pipeline: the app never writes
         // orders.status to 'with_courier' or 'returned' (confirmed by grep — only

@@ -402,6 +402,12 @@ public class FulfillService {
             "  AND o.on_hold = false " +
             "  AND o.is_self_pickup = false " +
             "  AND latest_shipment.internal_state IS NULL " +
+            // 2026-12-06 (ClickUp 123ru7v3w2k): an order already fulfilled in Shopify, or one Shopify names another
+            // carrier for ('other_known' / 'unknown' — V139), went out without Traced; it is never waiting for a
+            // Bosta waybill. NULL class = no fulfillment and no shipment yet — still waiting.
+            "  AND NOT COALESCE(o.shopify_fulfilled, false) " +
+            "  AND (o.shipping_carrier_class IS NULL OR o.shipping_carrier_class = '" +
+            com.traceability.fulfillment.OrderCarrier.BOSTA + "') " +
             PICKABLE_LOOKBACK_CLAUSE,
             Integer.class, tenantId, lookbackDays);
         return count == null ? 0 : count;
@@ -1316,7 +1322,12 @@ public class FulfillService {
         auditService.record(actorUserId, "hold_order", "order", orderId.toString(), Map.of("reason", reason.strip()));
     }
 
-    /** FR-7.5 — Update COD amount; allowed only while order is pre-pack (new / ready_to_pick). */
+    /**
+     * FR-7.5 — Update COD amount; allowed only while order is pre-pack (new / ready_to_pick) AND its waybill hasn't
+     * moved past 'created' ({@link #isPhysicallyWithCourier} — the Hold / Cancel rule, not a copy). The stored status
+     * stays 'new' for an order packed outside Traced while Bosta already carries it (2026-12-06), so the status alone
+     * let the COD change under the courier → 409 {@link CodFrozenException} (COD_FROZEN_WITH_COURIER).
+     */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void updateCod(UUID orderId, UUID actorUserId, java.math.BigDecimal amount) {
         if (amount == null || amount.compareTo(java.math.BigDecimal.ZERO) <= 0)
@@ -1324,6 +1335,7 @@ public class FulfillService {
         if (amount.compareTo(java.math.BigDecimal.valueOf(30_000)) > 0)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "COD amount cannot exceed 30,000 EGP");
         UUID tenantId = TenantContext.require();
+        if (isPhysicallyWithCourier(orderId, tenantId)) throw new CodFrozenException();
         int updated = jdbc.update(
             "UPDATE merchant_orders SET cod_amount = ? " +
             "WHERE id = ? AND tenant_id = ? AND status IN ('new', 'ready_to_pick')",

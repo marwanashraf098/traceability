@@ -146,18 +146,24 @@ class Day7Test {
         assertThat((List<?>) page2.get("items")).hasSize(1);
     }
 
-    // ── (c) Status filter ─────────────────────────────────────────────────────
+    // ── (c) Status filter — removed 2026-12-06 ─────────────────────────────────
+    // orders.status is the warehouse pipeline field and never follows the courier (ClickUp 123ru7v3w2k), so the raw
+    // ?status= list filter was removed: the parameter is now ignored like any unknown one.
 
     @Test
-    void ordersList_filterByStatus_returnsOnlyMatchingOrders() {
+    void ordersList_statusParam_isIgnored_sameSetAsNoFilter() {
         insertOrder("ORD-F1", "Dan",  "new");
         insertOrder("ORD-F2", "Eve",  "confirmed");
         insertOrder("ORD-F3", "Fred", "confirmed");
 
+        Map<?, ?> unfiltered = getOrders(ownerToken, "");
         Map<?, ?> body = getOrders(ownerToken, "?status=confirmed");
-        assertThat(body.get("total")).isEqualTo(2);
-        List<?> items = (List<?>) body.get("items");
-        items.forEach(i -> assertThat(((Map<?, ?>) i).get("status")).isEqualTo("confirmed"));
+        assertThat(body.get("total")).isEqualTo(unfiltered.get("total")).isEqualTo(3);
+        assertThat(ids(body)).containsExactlyElementsOf(ids(unfiltered));
+    }
+
+    private static List<Object> ids(Map<?, ?> page) {
+        return ((List<?>) page.get("items")).stream().<Object>map(i -> ((Map<?, ?>) i).get("id")).toList();
     }
 
     // ── (d) Text search ───────────────────────────────────────────────────────

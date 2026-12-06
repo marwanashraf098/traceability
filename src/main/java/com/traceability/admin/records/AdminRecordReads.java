@@ -680,18 +680,30 @@ public class AdminRecordReads {
         counts.put("openExceptions", sev);
         m.put("counts", counts);
 
-        m.put("recentOrders", jdbc.query("""
-                SELECT id, number, status::text AS status, placed_at, created_at FROM merchant_orders
+        // 2026-12-06 (ClickUp 123ru7v3w2k): each row's status is the DERIVED key the merchant sees
+        // (OrderStatusDeriver through OrderDetailService.detail — the order view's own path, no second derivation),
+        // never the stored orders.status (it stays 'new' / 'awaiting_pickup' after delivery).
+        List<Map<String, Object>> recent = jdbc.query("""
+                SELECT id, number, placed_at, created_at FROM merchant_orders
                  WHERE tenant_id = ? ORDER BY placed_at DESC NULLS LAST, created_at DESC, id DESC LIMIT 10""",
                 (rs, i) -> {
                     Map<String, Object> o = new LinkedHashMap<>();
                     o.put("id", rs.getObject("id", UUID.class).toString());
                     o.put("number", rs.getString("number"));
-                    o.put("status", rs.getString("status"));
                     o.put("placedAt", iso(rs.getTimestamp("placed_at") != null
                             ? rs.getTimestamp("placed_at") : rs.getTimestamp("created_at")));
                     return o;
-                }, tenant));
+                }, tenant);
+        for (Map<String, Object> o : recent) {
+            try {
+                OrderController.OrderDetail d = detail.detail(UUID.fromString((String) o.get("id")), ALL_KINDS);
+                o.put("status", d.derivedStatus().primaryKey());
+                o.put("statusTone", d.derivedStatus().tone().name().toLowerCase());
+            } catch (ResponseStatusException e) {
+                o.put("status", null);
+            }
+        }
+        m.put("recentOrders", recent);
         return m;
     }
 

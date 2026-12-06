@@ -98,6 +98,25 @@ public final class OrderLineFreeze {
     }
 
     /**
+     * Order status follows the waybill (ClickUp 123ru7v3w2k, 2026-12-06) — THE one definition of "the order's NEWEST
+     * LIVE forward leg has moved past 'created'": the newest forward leg not deleted in Bosta
+     * ({@link com.traceability.fulfillment.OrderStatusDeriver#LIVE_FORWARD_LEG_SQL} — the leg the displayed status
+     * reads), and that leg moved ({@link #legMovedSql}: its live state is past 'created', or its history has a movement
+     * row — a leg cancelled / terminated before it moved never counts). {@code o} = an orders alias. Read by the
+     * set-aside alert and the print-batch progress ({@link PackListRules}) instead of the stored order status, which
+     * never follows the courier (it stays 'new' for an order packed outside Traced).
+     */
+    public static String newestLiveForwardLegMovedSql(String o) {
+        return "EXISTS (SELECT 1 FROM shipments s_nlm WHERE s_nlm.id = (" +
+               "    SELECT id FROM shipments " +
+               "    WHERE order_id = " + o + ".id AND tenant_id = " + o + ".tenant_id AND shipment_leg = 'forward' " +
+               com.traceability.fulfillment.OrderStatusDeriver.LIVE_FORWARD_LEG_SQL +
+               // UUIDv4 is not time-ordered — order by created_at, never id.
+               "    ORDER BY created_at DESC, id DESC LIMIT 1) " +
+               "  AND " + legMovedSql("s_nlm") + ")";
+    }
+
+    /**
      * Schedule-pickup fix (2026-11-04) — THE one definition of "this waybill is still waiting for the courier":
      * {@code s} is the order's newest forward leg, its state is 'created', it never moved, and it wasn't deleted in
      * Bosta. A cancelled / terminated / delivered / moved / older waybill never is. Read by

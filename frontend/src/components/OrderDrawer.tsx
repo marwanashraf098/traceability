@@ -30,6 +30,11 @@ function relativeTime(iso: string, t: TFunction): string {
 
 // ── Current-state card presentation ─────────────────────────────────────────────
 
+/** Derived status keys with nothing left to hold or cancel (delivered — any carrier —, cancelled, returned, lost). */
+const TERMINAL_DERIVED_KEYS = new Set([
+  'status.delivered', 'status.delivered_with_carrier', 'status.cancelled', 'status.returned', 'status.lost',
+])
+
 const STATE_ICON: Record<DerivedTone, typeof CheckCircle2> = {
   SUCCESS: CheckCircle2,
   WARN: AlertTriangle,
@@ -250,8 +255,10 @@ export default function OrderDrawer({
   // The server lists shipments forward first, newest first within each leg — so this is the NEWEST forward leg.
   const forward = order?.shipments.find(s => s.shipmentLeg === 'forward') ?? null
   // Hold and Cancel both hide on the same terminal statuses — there is nothing left to
-  // hold or cancel once an order is delivered/cancelled/returned/lost.
-  const isTerminal = order ? ['delivered', 'cancelled', 'returned', 'lost'].includes(order.status) : false
+  // hold or cancel once an order is delivered/cancelled/returned/lost. Read from the DERIVED status
+  // (OrderStatusDeriver), never the stored order.status: that one stays 'new' / 'awaiting_pickup' after the
+  // courier delivered or returned it (2026-12-06, ClickUp 123ru7v3w2k).
+  const isTerminal = order ? TERMINAL_DERIVED_KEYS.has(order.derivedStatus.primaryKey) : false
   const stateIcoTone = order?.derivedStatus.tone ?? 'NEUTRAL'
   const StateIcon = STATE_ICON[stateIcoTone]
   const stateSub = order

@@ -41,10 +41,14 @@ public final class PackListRules {
 
     /**
      * Open pack_set_aside: the latest deciding outcome is a set-aside, the order is still not packed
-     * and not cancelled, and no manager resolved this set-aside. Needs `o` + {@link #LATEST_PACK_OUTCOME_LATERAL}.
+     * and not cancelled, its newest live forward waybill hasn't moved past 'created'
+     * ({@link OrderLineFreeze#newestLiveForwardLegMovedSql} — an order set aside and then shipped outside Traced
+     * keeps its stored 'new' forever, so the stored status alone kept the alert open after delivery; 2026-12-06),
+     * and no manager resolved this set-aside. Needs `o` + {@link #LATEST_PACK_OUTCOME_LATERAL}.
      */
     public static final String SET_ASIDE_OPEN_SQL =
         "(ps.outcome = 'set_aside' AND " + NOT_YET_PACKED_SQL + " AND NOT " + CANCELLED_SQL +
+        " AND NOT " + OrderLineFreeze.newestLiveForwardLegMovedSql("o") +
         " AND NOT EXISTS (SELECT 1 FROM exception_resolutions er WHERE er.tenant_id = o.tenant_id " +
         "     AND er.exception_type = 'pack_set_aside' AND er.subject_key = " + SET_ASIDE_KEY_SQL + "))";
 
@@ -63,12 +67,15 @@ public final class PackListRules {
 
     /**
      * A printed waybill's state for batch progress: 'cancelled' (any cancelled order, resolved or
-     * not), 'packed', 'set_aside' (open set-aside) or 'waiting' (everything else, incl. being
-     * packed right now). Needs `o`, `s` + {@link #LATEST_PACK_OUTCOME_LATERAL}.
+     * not), 'packed' (packed in Traced — or done without it: its newest live forward waybill moved, or the order
+     * left custody, {@link OrderLineFreeze#frozenSql}; 2026-12-06), 'set_aside' (open set-aside) or 'waiting'
+     * (everything else, incl. being packed right now). Needs `o`, `s` + {@link #LATEST_PACK_OUTCOME_LATERAL}.
      */
     public static final String BATCH_ITEM_STATE_SQL =
         "CASE WHEN " + CANCELLED_SQL + " THEN 'cancelled' " +
         "     WHEN NOT " + NOT_YET_PACKED_SQL + " THEN 'packed' " +
+        "     WHEN " + OrderLineFreeze.newestLiveForwardLegMovedSql("o") + " THEN 'packed' " +
+        "     WHEN " + OrderLineFreeze.frozenSql("o.id", "o.tenant_id") + " THEN 'packed' " +
         "     WHEN " + SET_ASIDE_OPEN_SQL + " THEN 'set_aside' " +
         "     ELSE 'waiting' END";
 }
