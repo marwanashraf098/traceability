@@ -4,9 +4,13 @@
 
 ## Current state
 
-**Super admin A3p — Merchants / Health / Stock sync fast: background snapshot (2026-12-06; MIGRATION V284; BUILT on
-branch `admin-a3p`, MERGED to main 2026-12-06, NOT deployed yet). ClickUp 123ru7v47hm.** Ships alone, before A4a.
+**Super admin A3p — Merchants / Health / Stock sync fast: background snapshot (2026-12-06; MIGRATION V284; MERGED
+(main bd6fd28e) + DEPLOYED 2026-12-06 ~23:44 Cairo). ClickUp 123ru7v47hm.** Ships alone, before A4a.
 - Write-up + before / after numbers: `REPORT-A3P.md`; deploy: `docs/runbooks/admin-a3p-rollout.md`.
+- **Prod checks (2026-12-06, after deploy, run by Marawan):** V284 applied, success; `admin_tenant_snapshot` RLS +
+  FORCE, policy `admin_only` → traced_admin only (+ Supabase `service_role` grants, same as the other admin tables);
+  app_user / anon / authenticated can't read it. First run done 23:46: all 123 tenants, 0 errors (quiet 59 / active 52
+  / dormant 12); no e-mails, phones, tokens or shop domains in `metrics`. Live pages confirmed fast.
 - `admin_tenant_snapshot` (V284, RLS + FORCE, traced_admin only) written ONLY by `admin.snapshot.TenantSnapshots`
   (job `admin-tenant-snapshot`, every 5 min UTC + one at startup; sequential, the A3 readers under runAs + RLS, 5 s per
   read, a failed section = "section:Class" in `error`, no overlap via an in-JVM flag). Tiers in `SnapshotTiers` (pure):
@@ -69,8 +73,14 @@ V282, V283; MERGED + DEPLOYED 2026-12-06 ~01:52 Cairo, main a04a9bd3). ClickUp 1
 - **Still pending:** flag The Snouts (Test account + Ignore in health checks) in the UI, then `ADMIN_ALERTS_ENABLED=true`
   + `docker compose -f deploy/docker-compose.yml up -d --force-recreate app`.
 - **Known follow-ups (admin panel):**
-  - Admin pages slow: Merchants / Health / Stock sync loop per tenant on every page load across 122 tenants. Fix next
-    session (background snapshot).
+  - ~~Admin pages slow~~ — fixed by A3p (background snapshot, deployed 2026-12-06).
+  - A3p snapshot cost on prod: 52 tenants classified **active** and the first full run took ~2 min (the harness assumed
+    ~15 active and a ~4 s normal run). Check whether "activity" counts webhooks arriving for idle stores
+    (`SnapshotTiers` — the 30-day activity / live-integration signal); tighten the active-tier rule if a normal
+    (non-forced) run takes > 60 s (log `admin snapshot timing run … ms=…`).
+  - RlsCoverageTest.analyticsFinances_reflectSeededOrder — suspected flake (1 sighting: red in a full run sharing the
+    machine with two other suites; green alone and in two later full runs). Add to the CLAUDE.md flake list only if
+    it shows again.
   - Founder alert e-mail retries have no backoff when the Resend daily quota is exhausted (retried every 2 min).
   - DemoReseedJob failed once in the last 24 h (seen via hatch #19) — investigate.
   - Merchant-side "needs attention" queries are the heaviest in the DB (mean 0.5–0.9 s, peaks ~2 min) — separate task.

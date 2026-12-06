@@ -10,7 +10,7 @@ One line per requirement · [M] Must / [S] Should / [C] Could · use as the buil
 - [ ] 1.6 [M] Internal super-admin: list/suspend tenants, logged impersonation
   - [x] 1.6a A1a RLS + grant hardening (V259) · [x] 1.6b A1b admin foundation — traced_admin role + admin tables, separate chain on admin.tracedtech.com, password + passkey sign-in, sessions, audit log, CLI enrollment (V267; not deployed) · [x] 1.6c A2a global search (built 2026-12-04 on feat/admin-a2a-search, not merged) — hatch #18 (V269) + indexes V270–V278, masked results, reveal with step-up, audited
   - [x] 1.6d A3 (built 2026-12-05, merged + deployed 2026-12-06) — A3a merchants list + signups / demo leads + founder flags (V282) · A3b platform health + founder alerts (hatch #19 V283, ADMIN_ALERTS_ENABLED default off) · A3c Shopify stock sync, read-only (drift from stored Main reconcile sweeps)
-  - [x] 1.6e A3p (built + merged 2026-12-06, branch admin-a3p; deploy pending) — background tenant snapshot (V284 `admin_tenant_snapshot`, job every 5 min, tiers), Merchants / Health / Stock sync read it (< 100 ms), Refresh now, `snapshot_stale` alert, hatch #19 cached 30 s
+  - [x] 1.6e A3p (built + merged + deployed 2026-12-06, main bd6fd28e) — background tenant snapshot (V284 `admin_tenant_snapshot`, job every 5 min, tiers), Merchants / Health / Stock sync read it (< 100 ms), Refresh now, `snapshot_stale` alert, hatch #19 cached 30 s
 
 ## FR-2 Auth, Users & Permissions
 - [x] 2.1 [M] Email+password login, JWT access (15m) + refresh, logout-everywhere

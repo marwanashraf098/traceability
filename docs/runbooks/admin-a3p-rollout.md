@@ -1,6 +1,10 @@
 # Super admin A3p — Merchants / Health / Stock sync fast (background snapshot)
 
-**Status: MERGED to main 2026-12-06 (with PR #17 merged in first), not deployed yet.** Ships alone, before A4a. ClickUp 123ru7v47hm.
+**Status: MERGED (main bd6fd28e) + DEPLOYED 2026-12-06 ~23:44 Cairo.** Result: V284 applied; RLS + FORCE, policy
+`admin_only` → traced_admin only (+ Supabase `service_role`, as the other admin tables); app_user / anon /
+authenticated can't read it; first run 23:46 — 123 tenants, 0 errors (quiet 59 / active 52 / dormant 12); no
+e-mails, phones, tokens or shop domains in `metrics`; pages fast. Follow-up: 52 active and a ~2 min first run (see
+docs/PROGRESS.md, known follow-ups). Ships alone, before A4a. ClickUp 123ru7v47hm.
 
 The three pages and the founder alerts' per-tenant rules stop looping over every tenant on each load. One recurring
 job (`admin-tenant-snapshot`, every 5 min, UTC) computes each tenant's facts with the SAME A3 readers (under
