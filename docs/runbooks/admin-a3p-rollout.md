@@ -1,6 +1,6 @@
 # Super admin A3p — Merchants / Health / Stock sync fast (background snapshot)
 
-**Status: BUILT on branch `admin-a3p`, not merged.** Ships alone, before A4a. ClickUp 123ru7v47hm.
+**Status: MERGED to main 2026-12-06 (with PR #17 merged in first), not deployed yet.** Ships alone, before A4a. ClickUp 123ru7v47hm.
 
 The three pages and the founder alerts' per-tenant rules stop looping over every tenant on each load. One recurring
 job (`admin-tenant-snapshot`, every 5 min, UTC) computes each tenant's facts with the SAME A3 readers (under
@@ -16,8 +16,8 @@ SELECT. Nothing writes tenant data, nothing calls Shopify or Bosta, no new hatch
 Additive only: one new empty table, no index beyond its PK, no backfill, no lock on a hot table (`lock_timeout 5s`
 on the FK's share lock of `tenants`).
 
-Prod is at V283 (A3). Before merging, fetch and check V284 is still free on origin/main AND on prod (memory: migration
-numbering) — the `fix/stocktake-out-of-scope-reasons` worktree had no migration when this was built.
+Prod is at V283 (A3, checked after the A3 deploy 2026-12-06; PR #17 deployed after it adds no migration). V284 was
+re-checked free on origin/main right before the merge.
 
 ## Before the deploy
 

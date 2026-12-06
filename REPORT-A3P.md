@@ -206,6 +206,10 @@ Checked against PR #17's new rule (orders.status is the pipeline field; admin vi
   AdminStockSync 5, SnapshotErrorText 4, SnapshotTiers 7, HealthRules 12, MigrationSmoke 2, NotTracedBackfill 1,
   AdminEndpointCoverage 6, OrdersTableAccessGuard 3.
 - Migrations: PR #17 adds none; origin/main still ends at V283 — V284 free.
+- Full suites on the merge (c53366bc): **backend 5,988 tests, 2 red — ExchangeBackfillTest and
+  ShopifyNativeReturnsMirrorTest.z1 (both allowed); RlsCoverageTest green.** Frontend 331 files / 2,754 tests: 2 red under
+  the full run — bazarC1.test.tsx "network failure: Checking…" (on the CLAUDE.md known-flake list) and printJobs.test.tsx
+  "Preparing waybills… 98 of 245" (seen under load in the first A3p run too) — both files green on rerun alone (27/27).
 
 ## Files
 
