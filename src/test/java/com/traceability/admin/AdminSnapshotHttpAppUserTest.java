@@ -369,9 +369,12 @@ class AdminSnapshotHttpAppUserTest {
         assertThat(pg.queryForObject("SELECT count(*) FROM admin_alert_state WHERE rule_key = 'snapshot_stale' "
                 + "AND resolved_at IS NULL", Integer.class)).isZero();
 
-        // The stall clears in the data, but busy's row is now 11 min old: busy is unknown → its alert is KEPT, and
+        // The stall clears and the snapshot records it ("no stall") — but before the alert job sees it, busy's row
+        // turns 11 min old. Using that old row would RESOLVE the alert; busy must be unknown instead → alert KEPT, and
         // the snapshot is stale → snapshot_stale fires instead of quietly using old numbers.
         pg.update("UPDATE shopify_webhook_events SET processed_at = now() WHERE tenant_id = ?", busy);
+        snapshots.run(true);
+        assertThat(snapshots.one(busy).health().oldestUnprocessedAt()).isNull();
         pg.update("UPDATE admin_tenant_snapshot SET computed_at = now() - interval '11 minutes' WHERE tenant_id = ?", busy);
         alerts.run();
         assertThat(pg.queryForObject("SELECT resolved_at IS NULL FROM admin_alert_state WHERE rule_key = 'webhook_stall' "
