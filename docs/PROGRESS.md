@@ -4,8 +4,8 @@
 
 ## Current state
 
-**Change card for active subscribers (2026-12-06; MIGRATION V285 (renumbered from V284 — A3p took it); branch `feat/billing-change-card`, NOT merged, NOT
-deployed). STATUS: built + tested; merge in progress.**
+**Change card for active subscribers (2026-12-06; MIGRATION V285 (renumbered from V284 — A3p took it); branch `feat/billing-change-card`, MERGED (main d75b7814),
+NOT deployed). STATUS: merged; deploy with the switch off, then runbook T16.**
 - Decisions (Marawan 2026-12-06): the card check is a **1.00 EGP Kashier session, kept, with a receipt** (no
   manualCapture / VOID / refund); the race fix covers every flow; no spike re-run (fixture = the first-payment session
   shape with amount "1.00", proven live by runbook T16).
