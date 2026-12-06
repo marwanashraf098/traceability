@@ -181,6 +181,7 @@ check or the live-row check turns them red.
 | `KASHIER_RENEWALS_ENABLED` / `TRACED_BILLING_RENEWALS_DRY_RUN` | true / true | = | = | = | = |
 | `TRACED_BILLING_NOTICES_ENABLED` | false | **true** | = | = | = |
 | `TRACED_BILLING_PAY_NOW_ENABLED` | false | **true** | = | = | = |
+| `TRACED_BILLING_CARD_UPDATE_ENABLED` (new) | false | **true** | = | = | = |
 | `TRACED_BILLING_PLAN_CHANGES_ENABLED` / `_DRY_RUN` | false / true | **true / false** | = | = | = |
 | `TRACED_BILLING_UNINSTALL_CANCEL_ENABLED` | false | **true** | = | = | = |
 | `TRACED_ENTITLEMENTS_ENFORCED` / `_DRY_RUN` | false / true | = | = | **true / false** | = |
@@ -445,6 +446,29 @@ SELECT count(*) FROM billing_events WHERE type IN ('trial_ended','moved_to_free_
 
 - **Verify:** `/me` JSON keys in DevTools. `billingNotice`, `planLimitNotice`, `billingTrial` and
   `paidPlansAnnouncement` should appear only as expected.
+
+### T16 — Change card (A, active) [after the Change card deploy]
+Needs `TRACED_BILLING_CARD_UPDATE_ENABLED=true` and a **second** test card (not the card A pays with now). First proof
+of the 1.00 EGP card-check session against Kashier (no spike re-run — the request is the first-payment session with
+amount "1.00").
+- **16.1** Settings › Billing › Payment method shows A's card (brand, •••• last 4, expiry). Change card → the dialog
+  says "We charge EGP 1 to check your card. It isn't refunded." → Continue to Kashier → enter the second test card.
+  - **If "The payment page couldn't be opened"**: same as T8.4 (Kashier 403s, wait and retry). The error shows inside
+    the Payment method card; the `card_update_failed` ledger row carries `http_status` / `kashier_code`. 3 starts per
+    Cairo day, then `CARD_UPDATE_LIMIT`.
+- **16.2** Back on `/billing/return`. **Expect:** "Card updated. Your renewals now use {brand} •••• {last4}." Settings ›
+  Billing shows the new card.
+  - **Expect (DB):** attempt kind `card_verify`, `amount_minor` 100, `succeeded`, `payment_method_id` = the new card. New
+    card `active` with the second card's last 4; the old row `deleted`, `kashier_delete_requested_at` set and — within a
+    minute (BillingTokenDeleteJob) — `kashier_token_deleted_at` set (its token is gone at Kashier). Subscription:
+    `plan_code`, `interval`, `plan_version`, `anchor_at`, `current_period_start / _end` **unchanged**; no
+    `billing_periods` row. A receipt of kind `card_check` for EGP 1 ("Traced · Card check", `[TEST]`) emailed to the
+    oldest owner; Payment history lists "card check".
+- **16.3** `renew-now` for A. **Expect:** the renewal charges the **new** card (the Kashier dashboard's masked card =
+  the second card), `succeeded`, **same anchor** (the next period starts at the old period end).
+- **Verify:** V-SUB, V-ATT, V-PM, V-RECEIPT, V-LEDGER (`card_update_started`, `card_updated` with
+  `replaced_payment_method_id` / brand / last4 — never a token).
+- **Undo:** none needed. A stays active on the second card (T8's X1 can delete it at Kashier as before).
 
 ---
 

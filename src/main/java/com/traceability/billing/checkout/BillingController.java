@@ -35,8 +35,12 @@ public class BillingController {
     private final BillingRenewalService renewals;
     private final BillingRecoverySettings recovery;
 
+    private BillingCardUpdateService cardUpdate;
+
     public BillingController(BillingCheckoutService service, BillingPaymentHistory history,
-                             BillingRenewalService renewals, BillingRecoverySettings recovery) {
+                             BillingRenewalService renewals, BillingRecoverySettings recovery,
+                             BillingCardUpdateService cardUpdate) {
+        this.cardUpdate = cardUpdate;
         this.service = service;
         this.history = history;
         this.renewals = renewals;
@@ -95,6 +99,22 @@ public class BillingController {
     public ResponseEntity<Map<String, Object>> payNowSession(@AuthenticationPrincipal CustomUserDetails principal) {
         if (!recovery.payNowEnabled()) return ResponseEntity.notFound().build();
         BillingCheckoutService.CheckoutResult r = service.recoverySession(principal.userId());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("attemptId", r.attemptId().toString());
+        out.put("redirectUrl", r.redirectUrl());
+        out.put("reused", r.reused());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(out);
+    }
+
+    /**
+     * Change card — an ACTIVE subscriber opens Kashier's hosted page for a 1.00 EGP card check (no body). 404 unless
+     * {@code TRACED_BILLING_CARD_UPDATE_ENABLED}. Answers the redirect URL only; the card is saved by the settle path.
+     */
+    @PostMapping("/card")
+    @PreAuthorize("hasRole('OWNER')")
+    public ResponseEntity<Map<String, Object>> changeCard(@AuthenticationPrincipal CustomUserDetails principal) {
+        if (!cardUpdate.settings().enabled()) return ResponseEntity.notFound().build();
+        BillingCheckoutService.CheckoutResult r = cardUpdate.start(principal.userId());
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("attemptId", r.attemptId().toString());
         out.put("redirectUrl", r.redirectUrl());

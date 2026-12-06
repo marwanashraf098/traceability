@@ -4,6 +4,47 @@
 
 ## Current state
 
+**Change card for active subscribers (2026-12-06; MIGRATION V285 (renumbered from V284 — A3p took it); branch `feat/billing-change-card`, NOT merged, NOT
+deployed). STATUS: built + tested; merge in progress.**
+- Decisions (Marawan 2026-12-06): the card check is a **1.00 EGP Kashier session, kept, with a receipt** (no
+  manualCapture / VOID / refund); the race fix covers every flow; no spike re-run (fixture = the first-payment session
+  shape with amount "1.00", proven live by runbook T16).
+- Switch `TRACED_BILLING_CARD_UPDATE_ENABLED` (default false; + `TRACED_BILLING_CARD_UPDATE_DAILY_CAP`, 3), behind
+  BillingRollout like every billing endpoint. Off = POST /billing/card 404 and GET /billing has no `card` / `cardUpdate`.
+- `POST /api/v1/billing/card` (owner, bearer): `BillingCardUpdateService.start` — under the tenant `:billing-checkout`
+  lock: past_due → 409 `CARD_UPDATE_PAST_DUE` (use the past-due panel), not active → `CARD_UPDATE_NOT_ACTIVE`, other
+  mode → `CARD_UPDATE_UNAVAILABLE`, any open attempt (first / renewal / proration / recovery / card_verify) →
+  `PAYMENT_IN_PROGRESS` (an open card check's own still-good page is reused), 3 starts per Cairo day →
+  `CARD_UPDATE_LIMIT` (429). Attempt kind `card_verify`, 100 piastres, no period / plan; NO transaction around
+  `createSession`; ledger `card_update_started` / `card_update_failed`.
+- Settle = a third branch of `BillingActivationService.settle` (`updateCard`): same session read-back (token + agreement
+  only from `getSessionPayment`), PAID + reference + exact amount + card; **HELD** (stays pending, the sweep asks again)
+  while a renewal / proration is pending or failed_ambiguous (`CHARGE_IN_FLIGHT_SQL`, under the same lock as the renewal
+  claim). Old card → `deleted` + `kashier_delete_requested_at`, new card active, attempt `succeeded` with
+  `payment_method_id`, receipt kind `card_check` ("Traced · Card check"), ledger `card_updated`
+  (replaced_payment_method_id, brand, last4 — never a token), token delete after commit. Plan, anchor, period untouched.
+- `BillingTokenDeletion` now skips (HELD, no attempt counted, the sweep retries) a card still named by an open attempt
+  (pending / failed_ambiguous / needs_review) — closes recovery's old gap too.
+- GET /billing `card` {brand, last4, expMonth, expYear, expiringSoon (expires before the next renewal — the
+  card-expiry job's rule)}, `cardUpdate` {available, processing, amountMinor}; checkout/current `kind: card_update` +
+  the new `card`. Payment history lists a succeeded card check ("card check"). Card-expiring email: "Change your card"
+  → `/settings?tab=billing#payment-method` while the switch is on.
+- V285: `card_verify_shape` CHECK (no period / plan / proration columns, amount > 0, a session once past
+  queued / pending / failed), one card check in flight per tenant (partial UNIQUE), pending index for the sweep,
+  receipts kind `card_check`.
+- Frontend: `PaymentMethodCard` (Settings › Billing, `id="payment-method"`, above the plans; active / expiring (amber,
+  primary) / no card / past_due read-only), confirm dialog ("We charge EGP 1 to check your card. It isn't refunded."),
+  errors inside the card; BillingReturn's card_update copy. EN + AR.
+- Tests: `BillingCardUpdateHttpAppUserTest` (15, whole app as app_user; x1 = the card-expiry job sets `can_change_card`
+  only while the switch is on — revert-checked), `KashierCardCheckSessionWireTest`,
+  `BillingChangeCardEmailTest` (receipt "Card check"; card-expiring CTA only with `can_change_card` — both revert-checked),
+  `billingChangeCard.test.tsx` (10). Revert checks all red, then restored: hold removed → r1; skip removed → r2; both
+  removed → r1 (renewal `declined`, store past_due); daily cap → c4; past_due refusal → c1; not-active refusal → c2;
+  controller switch → s1; receipt kind mapping → a1; frontend: dialog skipped → p2, error outside the card → p3,
+  past-due button → p4, no `cardUpdate` gate → p5, return branch → r1 / r2.
+- PortalOrderLeakTest / ShadowOrderLeakTest: `POST /api/v1/billing/card` registered SKIP (approved 2026-12-06).
+- **Next:** deploy with the switch off, then runbook T16 in test mode; S10 switch-on list already updated.
+
 **Super admin A3p — Merchants / Health / Stock sync fast: background snapshot (2026-12-06; MIGRATION V284; MERGED
 (main bd6fd28e) + DEPLOYED 2026-12-06 ~23:44 Cairo). ClickUp 123ru7v47hm.** Ships alone, before A4a.
 - Write-up + before / after numbers: `REPORT-A3P.md`; deploy: `docs/runbooks/admin-a3p-rollout.md`.
@@ -435,7 +476,8 @@ fix 94e0248e (Maven snapshot ranges → pins + enforcer), 443 block 9e72d537. ad
 
 **Kashier billing — S6 closed (2026-12-03). Open follow-ups:**
 - (a) **S10 switch-on list:** `TRACED_BILLING_RENEWALS_DRY_RUN=false`, `TRACED_BILLING_DOWNGRADE_DRY_RUN=false`,
-  `TRACED_BILLING_PAY_NOW_ENABLED=true`, `TRACED_BILLING_NOTICES_ENABLED=true`, `TRACED_ENTITLEMENTS_ENFORCED=true` +
+  `TRACED_BILLING_PAY_NOW_ENABLED=true`, `TRACED_BILLING_CARD_UPDATE_ENABLED=true` (Change card, 2026-12-06; after
+  runbook T16 passes), `TRACED_BILLING_NOTICES_ENABLED=true`, `TRACED_ENTITLEMENTS_ENFORCED=true` +
   `TRACED_ENTITLEMENTS_DRY_RUN=false` (only after reading the prod WOULD BLOCK lines per tenant),
   `TRACED_ENTITLEMENTS_NOTICES_ENABLED=true`, BillingRollout on for all tenants. **Resend on a paid plan** (added
   2026-12-05: the free plan's 100 emails / day ran out during the test-mode E2E run; at go-live every owner notice,
@@ -459,7 +501,15 @@ fix 94e0248e (Maven snapshot ranges → pins + enforcer), 443 block 9e72d537. ad
   - (a) **S10 switch-on:** `TRACED_BILLING_PLAN_CHANGES_ENABLED=true` + `TRACED_BILLING_PLAN_CHANGES_DRY_RUN=false`,
     `TRACED_BILLING_UNINSTALL_CANCEL_ENABLED=true`.
   - (b) Card update while active — deferred; the Kashier tokenization question (save a card without a payment and still
-    get an agreement id for CONTAUTH) is pending.
+    get an agreement id for CONTAUTH) is pending. **Step 0 diagnosis 2026-12-06 (no code):** the docs have no save-only
+    or zero-amount session (amount required; the agreement is born from a PAID session; `manualCapture` + VOID exist
+    but CAPTURE needs Kashier to enable it). Spike E6 (2026-11-30) already proved a 1 EGP save gives a token +
+    agreement that renews by CONTAUTH, even after a refund. The 2026-12-06 test spike (amount 0; 1 EGP + manualCapture)
+    got HTTP 403 `{supportID}` on BOTH calls from the Mac (edge block — IP / rotated test keys / example.com URLs?);
+    0 sessions created, 3rd call unused. `card_verify` kind already exists (V251, no period). Race found:
+    `BillingTokenDeletion` doesn't check open attempts that still point at the old card. Decision needed: 1 EGP kept vs
+    authorize + VOID vs charge-at-next-renewal. **Decided + built 2026-12-06** (branch `feat/billing-change-card`,
+    V285): 1 EGP kept, with a `card_check` receipt — see "Change card" below.
   - (c) No reinstall auto-undo of an uninstall cancel (decided — see below).
   - (d) **S7b next:** keep picker, plan_held, Shopify hold / release.
  Answers to the S7 design questions (Marawan, 2026-12-03): (1) upgrades on yearly are

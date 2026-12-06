@@ -5720,6 +5720,10 @@ export interface BillingOverview {
   trialEnded?: boolean
   /** S8 — a store from before the trial (no subscription yet): unlimited until this date, then Free. */
   beforePaidStart?: { paidStartDate: string }
+  /** Change card — the saved card (present only while card update is on and a card is saved). */
+  card?: { brand?: string; last4?: string; expMonth?: number; expYear?: number; expiringSoon: boolean }
+  /** Change card — present only while TRACED_BILLING_CARD_UPDATE_ENABLED is on. */
+  cardUpdate?: { available: boolean; processing: boolean; amountMinor: number }
 }
 
 export interface BillingUsage {
@@ -5752,8 +5756,10 @@ export interface CheckoutCurrent {
   planCode?: string
   interval?: string
   amountMinor?: number
-  /** S6a: 'recovery' for a "Use another card" payment; absent for a first payment. */
-  kind?: 'recovery'
+  /** S6a: 'recovery' for a "Use another card" payment; 'card_update' for Change card; absent for a first payment. */
+  kind?: 'recovery' | 'card_update'
+  /** Change card: the new card, once saved. */
+  card?: { brand?: string; last4?: string }
 }
 
 export function getBillingOverview() {
@@ -5764,7 +5770,7 @@ export function getBillingOverview() {
 export interface BillingPayment {
   id: string
   date: string
-  kind: 'first' | 'renewal' | 'recovery' | 'proration'
+  kind: 'first' | 'renewal' | 'recovery' | 'proration' | 'card_verify'
   planCode?: string
   interval?: string
   periodFrom?: string
@@ -5823,6 +5829,11 @@ export function payNowSavedCard() {
 /** S6a — "Use another card": a Kashier hosted page for the declined renewal. Refusals → ServerMessageError. */
 export function payNowAnotherCard() {
   return billingPost<{ attemptId: string; redirectUrl: string }>('/billing/pay-now/session')
+}
+
+/** Change card — Kashier's hosted page for a 1.00 EGP card check (active subscribers). Refusals → ServerMessageError. */
+export function startCardUpdate() {
+  return billingPost<{ attemptId: string; redirectUrl: string }>('/billing/card')
 }
 
 // ── Kashier S7a — plan changes (owner only; 404 unless billing AND plan changes are on) ─────────────────────────

@@ -63,6 +63,14 @@ public class BillingCardExpiryJob {
         this.tx = new TransactionTemplate(txm);
     }
 
+    /** Change card — the email's "Change your card" button (optional: a hand-built job has none → old wording). */
+    private com.traceability.billing.checkout.BillingCardUpdateSettings cardUpdate;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setCardUpdate(com.traceability.billing.checkout.BillingCardUpdateSettings cardUpdate) {
+        this.cardUpdate = cardUpdate;
+    }
+
     @Recurring(id = "billing-card-expiry-notice", cron = "30 9 * * *", zoneId = "Africa/Cairo")
     @Job(name = "Kashier billing — saved card expiring notices")
     public void run() {
@@ -130,6 +138,7 @@ public class BillingCardExpiryJob {
         p.put("exp_year", year);
         if (r.get("brand") != null) p.put("card_brand", (String) r.get("brand"));
         if (r.get("last4") != null) p.put("card_last4", (String) r.get("last4"));
+        if (cardUpdate != null && cardUpdate.enabled()) p.put("can_change_card", true);
         YearMonth renewalMonth = YearMonth.from(renewal.atZoneSameInstant(BillingPeriods.CAIRO));
         return notices.queue(tenantId, "card_expiring", r.get("pm_id") + ":" + renewalMonth, mode, p) != null;
     }

@@ -176,6 +176,7 @@ class PortalOrderLeakTest {
         reg("GET /api/v1/billing/payments",             skip("Kashier S5b — the owner's payment history (charge attempts + receipts); owner-only billing, reads no order"));
         reg("POST /api/v1/billing/pay-now",             skip("Kashier S6a — past_due Pay now with the saved card; owner-only billing, reads no order"));
         reg("POST /api/v1/billing/pay-now/session",     skip("Kashier S6a — past_due \"Use another card\" hosted session; owner-only billing, reads no order"));
+        reg("POST /api/v1/billing/card", skip("Change card — 1.00 EGP card-check hosted session; owner-only billing, reads no order"));
         reg("GET /api/v1/billing/plan-change",          skip("Kashier S7a — scheduled change / cancel / last upgrade status; owner-only billing, reads no order"));
         reg("GET /api/v1/billing/plan-change/quote",    skip("Kashier S7a — plan-change quote; owner-only billing, reads no order"));
         reg("POST /api/v1/billing/upgrade",             skip("Kashier S7a — prorated upgrade on the saved card; owner-only billing, reads no order"));

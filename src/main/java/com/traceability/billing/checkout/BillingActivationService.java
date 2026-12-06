@@ -62,7 +62,8 @@ public class BillingActivationService {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> SESSION_OVER = Set.of("FAILED", "EXPIRED", "CANCELLED", "CANCELED");
 
-    public enum Outcome { NOTHING, WAITING, ACTIVATED, NEEDS_REVIEW, DECLINED, EXPIRED, FAILED }
+    /** HELD: a card check that waits for an in-flight renewal / proration (stays pending; the sweep asks again). */
+    public enum Outcome { NOTHING, WAITING, ACTIVATED, NEEDS_REVIEW, DECLINED, EXPIRED, FAILED, HELD }
 
     record Attempt(UUID id, UUID tenantId, String status, String mode, long amountMinor, String currency,
                    String merchantOrderId, String sessionId, OffsetDateTime sessionExpiresAt, String planCode,
@@ -72,8 +73,16 @@ public class BillingActivationService {
             return "recovery".equals(kind);
         }
 
-        /** Ledger event names: a recovery ("Use another card") keeps its own names. */
+        /** Change card: a 1.00 EGP card check that only saves a new card. */
+        boolean cardVerify() {
+            return "card_verify".equals(kind);
+        }
+
+        /** Ledger event names: a recovery ("Use another card") and a card check keep their own names. */
         String event(String firstName) {
+            if (cardVerify()) {
+                return "first_payment_needs_review".equals(firstName) ? "card_update_needs_review" : "card_update_failed";
+            }
             if (!recovery()) return firstName;
             return switch (firstName) {
                 case "checkout_expired" -> "recovery_checkout_expired";
@@ -149,7 +158,7 @@ public class BillingActivationService {
             if (p.amountMinor() == null || p.amountMinor() != a.amountMinor()) fields.add("amount");
             if (p.credentials() == null) fields.add("card");
             if (!fields.isEmpty()) return review(a, fields, source);
-            return a.recovery() ? recover(a, p, source) : activate(a, p, source);
+            return a.cardVerify() ? updateCard(a, p, source) : a.recovery() ? recover(a, p, source) : activate(a, p, source);
         }
 
         boolean over = SESSION_OVER.contains(status) || a.sessionExpiresAt().plus(expiryGrace).isBefore(now);
@@ -359,6 +368,102 @@ public class BillingActivationService {
         return o;
     }
 
+    /**
+     * Change card — the 1.00 EGP card check was paid. ONE transaction (the tenant's billing lock, the attempt FOR
+     * UPDATE):
+     * <ul>
+     *   <li><b>HELD</b> while a renewal or proration of the tenant is claimed or sending ('pending' /
+     *       'failed_ambiguous'): it may be charging the OLD card, so nothing changes — the attempt stays pending and
+     *       the sweep asks again. Swapping now would delete the token that charge is about to use.</li>
+     *   <li>The subscription must still be active / past_due in the attempt's mode (else needs_review).</li>
+     *   <li>The old active card → 'deleted' with {@code kashier_delete_requested_at}; the new card saved through the
+     *       cipher; the attempt succeeded (payment_method_id = the new card); the 'card_check' receipt (savepoint);
+     *       ledger {@code card_updated}. The subscription, its plan, anchor and periods are never touched.</li>
+     * </ul>
+     * After commit the old token's delete at Kashier is enqueued (BillingTokenDeletion waits while an open attempt
+     * still names that card).
+     */
+    private Outcome updateCard(Attempt a, KashierClient.SessionPayment p, String source) {
+        Outcome o = TenantContext.runAs(a.tenantId(), () -> tx.execute(s -> {
+            jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", a.tenantId() + ":billing-checkout");
+            Attempt locked = lockPending(a.id());
+            if (locked == null) return Outcome.NOTHING;
+            if (chargeInFlight(a.tenantId())) return Outcome.HELD;
+            List<Map<String, Object>> subs = jdbc.queryForList(
+                    "SELECT id, state, mode FROM billing_subscriptions WHERE tenant_id = ? FOR UPDATE", a.tenantId());
+            Map<String, Object> sub = subs.isEmpty() ? null : subs.get(0);
+            List<String> fields = new ArrayList<>();
+            if (sub == null || !Set.of("active", "past_due").contains((String) sub.get("state"))) fields.add("not_active");
+            else if (!a.mode().equals(sub.get("mode"))) fields.add("mode");
+            if (!fields.isEmpty()) {
+                markReview(a, fields, source);
+                return Outcome.NEEDS_REVIEW;
+            }
+            UUID subId = (UUID) sub.get("id");
+            UUID oldCard = jdbc.queryForList("""
+                    UPDATE billing_payment_methods
+                       SET status = 'deleted', deleted_at = now(), kashier_delete_requested_at = now()
+                     WHERE tenant_id = ? AND mode = ? AND status = 'active'
+                    RETURNING id
+                    """, UUID.class, a.tenantId(), a.mode()).stream().findFirst().orElse(null);
+            UUID pmId = UUID.randomUUID();
+            String last4 = p.cardLast4() != null && p.cardLast4().matches("[0-9]{4}") ? p.cardLast4() : null;
+            String brand = p.cardBrand() != null && p.cardBrand().length() <= 40 ? p.cardBrand() : null;
+            jdbc.update("""
+                    INSERT INTO billing_payment_methods
+                        (id, tenant_id, mode, card_token_encrypted, agreement_id_encrypted, last4, brand, kashier_session_id,
+                         exp_month, exp_year)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, pmId, a.tenantId(), a.mode(),
+                    cipher.encryptCardToken(a.tenantId(), pmId, a.mode(), p.credentials().cardToken()),
+                    cipher.encryptAgreementId(a.tenantId(), pmId, a.mode(), p.credentials().agreementId()),
+                    last4, brand, a.sessionId(), p.expMonth(), p.expYear());
+            jdbc.update("""
+                    UPDATE billing_charge_attempts
+                       SET status = 'succeeded', kashier_order_id = ?, transaction_id = ?, payment_method_id = ?,
+                           settled_at = now(), settled_by = 'system'
+                     WHERE id = ? AND status = 'pending'
+                    """, p.kashierOrderId(), p.transactionId(), pmId, a.id());
+            // The 1.00 EGP is kept: a 'card_check' receipt, under a savepoint (never blocks the card swap).
+            receipts.issueWithinSettle(s, a.tenantId(), a.id());
+
+            ObjectNode d = JSON.createObjectNode();
+            d.put("attempt_id", a.id().toString());
+            d.put("merchant_order_id", a.merchantOrderId());
+            d.put("amount_minor", a.amountMinor());
+            d.put("mode", a.mode());
+            d.put("source", source);
+            d.put("payment_method_id", pmId.toString());
+            if (oldCard != null) d.put("replaced_payment_method_id", oldCard.toString());
+            if (brand != null) d.put("brand", brand);
+            if (last4 != null) d.put("last4", last4);
+            ledger(a.tenantId(), subId, "card_updated", d);
+            if (oldCard != null) afterCommitDeleteToken(a.tenantId(), oldCard);
+            return Outcome.ACTIVATED;
+        }));
+        if (o == Outcome.ACTIVATED) {
+            log.info("billing card updated tenant={} attempt={} mode={} source={}", a.tenantId(), a.id(), a.mode(), source);
+        } else if (o == Outcome.HELD) {
+            log.info("billing card update held tenant={} attempt={} — a renewal / proration is in flight; asked again later",
+                    a.tenantId(), a.id());
+        }
+        return o;
+    }
+
+    /**
+     * Change card's hold rule (inside the settle transaction, under the tenant's billing lock): a renewal or proration
+     * of the tenant is claimed or sending — it names the card it will charge, so that card must stay.
+     */
+    static final String CHARGE_IN_FLIGHT_SQL = """
+            SELECT EXISTS (SELECT 1 FROM billing_charge_attempts
+                            WHERE tenant_id = ? AND kind IN ('renewal', 'proration')
+                              AND status IN ('pending', 'failed_ambiguous'))
+            """;
+
+    private boolean chargeInFlight(UUID tenantId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(CHARGE_IN_FLIGHT_SQL, Boolean.class, tenantId));
+    }
+
     private void afterCommitDeleteToken(UUID tenantId, UUID paymentMethodId) {
         if (jobs == null || !TransactionSynchronizationManager.isSynchronizationActive()) return;
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
@@ -388,7 +493,7 @@ public class BillingActivationService {
         }));
         if (!Boolean.TRUE.equals(done)) return Outcome.NOTHING;
         log.warn("billing {} needs review tenant={} attempt={} fields={} — left for ops",
-                a.recovery() ? "recovery payment" : "first payment", a.tenantId(), a.id(), fields);
+                a.cardVerify() ? "card update" : a.recovery() ? "recovery payment" : "first payment", a.tenantId(), a.id(), fields);
         return Outcome.NEEDS_REVIEW;
     }
 
@@ -409,13 +514,15 @@ public class BillingActivationService {
                      WHERE id = ? AND status = 'pending'
                     """, status, code, a.id());
             ObjectNode d = details(a, source);
+            if (a.cardVerify()) d.put("outcome", status);
             if (code != null) d.put("code", code);
             fields.forEach(d.putArray("fields")::add);
             ledger(a.tenantId(), null, event, d);
             return true;
         }));
         if (!Boolean.TRUE.equals(done)) return Outcome.NOTHING;
-        log.info("billing first payment {} tenant={} attempt={} source={}", status, a.tenantId(), a.id(), source);
+        log.info("billing {} {} tenant={} attempt={} source={}", a.cardVerify() ? "card update" : "first payment", status,
+                a.tenantId(), a.id(), source);
         return switch (status) {
             case "declined" -> Outcome.DECLINED;
             case "expired" -> Outcome.EXPIRED;
@@ -425,18 +532,21 @@ public class BillingActivationService {
 
     // ── reads / helpers ─────────────────────────────────────────────────────────
 
+    /** The kinds settled here: first payment, "Use another card" (recovery), Change card (card_verify). */
+    static final String KINDS = "('first', 'recovery', 'card_verify')";
+
     private static final String COLUMNS = """
             id, tenant_id, status, mode, amount_minor, currency, merchant_order_id, kashier_session_id,
             session_expires_at, plan_code, interval, plan_version, last_failure_code, created_at, kind, period_id
             """;
 
     private Attempt load(UUID attemptId) {
-        return one("SELECT " + COLUMNS + " FROM billing_charge_attempts WHERE id = ? AND kind IN ('first', 'recovery')", attemptId);
+        return one("SELECT " + COLUMNS + " FROM billing_charge_attempts WHERE id = ? AND kind IN " + KINDS, attemptId);
     }
 
     private Attempt lockPending(UUID attemptId) {
-        return one("SELECT " + COLUMNS + " FROM billing_charge_attempts WHERE id = ? AND kind IN ('first', 'recovery') "
-                + "AND status = 'pending' FOR UPDATE", attemptId);
+        return one("SELECT " + COLUMNS + " FROM billing_charge_attempts WHERE id = ? AND kind IN " + KINDS
+                + " AND status = 'pending' FOR UPDATE", attemptId);
     }
 
     private Attempt one(String sql, UUID attemptId) {

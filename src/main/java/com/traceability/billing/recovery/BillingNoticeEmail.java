@@ -209,6 +209,17 @@ public final class BillingNoticeEmail {
             ar.add(row("التجديد القادم", ReceiptFormat.dateAr(day)));
             en.add(row("Next renewal", ReceiptFormat.dateEn(day)));
         }
+        // Change card: queued while TRACED_BILLING_CARD_UPDATE_ENABLED was on → the button opens the Payment method card.
+        if (p.path("can_change_card").asBoolean(false)) {
+            return new Rendered(subject, page(subject, test,
+                    "بطاقتك المحفوظة ستنتهي قبل التجديد القادم",
+                    "البطاقة التي نجدد بها اشتراكك في Traced ستنتهي صلاحيتها قبل موعد التجديد القادم.",
+                    "غيّر بطاقتك قبل ذلك حتى يتم التجديد بدون مشاكل.", ar,
+                    "Your saved card expires before your next renewal",
+                    "The card we renew your Traced subscription with expires before your next renewal date.",
+                    "Change your card before then so the renewal goes through.", en,
+                    "غيّر بطاقتك", "Change your card", url == null ? null : url + "#payment-method"));
+        }
         return new Rendered(subject, page(subject, test,
                 "بطاقتك المحفوظة ستنتهي قبل التجديد القادم",
                 "البطاقة التي نجدد بها اشتراكك في Traced ستنتهي صلاحيتها قبل موعد التجديد القادم.",
