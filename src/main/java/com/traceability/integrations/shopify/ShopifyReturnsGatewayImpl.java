@@ -96,13 +96,27 @@ class ShopifyReturnsGatewayImpl implements ShopifyReturnsGateway {
             query TracedReturnReasons($after: String) {
               returnReasonDefinitions(first: 250, after: $after, query: "deleted:false") {
                 pageInfo { hasNextPage endCursor }
-                nodes { id handle deleted }
+                nodes { id handle name deleted }
               }
             }
             """;
 
-    /** Catch-all reason handles, best first. */
-    static final List<String> FALLBACK_REASON_HANDLES = List.of("other", "unknown");
+    /**
+     * Catch-all reason, best first (bug 123ru7v47rc, 2026-12-06: marwan-nnrumxdy's "Other" has handle "other-reason",
+     * so "unknown" was sent). Rank 0 = a perfect match (paging may stop there): handle "other" or "other-reason";
+     * rank 1 = a handle starting with "other-" or a name equal to "Other" (any case); rank 2 = handle "unknown".
+     */
+    static final List<String> PERFECT_REASON_HANDLES = List.of("other", "other-reason");
+    static final String LAST_RESORT_REASON_HANDLE = "unknown";
+
+    /** The rank of a reason definition as the catch-all (lower is better), or -1 when it isn't one. */
+    static int fallbackRank(String handle, String name) {
+        String h = handle == null ? "" : handle;
+        if (PERFECT_REASON_HANDLES.contains(h)) return 0;
+        if (h.startsWith("other-") || (name != null && name.strip().equalsIgnoreCase("other"))) return 1;
+        if (LAST_RESORT_REASON_HANDLE.equals(h)) return 2;
+        return -1;
+    }
     static final int REASON_PAGES = 4;
     static final Duration REASON_TTL = Duration.ofHours(24);
     static final Duration NO_REASON_TTL = Duration.ofHours(1);
@@ -166,7 +180,9 @@ class ShopifyReturnsGatewayImpl implements ShopifyReturnsGateway {
     public String fetchFallbackReturnReasonId(String shopDomain, String token) {
         CachedReason c = reasonCache.get(shopDomain);
         if (c != null && Instant.now().isBefore(c.until())) return c.id();
-        Map<String, String> byHandle = new LinkedHashMap<>();
+        // The best candidate so far (lowest rank; on a tie, "other" before "other-reason", else the first seen).
+        String handle = null, id = null;
+        int best = Integer.MAX_VALUE;
         String after = null;
         int seen = 0;
         for (int page = 0; page < REASON_PAGES; page++) {
@@ -176,16 +192,20 @@ class ShopifyReturnsGatewayImpl implements ShopifyReturnsGateway {
             for (JsonNode n : conn.path("nodes")) {
                 seen++;
                 if (n.path("deleted").asBoolean(false)) continue;
-                String h = n.path("handle").asText(""), id = n.path("id").asText("");
-                if (!h.isEmpty() && !id.isEmpty()) byHandle.putIfAbsent(h, id);
+                String h = n.path("handle").asText(""), nid = n.path("id").asText("");
+                if (h.isEmpty() || nid.isEmpty()) continue;
+                int rank = fallbackRank(h, n.path("name").asText(null));
+                if (rank < 0) continue;
+                boolean better = rank < best
+                    || (rank == 0 && best == 0 && "other".equals(h) && !"other".equals(handle));
+                if (better) { best = rank; handle = h; id = nid; }
             }
-            if (FALLBACK_REASON_HANDLES.stream().anyMatch(byHandle::containsKey)) break;
+            // Stop early only on a perfect match; "unknown" or an "other-*" may still be beaten on a later page.
+            if (best == 0) break;
             if (!conn.path("pageInfo").path("hasNextPage").asBoolean(false)) break;
             after = conn.path("pageInfo").path("endCursor").asText(null);
             if (after == null) break;
         }
-        String handle = FALLBACK_REASON_HANDLES.stream().filter(byHandle::containsKey).findFirst().orElse(null);
-        String id = handle == null ? null : byHandle.get(handle);
         log.info("Shopify return reason fallback shop={} handle={} definitions_seen={}", shopDomain,
             handle == null ? "none" : handle, seen);
         reasonCache.put(shopDomain, new CachedReason(id, Instant.now().plus(id == null ? NO_REASON_TTL : REASON_TTL)));

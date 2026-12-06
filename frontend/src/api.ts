@@ -4324,6 +4324,10 @@ export interface ShopifySyncState {
   outOfStep?: boolean
   canRetry?: boolean
   canMarkChecked?: boolean
+  /** R2 — why the Shopify return isn't closed / cancelled yet (present only while something blocks it). */
+  endBlockers?: string[]
+  /** R2 — the close / cancel waits for a person: "Try again" re-reads Shopify first (present only when true). */
+  canRetryEnd?: boolean
 }
 
 /** Step 5c — what the X5 progress is derived from (ReturnRequestService.exchangeProgress). */
@@ -4369,7 +4373,7 @@ export function bookExchangeNow(id: string) {
 
 /** S5a — "Try again" on the request's Shopify return (failed / unconfirmed / not synced). */
 export function retryShopifySync(id: string) {
-  return transferCommandRequest<void>(`/return-requests/${id}/shopify-sync/retry`, { method: 'POST' })
+  return transferCommandRequest<{ status?: string } | void>(`/return-requests/${id}/shopify-sync/retry`, { method: 'POST' })
 }
 
 /** S5a — "Check again": run the request's next Shopify step now. */

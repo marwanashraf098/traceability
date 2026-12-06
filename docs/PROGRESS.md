@@ -4,6 +4,38 @@
 
 ## Current state
 
+**Returns → Shopify R2 — a request that ends in Traced ends its Shopify return (2026-12-06; NO migration; branch
+`r2-shopify-return-end`, NOT merged, NOT deployed). Returns without a Shopify exchange line; exchange lines are R4.**
+- **One rule, `ShopifyReturnSyncRules.endBlockers(ctx, items, ret)`** → the reasons the return can't be closed /
+  cancelled yet; R2 has only `item_pending` (an item awaited, or back but ungraded). Used by act() (before the Shopify
+  read and after processing) and by create()'s `request_ended` skip. Later slices plug in here: R3 `refund_not_recorded`,
+  R4 `exchange_fo_open` (R0 fact c: returnClose doesn't refuse while an exchange FO is held). The drawer shows it
+  (`shopifySync.endBlockers`, EN + AR; present only while non-empty).
+- **Gap 1:** "I checked it in Shopify" on needs_review WITH a return re-arms it to `created` (reason cleared,
+  verified_at stamped, event `shopify_sync_rearmed`) — later gradings + the end flow normally; a new mismatch can land
+  it in needs_review again. No return → resolved, as before. Legacy `resolved` + a return (prod before R2) is re-armed
+  by the sweep automatically.
+- **Gap 2:** a stuck close / cancel (failed_ambiguous, needs_review, or failed × 5 — `endStuck` / `endStuckSql`) →
+  drawer `canRetryEnd` → the SAME `POST …/shopify-sync/retry` (no new endpoint): it reads the return from Shopify first
+  (no transaction open) — CLOSED / CANCELED → the action is recorded applied (`found_closed_in_shopify` /
+  `found_cancelled_in_shopify`), nothing sent; else the action restarts (attempts 0) and the job sends it once. Read
+  failed → 409 SHOPIFY_SYNC_UNREACHABLE; return gone → 409 SHOPIFY_SYNC_RETURN_NOT_FOUND (EN + AR). Audit
+  `shopify_return_sync_end_retry`, events `shopify_sync_end_retry` / `_end_found`. Owner / manager only.
+- **Gap 3:** owner switch off or tenant unlisted → Traced still processes and ends returns it ALREADY created (sync,
+  the 2-min sweep job — its tenant list adds tenants with a created / pending / ambiguous return — and the drawer);
+  never creates a new one. `ShopifyReturnSyncScheduler.nudgeInScope` (drawer only) skips the listed check.
+- **Gap 4:** the sweep orders requests whose end waits for a person last; cap 50 per tenant kept.
+- **Bug 123ru7v47rc fixed:** the reason lookup asks for `name`; best = handle other → other-reason → an `other-*` handle
+  or name "Other" → unknown; paging stops early only on a perfect match; only the chosen handle is logged.
+- Tests: ShopifyReturnEndR2Test (17), ShopifyReturnEndR2HttpAppUserTest (4, whole app on app_user),
+  portal.ShopifyReturnEndBlockersTest (4), ReturnCreateReasonWireTest +d4–d6, frontend shopifySyncEndR2 (5) +
+  test-browser/shopifySyncEndR2 (EN/LTR + AR/RTL, Chromium + WebKit). Revert checks R1–R10 backend + frontend all red.
+- Full backend suite 5,981: reds = ExchangeBackfillTest, z1 (123ru7v47tq), GenericG3IsolationGoldenTest (ran
+  23:00–24:00 Cairo; 3/3 green after midnight), IncrementRecoveryTest (Flyway context load under load; 12/12 alone).
+  Frontend 2,759 green; tsc + vite build clean.
+- **After deploy:** check prod requests in needs_review / resolved with a return (the sweep re-arms `resolved`;
+  needs_review waits for "I checked it").
+
 **Change card for active subscribers (2026-12-06; MIGRATION V285 (renumbered from V284 — A3p took it); branch `feat/billing-change-card`, MERGED (main d75b7814),
 NOT deployed). STATUS: merged; deploy with the switch off, then runbook T16.**
 - Decisions (Marawan 2026-12-06): the card check is a **1.00 EGP Kashier session, kept, with a receipt** (no

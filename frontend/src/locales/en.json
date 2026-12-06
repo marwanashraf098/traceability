@@ -2171,6 +2171,12 @@
           "notInShopifyRetry": "It isn't in Shopify — try again",
           "checkAgain": "Check again",
           "markChecked": "I checked it in Shopify",
+          "endBlockers": {
+            "item_pending": "Waiting for items to be graded before closing in Shopify."
+          },
+          "endStuck": "Closing the return in Shopify wasn't confirmed. Try again — Traced checks Shopify first and never sends it twice.",
+          "retryEnd": "Try again",
+          "endAlreadyDone": "Shopify already shows the return as ended — recorded, nothing sent.",
           "started": "Done — Shopify will be updated in a moment.",
           "checkedDone": "Marked as checked.",
           "actionFailed": "Couldn't do that. Try again.",

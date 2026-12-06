@@ -38,6 +38,18 @@ public class ShopifyReturnSyncException extends ApiException {
             "هذا المرتجع موجود بالفعل في شوبيفاي — لا يوجد ما يمكن إعادة محاولته.");
     }
 
+    static ShopifyReturnSyncException shopifyUnreachable() {
+        return new ShopifyReturnSyncException("SHOPIFY_SYNC_UNREACHABLE",
+            "Traced couldn't read this return from Shopify just now, so nothing was sent. Try again in a minute.",
+            "لم يتمكن Traced من قراءة هذا المرتجع من شوبيفاي الآن، لذلك لم يُرسل شيء. حاول مرة أخرى بعد دقيقة.");
+    }
+
+    static ShopifyReturnSyncException returnNotFound() {
+        return new ShopifyReturnSyncException("SHOPIFY_SYNC_RETURN_NOT_FOUND",
+            "Shopify no longer has this return, so nothing was sent. Check the order in Shopify.",
+            "لم يعد هذا المرتجع موجودًا في شوبيفاي، لذلك لم يُرسل شيء. راجع الطلب في شوبيفاي.");
+    }
+
     static ShopifyReturnSyncException changedMeanwhile() {
         return new ShopifyReturnSyncException("SHOPIFY_SYNC_CHANGED",
             "This request's Shopify state changed just now. Refresh and try again.",

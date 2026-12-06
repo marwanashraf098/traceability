@@ -6,6 +6,9 @@ import {
 } from '../../api'
 import { Button, useToast } from '../../components/ui'
 
+/** R2 — end blockers the drawer has copy for (ShopifyReturnSyncRules.endBlockers). */
+const END_BLOCKERS = new Set(['item_pending'])
+
 const REASONS = new Set([
   'pre_connect_order', 'not_a_shopify_order', 'store_not_connected', 'no_permission', 'nothing_to_return',
   'line_not_in_shopify', 'too_many_lines', 'not_fulfilled_in_shopify', 'not_returnable_in_shopify', 'request_ended',
@@ -23,7 +26,7 @@ export default function ShopifySyncState({ detail, onChanged }: {
 }) {
   const { t, i18n } = useTranslation()
   const { toast } = useToast()
-  const [busy, setBusy] = useState<'retry' | 'check' | 'checked' | null>(null)
+  const [busy, setBusy] = useState<'retry' | 'retryEnd' | 'check' | 'checked' | null>(null)
   // A refused action's reason, shown in the row itself (not only in a toast) — never a silent no-op.
   const [refused, setRefused] = useState<string | null>(null)
   const s = detail.shopifySync
@@ -31,14 +34,18 @@ export default function ShopifySyncState({ detail, onChanged }: {
   const k = 'exchangesRefunds.requests.drawer.shopify'
   const reason = s.reason && REASONS.has(s.reason) ? t(`${k}.reasons.${s.reason}`) : null
 
-  async function run(kind: 'retry' | 'check' | 'checked') {
+  async function run(kind: 'retry' | 'retryEnd' | 'check' | 'checked') {
     setBusy(kind)
     setRefused(null)
     try {
-      if (kind === 'retry') await retryShopifySync(detail.id)
-      else if (kind === 'check') await checkShopifySync(detail.id)
+      let message = t(kind === 'checked' ? `${k}.checkedDone` : `${k}.started`)
+      // R2: the same Try again endpoint ends a stuck close / cancel; Shopify may already show it ended.
+      if (kind === 'retry' || kind === 'retryEnd') {
+        const res = await retryShopifySync(detail.id)
+        if (res && res.status === 'already_ended') message = t(`${k}.endAlreadyDone`)
+      } else if (kind === 'check') await checkShopifySync(detail.id)
       else await markShopifySyncChecked(detail.id)
-      toast({ tone: 'success', message: t(kind === 'checked' ? `${k}.checkedDone` : `${k}.started`) })
+      toast({ tone: 'success', message })
       await onChanged()
     } catch (e) {
       const message = e instanceof TransferCommandError
@@ -95,9 +102,13 @@ export default function ShopifySyncState({ detail, onChanged }: {
       {line}
       {s.outOfStep && <p className="text-small text-warning-text" data-testid="shopify-sync-out-of-step">{t(`${k}.outOfStep`)}</p>}
       {s.actionsNeedCheck && <p className="text-small text-warning-text" data-testid="shopify-sync-step-check">{t(`${k}.stepNeedsCheck`)}</p>}
+      {s.canRetryEnd && <p className="text-small text-warning-text" data-testid="shopify-sync-end-stuck">{t(`${k}.endStuck`)}</p>}
+      {(s.endBlockers ?? []).filter(b => END_BLOCKERS.has(b)).map(b => (
+        <p key={b} className="text-small text-muted" data-testid={`shopify-sync-end-blocker-${b}`}>{t(`${k}.endBlockers.${b}`)}</p>
+      ))}
       {link}
       {refused && <p role="alert" className="text-small text-critical" data-testid="shopify-sync-refused">{refused}</p>}
-      {(s.canRetry || s.status === 'failed_ambiguous' || s.canMarkChecked) && (
+      {(s.canRetry || s.canRetryEnd || s.status === 'failed_ambiguous' || s.canMarkChecked) && (
         <div className="flex flex-wrap gap-2">
           {s.status === 'failed_ambiguous' && (
             <Button size="sm" variant="outline" loading={busy === 'check'} disabled={busy != null} onClick={() => run('check')}>
@@ -107,6 +118,11 @@ export default function ShopifySyncState({ detail, onChanged }: {
           {s.canRetry && (
             <Button size="sm" variant="outline" loading={busy === 'retry'} disabled={busy != null} onClick={() => run('retry')}>
               {t(s.status === 'failed_ambiguous' ? `${k}.notInShopifyRetry` : `${k}.retry`)}
+            </Button>
+          )}
+          {s.canRetryEnd && (
+            <Button size="sm" variant="outline" loading={busy === 'retryEnd'} disabled={busy != null} onClick={() => run('retryEnd')}>
+              {t(`${k}.retryEnd`)}
             </Button>
           )}
           {s.canMarkChecked && (

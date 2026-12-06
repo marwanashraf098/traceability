@@ -53,7 +53,8 @@ public class ShopifyReturnSyncController {
 
     /**
      * "Try again" (failed — also after the automatic attempts ran out / not sure it was created / not synced): a fresh
-     * cycle, enqueued right away. A refusal is a coded 409 the drawer shows (never a silent no-op).
+     * cycle, enqueued right away. R2: on a created return whose close / cancel waits for a person, it re-reads the
+     * return in Shopify and either records it already ended or re-arms the end. A refusal is a coded 409 the drawer shows (never a silent no-op).
      */
     @PostMapping("/return-requests/{id}/shopify-sync/retry")
     @PreAuthorize("hasAnyRole('OWNER','MANAGER')")
@@ -61,7 +62,7 @@ public class ShopifyReturnSyncController {
     public Map<String, Object> retry(@PathVariable UUID id, @AuthenticationPrincipal CustomUserDetails principal) {
         UUID tenantId = own(id);
         Map<String, Object> out = sync.retry(tenantId, id, principal == null ? null : principal.userId());
-        scheduler.nudge(tenantId, id);
+        scheduler.nudgeInScope(tenantId, id);
         return out;
     }
 
@@ -71,7 +72,7 @@ public class ShopifyReturnSyncController {
     @ResponseStatus(HttpStatus.ACCEPTED)
     public void check(@PathVariable UUID id) {
         UUID tenantId = own(id);
-        scheduler.nudge(tenantId, id);
+        scheduler.nudgeInScope(tenantId, id);
     }
 
     /** "I checked it in Shopify" — dismisses what waits for a person. */
@@ -81,11 +82,15 @@ public class ShopifyReturnSyncController {
     public void checked(@PathVariable UUID id, @AuthenticationPrincipal CustomUserDetails principal) {
         UUID tenantId = own(id);
         sync.markChecked(tenantId, id, principal.userId());
+        scheduler.nudgeInScope(tenantId, id);   // R2 gap 1: a re-armed request's next step runs now
     }
 
     private UUID own(UUID id) {
         UUID tenantId = TenantContext.require();
-        if (!rollout.listed(tenantId)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        // R2 gap 3: an unlisted tenant reaches these only for a return Traced already created (followed to its end).
+        if (!rollout.listed(tenantId) && !sync.hasShopifyReturn(tenantId, id)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
         // Inside the service's tenant transaction — never a bare read here (RLS: no transaction = no tenant).
         if (!sync.ownedBy(tenantId, id)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         return tenantId;

@@ -120,6 +120,46 @@ public final class ShopifyReturnSyncRules {
      */
     static final java.util.Set<String> END_PENDING_ITEM = java.util.Set.of("awaiting", "arrived");
 
+    /** End blocker: an item is still expected, or back but not graded ({@link #END_PENDING_ITEM}). */
+    public static final String BLOCKER_ITEM_PENDING = "item_pending";
+
+    /**
+     * R2 (2026-12-06) — THE rule for "may this request's Shopify return be closed / cancelled now?": the reasons it
+     * must wait, empty when nothing blocks. A blocked return is still PROCESSED unit by unit; only its end waits.
+     *
+     * <p>Every check is answered from what the caller passes; a check whose input is null is skipped (the pre-read
+     * call passes no {@code ret}; the drawer passes no {@code ctx}). Today the only reason is
+     * {@link #BLOCKER_ITEM_PENDING}. Later slices plug in here — never next to it:
+     * <ul>
+     *   <li>R3 {@code refund_not_recorded}: refunded in Traced but Shopify has no refund for these lines yet (from
+     *       {@code ret}).</li>
+     *   <li>R4 {@code exchange_fo_open}: an exchange fulfillment order of this return is neither fulfilled nor
+     *       undone by a refundCreate CANCEL (from {@code ret}) — Shopify's returnClose does NOT refuse while it is
+     *       held (R0 fact c), so this wait is the only guard.</li>
+     * </ul>
+     */
+    static java.util.List<String> endBlockers(ShopifyReturnSyncService.Ctx ctx,
+                                              java.util.List<ShopifyReturnSyncService.Item> items,
+                                              com.fasterxml.jackson.databind.JsonNode ret) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (items != null && items.stream().anyMatch(i -> END_PENDING_ITEM.contains(i.itemStatus()))) {
+            out.add(BLOCKER_ITEM_PENDING);
+        }
+        return out;
+    }
+
+    /** An end action (close / cancel) waiting for a person: unconfirmed, refused, or out of automatic attempts. */
+    static boolean endStuck(String status, int attempts) {
+        return "failed_ambiguous".equals(status) || "needs_review".equals(status)
+            || ("failed".equals(status) && attempts >= MAX_ATTEMPTS);
+    }
+
+    /** SQL twin of {@link #endStuck} for the shopify_return_actions row aliased {@code a}. */
+    static String endStuckSql(String a) {
+        return "(" + a + ".action IN ('close', 'cancel') AND (" + a + ".status IN ('failed_ambiguous', 'needs_review') " +
+               " OR (" + a + ".status = 'failed' AND " + a + ".attempts >= " + MAX_ATTEMPTS + ")))";
+    }
+
     /** Request statuses after which nothing more happens on the Traced side (refunded / closed / exchanged). */
     static final java.util.Set<String> TERMINAL = java.util.Set.of("refunded", "closed", "exchanged");
 

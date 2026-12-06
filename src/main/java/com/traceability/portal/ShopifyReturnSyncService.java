@@ -170,6 +170,39 @@ public class ShopifyReturnSyncService {
             && !c.merged();
     }
 
+    /**
+     * R2 gap 3 — a request whose Shopify return Traced already created (it has a return GID), or may have created (a
+     * create in flight / unconfirmed), is followed to its end whatever the switch or the rollout list says. Nothing
+     * here ever creates a new return.
+     */
+    static boolean followsExisting(Ctx c) {
+        return c != null && !c.merged() && ShopifyReturnSyncRules.SYNCED_TYPES.contains(c.type())
+            && (c.returnGid() != null || "pending".equals(c.syncStatus()) || "failed_ambiguous".equals(c.syncStatus()));
+    }
+
+    /**
+     * R2 gap 1 — a request a person cleared (needs_review / resolved) with a Shopify return goes back to 'created', so
+     * later gradings and its end flow through the normal sync. The person's check stands for the read-back (stamped
+     * verified when it wasn't): a re-armed request is not bounced straight back by the same mismatch. Anything Shopify
+     * still disagrees with later (return gone, ended in Shopify) lands it in needs_review again.
+     */
+    private boolean rearm(Ctx c, String from, UUID actor) {
+        int n = inTenant(c.tenantId(), () -> jdbc.update(
+            "UPDATE return_requests SET shopify_sync_status = 'created', shopify_sync_reason = NULL, " +
+            "    shopify_sync_verified_at = COALESCE(shopify_sync_verified_at, now()) " +
+            "WHERE id = ? AND tenant_id = ? AND shopify_sync_status = ? AND shopify_return_gid IS NOT NULL",
+            c.requestId(), c.tenantId(), from));
+        if (n == 1) {
+            inTenant(c.tenantId(), () -> {
+                new ReturnRequestLifecycle(jdbc).event(c.tenantId(), c.requestId(), "shopify_sync_rearmed", actor,
+                    eventMeta("from_status", from));
+                return null;
+            });
+            log.info("Shopify return sync: re-armed tenant={} request={} from={}", c.tenantId(), c.requestId(), from);
+        }
+        return n == 1;
+    }
+
     // ── entry point ────────────────────────────────────────────────────────────────────────────
 
     /** The next Shopify step for one request (no-op when nothing is due). Must be called with no transaction open. */
@@ -177,12 +210,21 @@ public class ShopifyReturnSyncService {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("ShopifyReturnSyncService.sync must not run inside a transaction");
         }
-        if (!rollout.listed(tenantId)) return;
         Ctx c = inTenant(tenantId, () -> load(tenantId, requestId));
-        if (!applies(c)) return;
+        if (c == null) return;
+        // R2 gap 3: creating needs the tenant listed AND the feature applying; a return Traced already created (or may
+        // have created) is followed to its end even after the switch went off or the tenant left the list.
+        boolean mayCreate = rollout.listed(tenantId) && applies(c);
+        if (!mayCreate && !followsExisting(c)) return;
         String s = c.syncStatus();
+        if ("resolved".equals(s) && c.returnGid() != null) {
+            if (!rearm(c, "resolved", null)) return;
+            c = inTenant(tenantId, () -> load(tenantId, requestId));
+            if (c == null) return;
+            s = c.syncStatus();
+        }
         if (s == null || ("failed".equals(s) && c.attempts() < ShopifyReturnSyncRules.MAX_ATTEMPTS)) {
-            create(c);
+            if (mayCreate) create(c);
         } else if ("pending".equals(s)) {
             markStuckPending(tenantId, requestId);
         } else if ("failed_ambiguous".equals(s)) {
@@ -200,8 +242,9 @@ public class ShopifyReturnSyncService {
         UUID t = c.tenantId();
         List<Item> items = inTenant(t, () -> items(t, c.requestId()));
         List<Item> coming = items.stream().filter(i -> !"not_coming".equals(i.itemStatus())).toList();
+        // Ended with nothing back and nothing that would hold its end: no Shopify return is needed at all.
         if (ShopifyReturnSyncRules.TERMINAL.contains(c.status()) && items.stream().noneMatch(Item::graded)
-                && items.stream().noneMatch(i -> ShopifyReturnSyncRules.END_PENDING_ITEM.contains(i.itemStatus()))) {
+                && ShopifyReturnSyncRules.endBlockers(c, items, null).isEmpty()) {
             skip(c, "request_ended");
             return;
         }
@@ -542,8 +585,8 @@ public class ShopifyReturnSyncService {
         // awaited or came back ungraded, the return's end is PENDING (no Shopify read, no call) — the grading's
         // sync processes it, then ends it. In Traced's own flow 'exchanged' / refunded / closed leave no such item;
         // this guards any out-of-order arrival of the end before the grading.
-        boolean endPending = items.stream().anyMatch(i -> ShopifyReturnSyncRules.END_PENDING_ITEM.contains(i.itemStatus()));
-        if (toProcess.isEmpty() && endPending) return;
+        // The checks that need no Shopify read (ret = null) — while one blocks and nothing is to process, no call.
+        if (toProcess.isEmpty() && !ShopifyReturnSyncRules.endBlockers(c, items, null).isEmpty()) return;
 
         String token = token(c);
         if (token == null) return;
@@ -583,7 +626,8 @@ public class ShopifyReturnSyncService {
 
         for (Item i : toProcess) processUnit(c, token, i, status, lines, rfo, mainGid);
 
-        if (!terminal || endPending) return;
+        // After the read: every end blocker, including the ones that need Shopify's answer (R3 / R4 plug in there).
+        if (!terminal || !ShopifyReturnSyncRules.endBlockers(c, items, ret).isEmpty()) return;
         // Every graded unit must be settled before the return is ended in Shopify.
         Map<String, Action> now = inTenant(t, () -> actions(t, c.requestId()));
         for (Item i : items) {
@@ -775,7 +819,7 @@ public class ShopifyReturnSyncService {
 
     /** Requests of one tenant with something due (cheap DB reads; Shopify is only called by {@link #sync}). */
     public int sweepTenant(UUID tenantId) {
-        if (!rollout.listed(tenantId)) return 0;
+        boolean listed = rollout.listed(tenantId);
         List<UUID> due = inTenant(tenantId, () -> {
             jdbc.update(
                 "UPDATE shopify_return_actions SET status = 'failed_ambiguous', error = 'no answer recorded (pending too long)', " +
@@ -783,18 +827,25 @@ public class ShopifyReturnSyncService {
                 "  AND attempted_at < now() - make_interval(mins => ?)", tenantId, ShopifyReturnSyncRules.STUCK_PENDING_MINUTES);
             return jdbc.queryForList(
                 "SELECT rr.id FROM return_requests rr JOIN tenants t ON t.id = rr.tenant_id " +
-                "WHERE rr.tenant_id = ? AND t.shopify_returns_sync_enabled AND t.shopify_returns_sync_since IS NOT NULL " +
-                "  AND rr.type IN " + ShopifyReturnSyncRules.SYNCED_TYPES_SQL + " AND rr.decided_at >= t.shopify_returns_sync_since " +
-                "  AND rr.status::text NOT IN ('requested', 'rejected', 'cancelled') " +
+                "WHERE rr.tenant_id = ? AND rr.type IN " + ShopifyReturnSyncRules.SYNCED_TYPES_SQL +
                 "  AND rr.merged_into_request_id IS NULL " +
-                "  AND (rr.shopify_sync_status IS NULL " +
-                "       OR (rr.shopify_sync_status = 'failed' AND rr.shopify_sync_attempts < ?) " +
+                // To create: listed + switched on + decided after switch-on + still to try.
+                "  AND ((? AND t.shopify_returns_sync_enabled AND t.shopify_returns_sync_since IS NOT NULL " +
+                "        AND rr.decided_at >= t.shopify_returns_sync_since " +
+                "        AND rr.status::text NOT IN ('requested', 'rejected', 'cancelled') " +
+                "        AND (rr.shopify_sync_status IS NULL " +
+                "             OR (rr.shopify_sync_status = 'failed' AND rr.shopify_sync_attempts < ?))) " +
+                // R2 gap 3 — returns Traced created (or may have): followed whatever the switch / list says.
                 "       OR rr.shopify_sync_status IN ('pending', 'failed_ambiguous') " +
+                "       OR (rr.shopify_sync_status = 'resolved' AND rr.shopify_return_gid IS NOT NULL) " +
                 "       OR (rr.shopify_sync_status = 'created' AND NOT EXISTS (SELECT 1 FROM shopify_return_actions a " +
                 "            WHERE a.tenant_id = rr.tenant_id AND a.request_id = rr.id AND a.action IN ('close', 'cancel') " +
                 "              AND a.status IN ('applied', 'skipped', 'resolved')))) " +
-                "ORDER BY rr.decided_at, rr.id LIMIT 50",
-                UUID.class, tenantId, ShopifyReturnSyncRules.MAX_ATTEMPTS);
+                // R2 gap 4 — a request whose end waits for a person goes last, so it can't starve newer ones.
+                "ORDER BY EXISTS (SELECT 1 FROM shopify_return_actions sa WHERE sa.tenant_id = rr.tenant_id " +
+                "           AND sa.request_id = rr.id AND " + ShopifyReturnSyncRules.endStuckSql("sa") + "), " +
+                "         rr.decided_at, rr.id LIMIT 50",
+                UUID.class, tenantId, listed, ShopifyReturnSyncRules.MAX_ATTEMPTS);
         });
         int n = 0;
         for (UUID id : due) {
@@ -821,6 +872,11 @@ public class ShopifyReturnSyncService {
         Ctx c = inTenant(tenantId, () -> load(tenantId, requestId));
         if (c == null) throw new org.springframework.web.server.ResponseStatusException(
             org.springframework.http.HttpStatus.NOT_FOUND);
+        // R2 gap 2: a created return whose close / cancel waits for a person — Try again ends it (switch on or off).
+        if ("created".equals(c.syncStatus()) && c.returnGid() != null
+                && inTenant(tenantId, () -> stuckEnds(tenantId, requestId)).size() > 0) {
+            return retryEnd(c, actor);
+        }
         if (!c.enabled() || c.since() == null) throw ShopifyReturnSyncException.switchedOff();
         if (!applies(c)) throw ShopifyReturnSyncException.notApplicable();
         String from = c.syncStatus();
@@ -849,6 +905,78 @@ public class ShopifyReturnSyncService {
         return out;
     }
 
+    /** The request's close / cancel action rows that wait for a person ({@link ShopifyReturnSyncRules#endStuck}). */
+    private List<Action> stuckEnds(UUID tenantId, UUID requestId) {
+        return actions(tenantId, requestId).values().stream()
+            .filter(a -> ("close".equals(a.action()) || "cancel".equals(a.action()))
+                && ShopifyReturnSyncRules.endStuck(a.status(), a.attempts()))
+            .toList();
+    }
+
+    /**
+     * R2 gap 2 — "Try again" on a stuck close / cancel (unconfirmed, refused, or out of automatic attempts). Reads the
+     * return from Shopify FIRST (no transaction open, never a write here): already CLOSED / CANCELED → only recorded
+     * ('applied', found_closed / found_cancelled_in_shopify), nothing is sent; still open → the stuck action starts a
+     * fresh cycle (failed, attempts 0) and the caller enqueues the sync, whose normal claim sends it once. Audited.
+     * Refusals are coded 409s (never a silent no-op).
+     */
+    Map<String, Object> retryEnd(Ctx c, UUID actor) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("retryEnd must not run inside a transaction (it reads Shopify)");
+        }
+        UUID t = c.tenantId();
+        List<Action> stuck = inTenant(t, () -> stuckEnds(t, c.requestId()));
+        if (stuck.isEmpty()) throw ShopifyReturnSyncException.changedMeanwhile();
+        String token = token(c);
+        if (token == null) throw ShopifyReturnSyncException.shopifyUnreachable();
+        JsonNode ret;
+        try {
+            ret = reads.fetchReturn(c.shopDomain(), token, c.returnGid());
+        } catch (RuntimeException e) {
+            log.warn("Shopify return sync: end retry read failed tenant={} request={} cause={}", t, c.requestId(),
+                e.getClass().getSimpleName());
+            throw ShopifyReturnSyncException.shopifyUnreachable();
+        }
+        if (ret == null) throw ShopifyReturnSyncException.returnNotFound();
+        String shopifyStatus = ret.path("status").asText("");
+        boolean ended = "CLOSED".equals(shopifyStatus) || "CANCELED".equals(shopifyStatus);
+        String stuckSql = "WHERE tenant_id = ? AND request_id = ? AND action IN ('close', 'cancel') AND status IN " +
+            "('failed_ambiguous', 'needs_review', 'failed') AND (status <> 'failed' OR attempts >= " +
+            ShopifyReturnSyncRules.MAX_ATTEMPTS + ")";
+        int n = inTenant(t, () -> ended
+            ? jdbc.update("UPDATE shopify_return_actions SET status = 'applied', reason = ?, done_at = now(), " +
+                "updated_at = now() " + stuckSql,
+                "CLOSED".equals(shopifyStatus) ? "found_closed_in_shopify" : "found_cancelled_in_shopify", t, c.requestId())
+            : jdbc.update("UPDATE shopify_return_actions SET status = 'failed', attempts = 0, error = NULL, reason = NULL, " +
+                "updated_at = now() " + stuckSql, t, c.requestId()));
+        if (n == 0) throw ShopifyReturnSyncException.changedMeanwhile();
+        Map<String, Object> meta = new HashMap<>();
+        meta.put("from_status", stuck.get(0).status());
+        meta.put("action", stuck.get(0).action());
+        meta.put("shopify_status", shopifyStatus);
+        String event = ended ? "shopify_sync_end_found" : "shopify_sync_end_retry";
+        inTenant(t, () -> {
+            new ReturnRequestLifecycle(jdbc).event(t, c.requestId(), event, actor, meta);
+            if (audit != null) audit.record(actor, "shopify_return_sync_end_retry", "return_request",
+                c.requestId().toString(), meta);
+            return null;
+        });
+        log.info("Shopify return sync: end retry tenant={} request={} action={} from={} shopify={}", t, c.requestId(),
+            meta.get("action"), meta.get("from_status"), shopifyStatus);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", ended ? "already_ended" : "queued");
+        out.put("fromStatus", meta.get("from_status"));
+        if (ended) out.put("shopifyStatus", shopifyStatus);
+        return out;
+    }
+
+    /** True when the request holds a Shopify return Traced created (R2 gap 3: its drawer actions stay reachable). */
+    public boolean hasShopifyReturn(UUID tenantId, UUID requestId) {
+        return Boolean.TRUE.equals(inTenant(tenantId, () -> jdbc.queryForObject(
+            "SELECT EXISTS (SELECT 1 FROM return_requests WHERE id = ? AND tenant_id = ? AND shopify_return_gid IS NOT NULL)",
+            Boolean.class, requestId, tenantId)));
+    }
+
     private com.traceability.account.AuditService audit;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -862,7 +990,18 @@ public class ShopifyReturnSyncService {
      */
     public void markChecked(UUID tenantId, UUID requestId, UUID actor) {
         int n = inTenant(tenantId, () -> {
-            int a = jdbc.update(
+            // R2 gap 1: with a Shopify return, back to 'created' (later gradings and the end still flow; the person's
+            // check stands for the read-back). Without one (e.g. several returns found) → resolved, as before.
+            int rearmed = jdbc.update(
+                "UPDATE return_requests SET shopify_sync_status = 'created', shopify_sync_reason = NULL, " +
+                "    shopify_sync_verified_at = COALESCE(shopify_sync_verified_at, now()) " +
+                "WHERE id = ? AND tenant_id = ? AND shopify_sync_status = 'needs_review' AND shopify_return_gid IS NOT NULL",
+                requestId, tenantId);
+            if (rearmed == 1) {
+                new ReturnRequestLifecycle(jdbc).event(tenantId, requestId, "shopify_sync_rearmed", actor,
+                    eventMeta("from_status", "needs_review"));
+            }
+            int a = rearmed + jdbc.update(
                 "UPDATE return_requests SET shopify_sync_status = 'resolved' WHERE id = ? AND tenant_id = ? " +
                 "AND shopify_sync_status = 'needs_review'", requestId, tenantId);
             int b = jdbc.update(
@@ -890,7 +1029,6 @@ public class ShopifyReturnSyncService {
      * with nothing ever synced, a request decided before switch-on. Built on the caller's JdbcTemplate / transaction.
      */
     public static Map<String, Object> detailBlock(JdbcTemplate jdbc, UUID tenantId, UUID requestId, boolean listed) {
-        if (!listed) return null;
         List<Map<String, Object>> rows = jdbc.queryForList(
             "SELECT rr.status::text AS status, rr.type, rr.decided_at, rr.shopify_sync_status, rr.shopify_sync_reason, " +
             "       rr.shopify_sync_attempts, rr.shopify_return_name, rr.shopify_return_gid, " +
@@ -902,13 +1040,19 @@ public class ShopifyReturnSyncService {
             "       EXISTS (SELECT 1 FROM shopify_return_actions a JOIN return_request_items i ON i.id = a.request_item_id " +
             "               AND i.tenant_id = a.tenant_id WHERE a.tenant_id = rr.tenant_id AND a.request_id = rr.id " +
             "               AND a.action = 'process' AND a.status = 'applied' " +
-            "               AND NOT (i.item_status = 'done' AND i.arrived_at IS NOT NULL)) AS out_of_step " +
+            "               AND NOT (i.item_status = 'done' AND i.arrived_at IS NOT NULL)) AS out_of_step, " +
+            "       EXISTS (SELECT 1 FROM shopify_return_actions a WHERE a.tenant_id = rr.tenant_id AND a.request_id = rr.id " +
+            "               AND a.action IN ('close', 'cancel') AND a.status IN ('applied', 'skipped', 'resolved')) AS ended, " +
+            "       EXISTS (SELECT 1 FROM shopify_return_actions a WHERE a.tenant_id = rr.tenant_id AND a.request_id = rr.id " +
+            "               AND " + ShopifyReturnSyncRules.endStuckSql("a") + ") AS end_stuck " +
             "FROM return_requests rr JOIN tenants t ON t.id = rr.tenant_id " +
             "LEFT JOIN merchant_orders mo ON mo.id = rr.order_id AND mo.tenant_id = rr.tenant_id " +
             "LEFT JOIN stores st ON st.id = mo.store_id AND st.tenant_id = rr.tenant_id " +
             "WHERE rr.id = ? AND rr.tenant_id = ?", ShopifyReturnSyncRules.MAX_ATTEMPTS, requestId, tenantId);
         if (rows.isEmpty()) return null;
         Map<String, Object> r = rows.get(0);
+        // R2 gap 3: an unlisted tenant sees the block only for a return Traced already created (to follow it to its end).
+        if (!listed && r.get("shopify_return_gid") == null) return null;
         String sync = (String) r.get("shopify_sync_status");
         boolean enabled = Boolean.TRUE.equals(r.get("enabled"));
         Timestamp since = (Timestamp) r.get("since");
@@ -936,6 +1080,16 @@ public class ShopifyReturnSyncService {
             out.put("outOfStep", outOfStep);
             out.put("canRetry", Set.of("failed", "failed_ambiguous", "skipped").contains(sync));
             out.put("canMarkChecked", "needs_review".equals(sync) || needCheck || outOfStep);
+            if ("created".equals(sync) && !Boolean.TRUE.equals(r.get("ended"))) {
+                // R2: why the return isn't closed / cancelled in Shopify yet (present only while something blocks it).
+                List<Item> items = jdbc.query(
+                    "SELECT id, item_status FROM return_request_items WHERE request_id = ? AND tenant_id = ?",
+                    (rs, i) -> new Item(rs.getObject("id", UUID.class), rs.getString("item_status"), false, null, null),
+                    requestId, tenantId);
+                List<String> blockers = ShopifyReturnSyncRules.endBlockers(null, items, null);
+                if (!blockers.isEmpty()) out.put("endBlockers", blockers);
+                if (Boolean.TRUE.equals(r.get("end_stuck"))) out.put("canRetryEnd", true);
+            }
         }
         return out;
     }

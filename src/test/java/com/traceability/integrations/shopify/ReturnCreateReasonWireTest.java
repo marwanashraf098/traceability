@@ -37,6 +37,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   <li>d1 the catch-all reason: "other" before "unknown", deleted ones never, the query asks deleted:false</li>
  *   <li>d2 "unknown" on a later page, read through the cursor</li>
  *   <li>d3 none → null; positive and negative answers cached per shop (no second request)</li>
+ *   <li>d4 (R2, bug 123ru7v47rc) the shop's "Other" has handle "other-reason" → chosen over "unknown"; the query
+ *       asks for the name; only the chosen handle is logged</li>
+ *   <li>d5 "unknown" on page 1 doesn't stop paging; "other-reason" on page 2 wins; a perfect match stops paging</li>
+ *   <li>d6 no perfect handle: a name "Other" (any case) or an "other-*" handle beats "unknown"</li>
  * </ul>
  */
 class ReturnCreateReasonWireTest {
@@ -155,6 +159,56 @@ class ReturnCreateReasonWireTest {
         assertThat(id).isEqualTo("gid://shopify/ReturnReasonDefinition/2");
         assertThat(bodies).hasSize(2);
         assertThat(bodies.get(1).path("variables").path("after").asText()).isEqualTo("c1");
+    }
+
+    private static String named(long id, String handle, String name) {
+        return "{\"id\":\"gid://shopify/ReturnReasonDefinition/" + id + "\",\"handle\":\"" + handle +
+            "\",\"name\":\"" + name + "\",\"deleted\":false}";
+    }
+
+    @Test
+    void d4_otherReasonHandle_beatsUnknown_queryAsksName_logsOnlyHandle() {
+        ListAppender<ILoggingEvent> gw = new ListAppender<>();
+        gw.start();
+        Logger gwLog = (Logger) LoggerFactory.getLogger(ShopifyReturnsGatewayImpl.class);
+        gwLog.addAppender(gw);
+        try {
+            answers.add(page(false, null, named(1, "unknown", "Unknown"), named(2, "other-reason", "Other"),
+                named(3, "size-too-small", "Size was too small")));
+            String id = new ShopifyReturnsGatewayImpl(http(), M).fetchFallbackReturnReasonId("s.myshopify.com", "t");
+            assertThat(id).isEqualTo("gid://shopify/ReturnReasonDefinition/2");
+            assertThat(bodies.get(0).path("query").asText()).contains("name");
+            List<String> lines = gw.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+            assertThat(lines).anySatisfy(l -> assertThat(l).contains("handle=other-reason"));
+            assertThat(String.join("\n", lines)).doesNotContain("Size was too small").doesNotContain("unknown");
+        } finally {
+            gwLog.detachAppender(gw);
+        }
+    }
+
+    @Test
+    void d5_unknownOnPage1_keepsPaging_otherReasonOnPage2_wins_perfectMatchStops() {
+        answers.add(page(true, "c1", named(1, "unknown", "Unknown")));
+        answers.add(page(true, "c2", named(2, "other-reason", "Other")));
+        answers.add(page(false, null, named(3, "other", "Other")));   // never read: page 2 was a perfect match
+        String id = new ShopifyReturnsGatewayImpl(http(), M).fetchFallbackReturnReasonId("s.myshopify.com", "t");
+        assertThat(id).isEqualTo("gid://shopify/ReturnReasonDefinition/2");
+        assertThat(bodies).hasSize(2);
+        assertThat(bodies.get(1).path("variables").path("after").asText()).isEqualTo("c1");
+    }
+
+    @Test
+    void d6_noPerfectHandle_nameOtherOrOtherPrefix_beatsUnknown() {
+        answers.add(page(false, null, named(1, "unknown", "Unknown"), named(2, "misc-1", "OTHER ")));
+        assertThat(new ShopifyReturnsGatewayImpl(http(), M).fetchFallbackReturnReasonId("a.myshopify.com", "t"))
+            .isEqualTo("gid://shopify/ReturnReasonDefinition/2");
+        answers.add(page(false, null, named(3, "unknown", "Unknown"), named(4, "other-stuff", "Something else")));
+        assertThat(new ShopifyReturnsGatewayImpl(http(), M).fetchFallbackReturnReasonId("b.myshopify.com", "t"))
+            .isEqualTo("gid://shopify/ReturnReasonDefinition/4");
+        // On the same page both perfect handles: "other" first.
+        answers.add(page(false, null, named(5, "other-reason", "Other"), named(6, "other", "Other")));
+        assertThat(new ShopifyReturnsGatewayImpl(http(), M).fetchFallbackReturnReasonId("c.myshopify.com", "t"))
+            .isEqualTo("gid://shopify/ReturnReasonDefinition/6");
     }
 
     @Test

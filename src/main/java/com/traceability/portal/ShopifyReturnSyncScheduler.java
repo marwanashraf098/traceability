@@ -38,6 +38,25 @@ public class ShopifyReturnSyncScheduler {
         }
     }
 
+    /**
+     * R2 gap 3 — the drawer's actions on a request already known to be the tenant's and in scope (listed, or holding a
+     * Shopify return Traced created): enqueue after commit whatever the rollout list says. Never from a lifecycle hook —
+     * those keep {@link #nudge} (unlisted tenants: nothing; their existing returns are followed by the sweep).
+     */
+    public void nudgeInScope(UUID tenantId, UUID requestId) {
+        if (tenantId == null || requestId == null) return;
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    enqueue(tenantId, requestId);
+                }
+            });
+        } else {
+            enqueue(tenantId, requestId);
+        }
+    }
+
     private void enqueue(UUID tenantId, UUID requestId) {
         jobScheduler.<ShopifyReturnSyncJob>enqueue(job -> job.sync(requestId, tenantId));
     }
