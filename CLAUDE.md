@@ -951,6 +951,9 @@ The suite runs ~19 min with test classes in 3 parallel Surefire JVMs (`surefire.
 - **No real-clock waits:** don't `Thread.sleep` for a production delay. Make the delay a property / setter whose default is the old value and set it small in the test (precedent: `traced.piece-sync.queued-min-age-seconds` in PieceSyncAppUserTest, `bosta.create-rate-limit-block-seconds` in ReturnPickupBookingTest).
 - **Known flakes** (a red run here is not a regression by itself):
   - ExchangeBackfillTest — expected red, left as it is.
+  - `ShopifyNativeReturnsMirrorTest.z1_golden` — known red on main (order not in the queue before ingest; red on clean main daf92d35 and 47d38c3e), until ClickUp 123ru7v47tq is fixed.
+  - Frontend `bazarC1.test.tsx` "network failure: Checking… keeps the camera closed" — known red on main, time-dependent (from ~18:00 Cairo 2026-12-06), until ClickUp 123ru7v47uh is fixed.
+  - Frontend `analyticsSummary.test.tsx` r2 — fails only under parallel load; green on rerun.
   - GenericG3IsolationGoldenTest can fail between 23:00 and midnight Cairo in the first days after the October clock change — 48 real hours = 1 calendar day then. Test-timing quirk, not a product bug. If it fails in that hour, rerun after midnight; a failure outside that hour is real.
   - BostaPollJobTest.p6 — can flake under load (passes alone); see the follow-up note in docs/PROGRESS.md.
   - `PortalOnDemandLookupTest.e1_twoConcurrentLookups_oneRow` — class-level race (pre-existing since P4c; fix tracked separately): expected SUCCESS, was NOT_FOUND at :567, only when the whole class runs. 2026-11-29: failed on clean origin/main 9f251fac too (whole class, 1 of 2 runs); e1 alone 9/9 green on main and on the S5 branch. 2026-12-03: fails ~1 in 7 when the class runs alone on clean main (3a007bb0), a race since P4c.
