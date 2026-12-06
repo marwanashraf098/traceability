@@ -5,7 +5,7 @@
 ## Current state
 
 **Super admin A3 — merchants list, platform health + founder alerts, Shopify stock sync (2026-12-05; MIGRATIONS
-V282, V283; MERGED to main 2026-12-06, NOT DEPLOYED). ClickUp 123ru7v4683.**
+V282, V283; MERGED + DEPLOYED 2026-12-06 ~01:52 Cairo, main a04a9bd3). ClickUp 123ru7v4683.**
 - Commits: 94e58761 (A3a), 57696a8f (A3b), c26b5288 (A3c), + docs. Full write-up: `REPORT-A3.md`; deploy:
   `docs/runbooks/admin-a3-rollout.md`.
 - **A3a** — Merchants page (activity status, per-tenant numbers, duplicate / junk hints), Signups + Demo leads tabs
@@ -18,8 +18,18 @@ V282, V283; MERGED to main 2026-12-06, NOT DEPLOYED). ClickUp 123ru7v4683.**
 - **A3c** — Stock sync page, read-only: failed / unconfirmed / waiting / gave-up pushes, held reason, locations, and
   drift per SKU from the latest completed Main reconcile sweep (stored — no Shopify call).
 - V281 (returns portal) merged to main first; A3 keeps V282 / V283 (no renumber, approved).
-- **After deploy:** runbook steps — flag The Snouts test + ignore_in_health in the UI, then `ADMIN_ALERTS_ENABLED=true`
-  + recreate app. Check postgres is in pg_read_all_stats (else query ages / statements cover postgres's own sessions).
+- **Prod checks (2026-12-06, after deploy):** V282 / V283 applied, success; hatch #19 owner postgres, SECURITY DEFINER,
+  search_path fixed, EXECUTE only traced_admin (+ Supabase `service_role`, same as hatch #18); app_user / anon /
+  authenticated can't execute; `admin_tenant_flags` + `admin_alert_state` RLS + FORCE, traced_admin only; demo_leads
+  `admin_read` is SELECT / traced_admin only; the `jobrunr` section is populated. Pages work but are slow (below).
+- **Still pending:** flag The Snouts (Test account + Ignore in health checks) in the UI, then `ADMIN_ALERTS_ENABLED=true`
+  + `docker compose -f deploy/docker-compose.yml up -d --force-recreate app`.
+- **Known follow-ups (admin panel):**
+  - Admin pages slow: Merchants / Health / Stock sync loop per tenant on every page load across 122 tenants. Fix next
+    session (background snapshot).
+  - Founder alert e-mail retries have no backoff when the Resend daily quota is exhausted (retried every 2 min).
+  - DemoReseedJob failed once in the last 24 h (seen via hatch #19) — investigate.
+  - Merchant-side "needs attention" queries are the heaviest in the DB (mean 0.5–0.9 s, peaks ~2 min) — separate task.
 - **Founder alert delivery (2026-12-06):** a notice stays pending in `admin_alert_state` (`pending_notice`,
   `notice_sent_to`) until every active founder got it; one digest e-mail per founder per run through `MailSendLimiter`;
   a failed send (EmailSendException) is retried next run, other founders unaffected, the job never throws.

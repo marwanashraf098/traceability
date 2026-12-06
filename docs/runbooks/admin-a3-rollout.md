@@ -1,6 +1,6 @@
 # Super admin A3 — merchants list, platform health + founder alerts, Shopify stock sync
 
-**Status: merged to main 2026-12-06, NOT DEPLOYED.** Read-only panel pages + one recurring alert job. The only
+**Status: DEPLOYED 2026-12-06 ~01:52 Cairo (main a04a9bd3); founder alerts not yet on.** Read-only panel pages + one recurring alert job. The only
 writes A3 adds are to admin-owned tables (`admin_tenant_flags`, `admin_alert_state`) and `admin_audit_log`; nothing
 writes tenant data and nothing calls Shopify or Bosta.
 
@@ -121,3 +121,18 @@ Turn off: `ADMIN_ALERTS_ENABLED=false` + recreate. Open rows stay in `admin_aler
 ## Rollback
 
 Code rollback to the A2b image is safe: V282 / V283 only add objects the old code never reads. Do not drop them by hand.
+
+## Rollout result (2026-12-06)
+
+Deployed ~01:52 Cairo, main a04a9bd3. Prod checks:
+
+- V282 / V283 applied, success.
+- Hatch #19: owner postgres, SECURITY DEFINER, search_path fixed; EXECUTE only traced_admin (+ Supabase `service_role`,
+  same as hatch #18); app_user / anon / authenticated can't execute; the `jobrunr` section is populated.
+- `admin_tenant_flags` + `admin_alert_state`: RLS + FORCE, traced_admin only.
+- demo_leads `admin_read`: SELECT, traced_admin only.
+- Pages work but are slow (Merchants / Health / Stock sync loop per tenant on every load, 122 tenants) — follow-up in
+  docs/PROGRESS.md.
+
+Still pending: flag The Snouts (Test account + Ignore in health checks) in the UI, then turn the founder alerts on
+(section above).
