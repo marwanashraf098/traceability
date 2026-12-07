@@ -1,6 +1,6 @@
 # Super admin A5a — Subscriptions (read-only) + billing health alerts
 
-**Status: BUILT on branch `admin-a5a` (worktree `~/Documents/traceability-a5a`), NOT merged.** To deploy before
+**Status: BUILT on branch `admin-a5a` (worktree `~/Documents/traceability-a5a`), rebased on main fea301a2.** To deploy before
 billing starts on **2026-12-10**. Details, test results and open items: `REPORT-A5A.md`.
 
 A new **Subscriptions** page (replaces the "Soon" item), a **Billing** section on the merchant record, a **Billing**
@@ -23,7 +23,7 @@ only (`KASHIER_MODE`, unset = live). Test-mode leftovers never page anyone after
 
 ## Deploy
 
-App-only `--no-cache` rebuild + nginx restart (reference_prod_deploy). No Flyway change (prod stays at V284).
+App-only `--no-cache` rebuild + nginx restart (reference_prod_deploy). No Flyway change (prod stays at V285).
 
 ## Post-deploy checks
 
@@ -68,8 +68,8 @@ App-only `--no-cache` rebuild + nginx restart (reference_prod_deploy). No Flyway
    - "Paid this month": succeeded live charges (first / renewal / recovery / proration) settled since the 1st, Cairo.
 
 5. **Health shows the Billing tile and section.** Health → a "Billing (Kashier live)" tile and a "Billing" section
-   listing the switches and "N of N merchant(s) checked", and — with prod's renewals in dry run — the line
-   "Renewals in dry run — not charging". Before 10 Dec with no charges: green (or amber if any charge
+   listing the switches and "N of N merchant(s) checked", and — while prod's renewals don't charge — the line
+   "Renewals off — not charging" or "Renewals in dry run — not charging". Before 10 Dec with no charges: green (or amber if any charge
    failed in 7 days). No `billing_*` row in `admin_alert_state` unless something is really wrong:
    ```sql
    SELECT rule_key, tenant_id, first_fired_at, details FROM admin_alert_state
@@ -86,7 +86,8 @@ App-only `--no-cache` rebuild + nginx restart (reference_prod_deploy). No Flyway
 |---|---|---|
 | `billing_webhook_problem` | platform | a Kashier webhook read-back mismatch / not_found / ambiguous in 24 h, or one unverified > 30 min; or no webhook in 24 h while charges reached Kashier |
 | `billing_charge_stuck` | merchant | pending > 30 min after sending (renewal / proration) or > 60 min after opening (first / recovery hosted page); failed_ambiguous > 30 min; any needs_review |
-| `billing_renewal_not_attempted` | merchant | active, running mode, not cancelling, no renewal attempt for the next period 2 h after it was due (10:00 Cairo on the period-end date; :20 UTC after the end for a scheduled change) |
+| `billing_card_check_stuck` ("Card check stuck") | merchant | a Change-card 1 EGP check (`card_verify`) queued / pending / failed_ambiguous > 30 min after it was opened / sent, or needs_review. Never counted as a charge |
+| `billing_renewal_not_attempted` | merchant | only while renewals CHARGE (on + dry run off); active, running mode, not cancelling, no renewal attempt for the next period 2 h after it was due (10:00 Cairo on the period-end date; :20 UTC after the end for a scheduled change) |
 | `billing_downgrade_overdue` | merchant | past_due 75 min after `BillingDowngrade.downgradeAt` (the 03:00 run + the :15 catch-up); numbers carry the job's hold reason |
 | `billing_plan_hold_sync` | merchant | a plan-hold Shopify claim failed_ambiguous, or queued / pending / failed > 1 h (last 7 days) |
 | `billing_notice_failed` | merchant | a billing e-mail (trial reminder 7/3/1, trial ended, payment failed, …) or receipt failed / unknown, or unsent > 30 min (last 3 days) |
@@ -96,12 +97,11 @@ Merchants flagged **Test account** or **Ignore in health checks** are never chec
 without an e-mail. A merchant whose billing facts are older than 10 min is *unknown* for the billing rules only (its
 other alerts are unaffected); a platform billing rule is unknown while any merchant is unknown and it isn't firing.
 
-**Renewals in dry run:** while `TRACED_BILLING_RENEWALS_DRY_RUN` is true (billing's default — the panel reads billing's
-own `BillingRenewalSettings`), `billing_renewal_not_attempted` is NOT checked: no alert, no e-mail, no "renewal
-overdue" flag on Subscriptions. Health › Billing shows the line **"Renewals in dry run — not charging"** instead. Once
-dry run is switched off, the rule is checked as in the table. (With dry run off but `KASHIER_RENEWALS_ENABLED=false`,
-an overdue renewal does fire — nothing charges then.) Paid plans start with checkouts on 10 Dec; the first renewals
-are a month later.
+**Renewals not charging:** the panel reads billing's own `BillingRenewalSettings` (never the raw properties). While
+`KASHIER_RENEWALS_ENABLED=false` or `TRACED_BILLING_RENEWALS_DRY_RUN=true`, `billing_renewal_not_attempted` is NOT
+checked: no alert, no e-mail, no "renewal overdue" flag on Subscriptions. Health › Billing shows **"Renewals off — not
+charging"** (off wins) or **"Renewals in dry run — not charging"**. Once renewals are on and dry run off, the rule is
+checked as in the table. Paid plans start with checkouts on 10 Dec; the first renewals are a month later.
 
 ## Rollback
 

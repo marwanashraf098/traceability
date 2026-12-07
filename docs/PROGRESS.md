@@ -5,7 +5,7 @@
 ## Current state
 
 **Super admin A5a — Subscriptions (read-only) + billing health alerts (2026-12-07; NO MIGRATION; branch `admin-a5a`,
-worktree `~/Documents/traceability-a5a`, NOT merged / NOT committed).** For deploy before billing day 2026-12-10.
+worktree `~/Documents/traceability-a5a`, rebased on main fea301a2).** For deploy before billing day 2026-12-10.
 - Write-up + open decisions: `REPORT-A5A.md`; deploy: `docs/runbooks/admin-a5a-rollout.md`.
 - Package `admin.billing`: `BillingFacts` (read-only, runAs + RLS; never a token / agreement / reference / body — card
   brand + last 4 only), `BillingHealthRules` (7 rules, pure), `SubscriptionsService` + controller (GET only:
@@ -14,8 +14,10 @@ worktree `~/Documents/traceability-a5a`, NOT merged / NOT committed).** For depl
   + `metrics.billingUsage` at tier cadence (`Entitlements.effective` + `PlanUsage`). Allowlist `BillingSnapshotPaths`.
 - `HealthRules.Evaluation.unknownKeys`: a stale billing core keeps only that merchant's billing alerts open.
 - Counters are for the running Kashier mode only. Test-account billing alerts close quietly.
-- Renewals in dry run (billing's own `BillingRenewalSettings.dryRun()`) → the renewal rule is not checked; Health ›
-  Billing shows "Renewals in dry run — not charging" (approved 2026-12-07).
+- Renewals not charging (billing's own `BillingRenewalSettings`: off, or dry run) → the renewal rule is not checked;
+  Health › Billing shows "Renewals off — not charging" / "Renewals in dry run — not charging" (approved 2026-12-07).
+- Change card's stuck card checks (`card_verify`, > 30 min no outcome / needs_review) → `billing_card_check_stuck`
+  "Card check stuck"; a card check is never a charge in tiles / MRR / failed counts (approved 2026-12-07).
 - Flake (2nd sighting, accepted 2026-12-07): frontend `printJobs.test.tsx` "progress 'Preparing waybills… 98 of
   245'" — fails under the full run, green alone.
 R2 merged 2026-12-07 (b965ea3e): Shopify return end fixes + Other-reason fix. Waiting for deploy and live check on marwan-nnrumxdy.

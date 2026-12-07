@@ -15,8 +15,12 @@ final class BillingFixtures {
 
     /** Renewals on; {@code renewalsDryRun} as given (billing's own settings bean, as in the app). */
     static AdminBillingSettings settings(String mode, boolean renewalsDryRun) {
-        return new AdminBillingSettings(mode,
-                new com.traceability.billing.renewal.BillingRenewalSettings(true, renewalsDryRun, 900, 300, 86_400, 3),
+        return settings(mode, true, renewalsDryRun);
+    }
+
+    static AdminBillingSettings settings(String mode, boolean renewalsEnabled, boolean renewalsDryRun) {
+        return new AdminBillingSettings(mode, new com.traceability.billing.renewal.BillingRenewalSettings(
+                renewalsEnabled, renewalsDryRun, 900, 300, 86_400, 3),
                 true, false, 6, true, true, false, false);
     }
 
@@ -49,8 +53,8 @@ final class BillingFixtures {
         String mode = "live", paidMonth, skip, held;
         BillingFacts.Subscription sub;
         long paidLive, paidTest, failed7d, failed1h, reached24h, stuckPending, ambiguous, needsReview, webhooks24h,
-                problems24h, pendingOld, holdProblems, noticesFailed, receiptsFailed;
-        Instant oldestStuck;
+                problems24h, pendingOld, holdProblems, noticesFailed, receiptsFailed, cardChecksStuck;
+        Instant oldestStuck, oldestCardCheck;
         boolean renewalAttempted;
         List<String> kinds = new ArrayList<>();
 
@@ -71,11 +75,13 @@ final class BillingFixtures {
         C holdProblems(long v) { holdProblems = v; return this; }
         C noticesFailed(long n, String... k) { noticesFailed = n; kinds = List.of(k); return this; }
         C receiptsFailed(long v) { receiptsFailed = v; return this; }
+        C cardChecksStuck(long n, Instant oldest) { cardChecksStuck = n; oldestCardCheck = oldest; return this; }
 
         BillingFacts.Core build() {
             return new BillingFacts.Core(at, mode, sub, null, null, paidMonth, paidLive, paidTest, failed7d, failed1h,
                     reached24h, stuckPending, ambiguous, needsReview, oldestStuck, webhooks24h, problems24h, pendingOld,
-                    renewalAttempted, skip, held, holdProblems, noticesFailed, kinds, receiptsFailed);
+                    renewalAttempted, skip, held, holdProblems, noticesFailed, kinds, receiptsFailed, cardChecksStuck,
+                    oldestCardCheck);
         }
     }
 }

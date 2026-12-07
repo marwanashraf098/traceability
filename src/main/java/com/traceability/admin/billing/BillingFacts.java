@@ -94,7 +94,8 @@ public class BillingFacts {
                        long webhooks24h, long webhookProblems24h, long webhooksPendingOld,
                        boolean renewalAttempted, String renewalSkipReason, String downgradeHeldReason,
                        long planHoldProblems, long noticesFailed, List<String> noticeKindsFailed,
-                       long receiptsFailed) {
+                       long receiptsFailed, long cardChecksStuck, Instant oldestCardCheckAt) {
+        /** Charges with no outcome (first / renewal / recovery / proration — never a card check). */
         public long stuck() {
             return stuckPending + ambiguous + needsReview;
         }
@@ -136,7 +137,7 @@ public class BillingFacts {
                    to_char(now() AT TIME ZONE 'Africa/Cairo', 'YYYY-MM') AS paid_month,
                    pd.live AS paid_live, pd.test AS paid_test,
                    ca.failed7d, ca.failed1h, ca.reached24h, ca.stuck_pending, ca.ambiguous, ca.needs_review,
-                   ca.oldest_stuck,
+                   ca.oldest_stuck, cv.card_checks_stuck, cv.oldest_card_check,
                    wh.received24h, wh.problems24h, wh.pending_old,
                    EXISTS (SELECT 1 FROM billing_charge_attempts a
                              JOIN billing_periods p ON p.id = a.period_id AND p.tenant_id = a.tenant_id
@@ -202,6 +203,15 @@ public class BillingFacts {
                      FROM billing_charge_attempts a
                     WHERE a.tenant_id = x.tid AND a.mode = x.mode AND a.kind IN %1$s) ca ON true
               LEFT JOIN LATERAL (
+                   -- Card checks (Change card, kind 'card_verify', V285): never a charge here — only "stuck" (no outcome
+                   -- 30 min after it was opened / sent, or waiting for a person).
+                   SELECT count(*) AS card_checks_stuck, min(COALESCE(a.send_started_at, a.created_at)) AS oldest_card_check
+                     FROM billing_charge_attempts a
+                    WHERE a.tenant_id = x.tid AND a.mode = x.mode AND a.kind = 'card_verify'
+                      AND (a.status = 'needs_review'
+                           OR (a.status IN ('queued','pending','failed_ambiguous')
+                               AND COALESCE(a.send_started_at, a.created_at) < now() - interval '30 minutes'))) cv ON true
+              LEFT JOIN LATERAL (
                    SELECT count(*) FILTER (WHERE w.received_at > now() - interval '24 hours') AS received24h,
                           count(*) FILTER (WHERE w.received_at > now() - interval '24 hours'
                                              AND w.verify_result IN ('mismatch','not_found','ambiguous')) AS problems24h,
@@ -247,7 +257,8 @@ public class BillingFacts {
                 ts(rs, "oldest_stuck"), rs.getLong("received24h"), rs.getLong("problems24h"),
                 rs.getLong("pending_old"), rs.getBoolean("renewal_attempted"), code(rs.getString("skip_reason")),
                 code(rs.getString("held_reason")), rs.getLong("hold_problems"), rs.getLong("notices_failed"),
-                strings(rs.getArray("notice_kinds")), rs.getLong("receipts_failed"));
+                strings(rs.getArray("notice_kinds")), rs.getLong("receipts_failed"), rs.getLong("card_checks_stuck"),
+                ts(rs, "oldest_card_check"));
     }
 
     // ── usage (tier cadence) ─────────────────────────────────────────────────────────────────────────────────────

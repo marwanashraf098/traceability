@@ -42,6 +42,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mockingDetails;
 
 /**
  * Super admin A5a — Subscriptions + billing health, end to end on app_user + RLS (admin pool as traced_admin). Six
@@ -59,7 +60,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   <li>p1 PII / secret guard: no token, agreement id, order reference, transaction id, receipt payment reference or
  *       "billed to", owner e-mail or merchant name in the snapshot or either response; every stored billing key path is
  *       in {@link BillingSnapshotPaths#ALLOWED}.</li>
- *   <li>z1 alerts (last — it adds charges): charge stuck, renewal not attempted, notice failed, webhook read-back problem and the failed-charge
+ *   <li>z1 alerts (last — it adds charges): a stuck card check fires "Card check stuck" (row, e-mail, Health) and
+ *       never counts as a charge; charge stuck, renewal not attempted, notice failed, webhook read-back problem and the failed-charge
  *       spike fire; each resolves when it clears; a merchant flagged Test account has its billing alert closed quietly;
  *       a stale billing core keeps only the billing alert (unknown), never resolves it.</li>
  *   <li>t1 timings: both pages under 500 ms warm (the snapshot is already there).</li>
@@ -105,7 +107,9 @@ class AdminSubscriptionsHttpAppUserTest {
         r.add("traced.watchdog.enabled", () -> "false");
         r.add("traced.admin.alerts.enabled", () -> "true");
         r.add("traced.admin.snapshot.startup-grace-seconds", () -> "0");
-        // Renewals out of dry run, so the renewal rule is checked (dry run on: AdminBillingDryRunHttpAppUserTest).
+        // Renewals charging (on, out of dry run), so the renewal rule is checked. Off / dry run:
+        // AdminBillingRenewalsNotChargingHttpAppUserTest.
+        r.add("traced.billing.renewals.enabled", () -> "true");
         r.add("traced.billing.renewals.dry-run", () -> "false");
         r.add(AdminSettings.HOST, () -> AdminHttp.HOST);
         r.add(AdminSettings.ORIGIN, () -> AdminHttp.ORIGIN);
@@ -231,7 +235,7 @@ class AdminSubscriptionsHttpAppUserTest {
                 c.stuckPending(), c.ambiguous(), c.needsReview(), c.oldestStuckAt(), c.webhooks24h(),
                 c.webhookProblems24h(), c.webhooksPendingOld(), c.renewalAttempted(), c.renewalSkipReason(),
                 c.downgradeHeldReason(), c.planHoldProblems(), c.noticesFailed(), c.noticeKindsFailed(),
-                c.receiptsFailed());
+                c.receiptsFailed(), c.cardChecksStuck(), c.oldestCardCheckAt());
     }
 
     static BillingFacts.Usage noAt(BillingFacts.Usage u) {
@@ -407,7 +411,7 @@ class AdminSubscriptionsHttpAppUserTest {
     }
 
     @Test
-    void z1_alerts_fireResolve_testFlagQuiet_staleUnknown() {
+    void z1_alerts_fireResolve_testFlagQuiet_staleUnknown() throws Exception {
         UUID monthly = t.get("monthly"), trial = t.get("trial"), yearly = t.get("yearly"), failed = t.get("failed");
         UUID stuck = attempt(monthly, "needs_review", "now() - interval '2 hours'", "ORDERREF-MARKER-3", null, null);
         pg.update("""
@@ -419,6 +423,13 @@ class AdminSubscriptionsHttpAppUserTest {
                     kashier_order_id, amount_minor, currency, response_code, verify_result, verified_at, received_at)
                 VALUES (?, 'live', 'SUCCESS', 'TX-MARKER-9', 'ORDERREF-MARKER-9', 'kord-9', 99900, 'EGP', '00', 'mismatch',
                     now() - interval '50 minutes', now() - interval '1 hour') RETURNING id""", UUID.class, monthly);
+        // A Change-card check (1 EGP, kind card_verify) opened 40 min ago with no outcome.
+        UUID cardCheck = UUID.randomUUID();
+        pg.update("INSERT INTO billing_charge_attempts (id, tenant_id, kind, merchant_order_id, amount_minor, mode, status, "
+                + "kashier_session_id, session_url, session_expires_at, created_at) VALUES (?, ?, 'card_verify', "
+                + "'ORDERREF-MARKER-CV', 100, 'live', 'pending', 'SESSION-MARKER-CV', 'https://pay.invalid/SESSION-MARKER-CV', "
+                + "now() - interval '10 minutes', now() - interval '40 minutes')", cardCheck, yearly);
+        int mailsBefore = mockingDetails(emailGateway).getInvocations().size();
         List<UUID> burst = new ArrayList<>();
         for (int i = 0; i < 4; i++) {
             burst.add(attempt(failed, "declined", "now() - interval '10 minutes'", "ORDERREF-MARKER-B" + i, null, "05"));
@@ -431,6 +442,27 @@ class AdminSubscriptionsHttpAppUserTest {
         assertThat(open(BillingHealthRules.RENEWAL_NOT_ATTEMPTED, yearly)).isEqualTo(1);
         assertThat(open(BillingHealthRules.WEBHOOK_PROBLEM, null)).isEqualTo(1);
         assertThat(open(BillingHealthRules.FAILED_SPIKE, null)).isEqualTo(1);
+        // The card check: its own label, never a charge (yearly has no stuck charge; failed counts unchanged).
+        assertThat(open(BillingHealthRules.CARD_CHECK_STUCK, yearly)).isEqualTo(1);
+        assertThat(open(BillingHealthRules.CHARGE_STUCK, yearly)).isZero();
+        assertThat(mockingDetails(emailGateway).getInvocations().stream().skip(mailsBefore)
+                .filter(i -> i.getMethod().getName().equals("send"))
+                .map(i -> i.getArgument(1) + "\n" + i.getArgument(2)))
+                .anyMatch(m -> m.contains("Card check stuck"));
+        JsonNode healthBilling = http.get("/admin-api/health", adminCookie, adminIp).body().get("billing");
+        boolean labelled = false;
+        for (JsonNode r : healthBilling.get("rules")) {
+            if (r.get("rule").asText().equals(BillingHealthRules.CARD_CHECK_STUCK)) {
+                assertThat(r.get("title").asText()).isEqualTo("Card check stuck");
+                assertThat(r.get("firing")).hasSize(1);
+                labelled = true;
+            }
+        }
+        assertThat(labelled).isTrue();
+        BillingFacts.Core yc = snapshots.one(yearly).billing();
+        assertThat(yc.cardChecksStuck()).isEqualTo(1);
+        assertThat(yc.failed7d() + yc.stuck()).isZero();
+        assertThat(yc.lastCharge()).isNull();
         assertThat(pg.queryForObject("SELECT details::text FROM admin_alert_state WHERE rule_key = ? AND tenant_id = ?",
                 String.class, BillingHealthRules.NOTICE_FAILED, trial)).contains("trial_reminder")
                 .doesNotContain("QUOTA");
@@ -452,6 +484,7 @@ class AdminSubscriptionsHttpAppUserTest {
 
         // Everything clears; the trial merchant is flagged Test account → its alert closes quietly.
         pg.update("UPDATE billing_charge_attempts SET status = 'declined' WHERE id = ?", stuck);
+        pg.update("UPDATE billing_charge_attempts SET status = 'declined' WHERE id = ?", cardCheck);
         pg.update("UPDATE billing_webhook_events SET verify_result = 'confirmed' WHERE id = ?", hook);
         for (UUID b : burst) {
             pg.update("UPDATE billing_charge_attempts SET created_at = now() - interval '2 hours' WHERE id = ?", b);
@@ -461,6 +494,7 @@ class AdminSubscriptionsHttpAppUserTest {
         snapshots.run(true);
         alerts.run();
         assertThat(open(BillingHealthRules.CHARGE_STUCK, monthly)).isZero();
+        assertThat(open(BillingHealthRules.CARD_CHECK_STUCK, yearly)).isZero();
         assertThat(open(BillingHealthRules.RENEWAL_NOT_ATTEMPTED, yearly)).isZero();
         assertThat(open(BillingHealthRules.WEBHOOK_PROBLEM, null)).isZero();
         assertThat(open(BillingHealthRules.FAILED_SPIKE, null)).isZero();

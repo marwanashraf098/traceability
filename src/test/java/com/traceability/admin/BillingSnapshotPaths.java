@@ -27,7 +27,8 @@ final class BillingSnapshotPaths {
                     "paidMonth", "paidMonthLiveMinor", "paidMonthTestMinor", "failed7d", "failed1h", "reached24h",
                     "stuckPending", "ambiguous", "needsReview", "oldestStuckAt", "webhooks24h", "webhookProblems24h",
                     "webhooksPendingOld", "renewalAttempted", "renewalSkipReason", "downgradeHeldReason",
-                    "planHoldProblems", "noticesFailed", "noticeKindsFailed[]", "receiptsFailed")
+                    "planHoldProblems", "noticesFailed", "noticeKindsFailed[]", "receiptsFailed",
+                    "cardChecksStuck", "oldestCardCheckAt")
                     .map(k -> "billing." + k),
             Stream.of("at", "billingOn", "effectivePlan", "source", "piecesLimit", "usersLimit", "locationsLimit",
                     "pieces", "users", "locations", "planHeldPieces", "refusing")

@@ -1,7 +1,7 @@
 # REPORT — Super admin A5a: Subscriptions (read-only) + billing health alerts
 
-Branch `admin-a5a` (worktree `~/Documents/traceability-a5a`, from origin/main 81c2a0c3). **Not merged, not pushed,
-not committed.** Runbook: `docs/runbooks/admin-a5a-rollout.md`.
+Branch `admin-a5a` (worktree `~/Documents/traceability-a5a`), rebased 2026-12-07 onto origin/main fea301a2 (Change
+card V285 + Returns → Shopify R2). Runbook: `docs/runbooks/admin-a5a-rollout.md`.
 
 ## Decisions (approved by Marawan 2026-12-07)
 
@@ -19,9 +19,20 @@ not committed.** Runbook: `docs/runbooks/admin-a5a-rollout.md`.
    `AdminSubscriptionsHttpAppUserTest` now runs with dry-run=false (z1 fires), frontend info-line test. Note: the gate
    is the dry-run flag alone, exactly as billing reads it — with `KASHIER_RENEWALS_ENABLED=false` AND dry run off the
    rule still fires (nothing charges then either).
-4. **Migration-number collision in the OTHER worktree (not touched):** `~/Documents/traceability` on
-   `feat/billing-change-card` has `V284__billing_card_update.sql` staged as a rename to `V285__…` — prod and main
-   already have V284 (A3p). A5a takes **no** migration, so nothing collides with it here.
+4. **Stuck card checks alert (after the rebase onto Change card).** Change card's 1 EGP card checks (kind
+   `card_verify`, V285) with no outcome — queued / pending / failed_ambiguous 30 min after they were opened / sent, or
+   needs_review — raise **`billing_card_check_stuck`, titled "Card check stuck"** in the alert row, the founder e-mail
+   and Health › Billing. Same logic as "charge stuck", but its own rule key: the e-mail subject and the Health label
+   come from the rule key's title, so sharing `billing_charge_stuck` would have read "Billing charge stuck". A card
+   check is still never a charge: not in tiles, MRR, paid this month, failed counts, the spike, the last charge or
+   "charge stuck" (those read `CHARGE_KINDS` = first / renewal / recovery / proration). Snapshot keys
+   `billing.cardChecksStuck`, `billing.oldestCardCheckAt` (allowlisted).
+5. **Renewals off is treated like dry run.** The renewal rule is checked only while `BillingRenewalSettings` says the
+   job charges (`enabled()` AND NOT `dryRun()` — the bean the job reads, never the raw property). Off → "Renewals off —
+   not charging" (off wins when both); on + dry run → "Renewals in dry run — not charging"; neither → the rule as built.
+   No alert, no e-mail, no "renewal overdue" flag while not charging; an alert left from before clears (never unknown).
+6. **Migration:** none. Prod is at V285 (Change card, deployed 2026-12-07); V285 was already on main when A5a was
+   rebased, so A5a's tests ran on it.
 
 ## What was built
 
@@ -86,13 +97,13 @@ Changed test (spec-authorized, entries ADDED only): `AdminSnapshotHttpAppUserTes
 
 ## Tests
 
-Targeted (all green): `BillingHealthRulesTest` 10/10, `SubscriptionsSummaryTest` 3/3, `HealthRulesTest` 12/12,
-`AdminSubscriptionsHttpAppUserTest` 7/7 (e1 equivalence on the 6 seeded merchants — trial, active monthly, active
-yearly, failed → Free, plan-held, none; k1 refresh for tenants not due; s1 tiles; b1 merchant billing; p1 PII /
-secret guard; t1 timings; z1 alerts), `AdminSnapshotHttpAppUserTest` 10/10 (allowlist ∪ billing paths),
-`AdminHealthHttpAppUserTest` 10/10, `AdminEndpointCoverageTest` 6/6, `AdminRecordsReadOnlyHttpTest` 3/3,
-`EntitlementsGuardTest` 3/3, `PlanHoldGuardTest` 4/4, `PlanChangeGuardTest` 3/3, `BillingSchemaTest` 19/19,
-`BillingTestToolsGuardTest` 3/3, `OrdersTableAccessGuardTest` 3/3. Frontend `subscriptions.test.tsx` 4/4.
+Targeted (all green, rebased code): `BillingHealthRulesTest` 13/13 (r3 dry run, r4 renewals off, c2 card check),
+`SubscriptionsSummaryTest` 3/3, `HealthRulesTest` 12/12, `AdminSubscriptionsHttpAppUserTest` 7/7 (e1 equivalence on
+the 6 seeded merchants — trial, active monthly, active yearly, failed → Free, plan-held, none; k1 refresh for tenants
+not due; s1 tiles; b1 merchant billing; p1 PII / secret guard; t1 timings; z1 alerts incl. the card check, renewals
+charging), `AdminBillingRenewalsNotChargingHttpAppUserTest` 1/1 (off → dry run → charging → off, end to end on a spy of
+billing's own settings bean), `AdminSnapshotHttpAppUserTest` 10/10 (allowlist ∪ billing paths). Frontend admin 44/44
+(incl. `subscriptions.test.tsx` 5/5 and the approved `adminApp.test.tsx` change).
 
 **Timings (warm snapshot, test container, median of 5):** `/subscriptions` 15 ms, `/merchants/{id}/billing` 30 ms
 (limit 500 ms).
@@ -119,21 +130,31 @@ secret guard; t1 timings; z1 alerts), `AdminSnapshotHttpAppUserTest` 10/10 (allo
 | renewal rule still "unknown" in dry run (old alert never clears) | r3 |
 | admin settings ignore billing's dry-run flag | d1 |
 | info line not rendered on Health (frontend) | subscriptions.test.tsx |
+| card-check rule removed | BillingHealthRulesTest c2 + AdminSubscriptionsHttpAppUserTest z1 |
+| card checks counted as charges (`card_verify` added to the charge kinds) | z1 (failed / stuck / last charge) |
+| card check labelled "Billing charge stuck" | c2 + z1 (e-mail, Health title) |
+| card-check SQL ignores a pending check's age | z1 |
+| renewal gate = dry run only (renewals off ignored) | r4 + AdminBillingRenewalsNotChargingHttpAppUserTest d1 |
+| renewal gate removed | r3 + r4 + d1 |
+| "Renewals off" info line removed | r4 + d1 |
+| admin settings ignore billing's `enabled()` | d1 |
 
 The stale-core check first came back GREEN: the test wrote `billing.at` in Postgres's text format, which doesn't
 parse as an instant, so the section read as missing (unknown) either way. Fixed the fixture to write ISO-8601 and
 added assertions that the row parses and says "cancelling"; the check then went red as intended. (Side effect worth
 knowing: an unparseable billing section counts as unknown, the safe side.)
 
-**Full suites:**
-- Backend (`mvn -o test`, forkCount 3): 6008 run, 3 failures, 5 skipped. ExchangeBackfillTest and
-  ShopifyNativeReturnsMirrorTest.z1 are allowed reds. `PortalOnDemandLookupTest.e1` is a CLAUDE.md flake: the first
-  class rerun was red again, then e1 alone was green 2 of 2 and the whole class was green on the next rerun. Nothing
-  else was red.
-- Frontend (`npx vitest run`): 2758 run, 3 failures. `adminApp.test.tsx:79` is the existing assertion awaiting
-  approval (item 1 above). `bazarC1.test.tsx` "network failure" is a CLAUDE.md flake, green alone (19/19).
-  `printJobs.test.tsx` was green 3 of 3 alone but is not on the flake list (item 2 above).
-- `npx tsc --noEmit` is clean.
+**Full suites (rebased on fea301a2, with the card-check + renewals-off changes, 2026-12-07):**
+- Backend (`mvn -o test`, forkCount 3): 6058 run, 2 failures, 5 skipped — ExchangeBackfillTest and
+  ShopifyNativeReturnsMirrorTest.z1, both allowed. Nothing else red (no flake this run). Admin + billing guard tests
+  inside it, all green: AdminEndpointCoverageTest 6, AdminHealthHttpAppUserTest 10, AdminSnapshotHttpAppUserTest 10,
+  AdminSubscriptionsHttpAppUserTest 7, AdminBillingRenewalsNotChargingHttpAppUserTest 1, AdminRecordsReadOnlyHttpTest 3,
+  EntitlementsGuardTest 3, PlanHoldGuardTest 4, BillingSchemaTest 19, BillingTestToolsGuardTest 3, PlanChangeGuardTest
+  3, OrdersTableAccessGuardTest 3, BillingHealthRulesTest 13, SubscriptionsSummaryTest 3, HealthRulesTest 12.
+- Frontend (`npx vitest run`): 2774 / 2774 green (printJobs and bazarC1 green this run).
+- `npx tsc --noEmit` clean.
+- Earlier run (before the rebase, recorded for the flake log): PortalOnDemandLookupTest.e1 red, green on rerun;
+  frontend printJobs (2nd sighting, accepted) and bazarC1 red, green alone.
 
 ## Deviations / interpretations
 

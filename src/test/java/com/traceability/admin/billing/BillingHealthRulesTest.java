@@ -72,6 +72,39 @@ class BillingHealthRulesTest {
     }
 
     @Test
+    void r4_renewalsOff_likeDryRun_offWinsTheInfoLine() {
+        Input overdue = new Input(UUID.randomUUID(), "M", new C().sub(new S().end(Instant.parse("2026-12-15T08:00:00Z"))).build());
+        for (boolean dryRun : new boolean[] {false, true}) {
+            AdminBillingSettings off = BillingFixtures.settings("live", false, dryRun);
+            assertThat(rules(evaluate(List.of(overdue), off, NOW))).as("dryRun=" + dryRun).isEmpty();
+            assertThat(renewalOverdue(overdue.core(), off, NOW)).isFalse();
+            assertThat(info(off)).containsExactly("Renewals off — not charging");
+        }
+        // Enabled and charging: fires.
+        assertThat(rules(evaluate(List.of(overdue), BillingFixtures.settings("live", true, false), NOW)))
+                .containsExactly(RENEWAL_NOT_ATTEMPTED);
+    }
+
+    @Test
+    void c2_cardCheckStuck_ownLabel_neverAChargeOrSpike() {
+        Instant opened = NOW.minus(Duration.ofMinutes(45));
+        HealthRules.Evaluation ev = one(new C().cardChecksStuck(1, opened));
+        assertThat(rules(ev)).containsExactly(CARD_CHECK_STUCK);
+        HealthRules.Firing f = ev.firings().get(0);
+        assertThat(f.summary()).isEqualTo("Card check stuck");
+        assertThat(f.numbers()).containsEntry("card_checks", 1L).containsEntry("oldest_minutes", 45L);
+        assertThat(TITLES.get(CARD_CHECK_STUCK)).isEqualTo("Card check stuck");
+        assertThat(TENANT_RULES).contains(CARD_CHECK_STUCK);
+        // Resolves when it has an outcome; a charge stuck is still its own rule.
+        assertThat(rules(one(new C()))).isEmpty();
+        assertThat(rules(one(new C().stuck(0, 0, 1, opened).cardChecksStuck(1, opened))))
+                .containsExactlyInAnyOrder(CHARGE_STUCK, CARD_CHECK_STUCK);
+        // Unknown core → the card-check key is unknown too (never resolved on missing facts).
+        UUID id = UUID.randomUUID();
+        assertThat(evaluate(List.of(new Input(id, "N", null)), LIVE, NOW).unknownKeys()).contains(key(CARD_CHECK_STUCK, id));
+    }
+
+    @Test
     void r2_renewalNotAttempted_firesAfterGrace_resolvesWhenAttempted() {
         S due3hAgo = new S().end(Instant.parse("2026-12-15T08:00:00Z")); // due 08:00Z, now 12:00Z → 4 h
         assertThat(rules(one(new C().sub(due3hAgo)))).containsExactly(RENEWAL_NOT_ATTEMPTED);

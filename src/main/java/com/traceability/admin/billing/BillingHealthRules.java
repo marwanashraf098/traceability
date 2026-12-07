@@ -56,6 +56,12 @@ public final class BillingHealthRules {
 
     public static final String WEBHOOK_PROBLEM = "billing_webhook_problem";
     public static final String CHARGE_STUCK = "billing_charge_stuck";
+    /**
+     * The charge-stuck rule for Change card's 1 EGP card checks (kind 'card_verify'): no outcome 30 min after it was
+     * opened / sent, or needs_review. Its own key so the alert row, the e-mail and Health › Billing say "Card check
+     * stuck". A card check is never a charge anywhere else (tiles, MRR, failed counts, spike, last charge).
+     */
+    public static final String CARD_CHECK_STUCK = "billing_card_check_stuck";
     public static final String RENEWAL_NOT_ATTEMPTED = "billing_renewal_not_attempted";
     public static final String DOWNGRADE_OVERDUE = "billing_downgrade_overdue";
     public static final String PLAN_HOLD_SYNC = "billing_plan_hold_sync";
@@ -63,12 +69,13 @@ public final class BillingHealthRules {
     public static final String FAILED_SPIKE = "billing_failed_charges_spike";
 
     public static final List<String> PLATFORM_RULES = List.of(WEBHOOK_PROBLEM, FAILED_SPIKE);
-    public static final List<String> TENANT_RULES = List.of(CHARGE_STUCK, RENEWAL_NOT_ATTEMPTED, DOWNGRADE_OVERDUE,
-            PLAN_HOLD_SYNC, NOTICE_FAILED);
+    public static final List<String> TENANT_RULES = List.of(CHARGE_STUCK, CARD_CHECK_STUCK, RENEWAL_NOT_ATTEMPTED,
+            DOWNGRADE_OVERDUE, PLAN_HOLD_SYNC, NOTICE_FAILED);
 
     public static final Map<String, String> TITLES = Map.of(
             WEBHOOK_PROBLEM, "Kashier webhooks failing or missing",
             CHARGE_STUCK, "Billing charge stuck",
+            CARD_CHECK_STUCK, "Card check stuck",
             RENEWAL_NOT_ATTEMPTED, "Renewal due but not attempted",
             DOWNGRADE_OVERDUE, "Failed payment not moved to Free",
             PLAN_HOLD_SYNC, "Plan-hold Shopify sync failing",
@@ -98,24 +105,28 @@ public final class BillingHealthRules {
         return end.atZone(BillingLaunch.CAIRO).toLocalDate().atTime(RENEWAL_AT).atZone(BillingLaunch.CAIRO).toInstant();
     }
 
-    /** Health › Billing's info line while the renewal job is in dry run (no alert, no e-mail). */
+    /** Health › Billing's info lines while the renewal job doesn't charge (no alert, no e-mail). */
+    public static final String RENEWALS_OFF_INFO = "Renewals off — not charging";
     public static final String RENEWALS_DRY_RUN_INFO = "Renewals in dry run — not charging";
 
     /**
-     * The renewal rule is checked only while renewals are NOT in dry run (billing's own switch, through
-     * {@link AdminBillingSettings#renewalsDryRun}): in dry run nothing is charged by design, so a due period is expected,
-     * not a problem. Approved 2026-12-07.
+     * The renewal rule is checked only while the renewal job really charges — billing's own switches through
+     * {@link AdminBillingSettings#renewalsCharging} (the {@code BillingRenewalSettings} bean): renewals off
+     * ({@code KASHIER_RENEWALS_ENABLED=false}) or in dry run charge nothing by design, so a due period is expected, not
+     * a problem. Approved 2026-12-07.
      */
     public static boolean renewalRuleActive(AdminBillingSettings settings) {
-        return !settings.renewalsDryRun();
+        return settings.renewalsCharging();
     }
 
-    /** Info lines for Health › Billing (never an alert). */
+    /** Info lines for Health › Billing (never an alert). Off wins over dry run. */
     public static List<String> info(AdminBillingSettings settings) {
-        return renewalRuleActive(settings) ? List.of() : List.of(RENEWALS_DRY_RUN_INFO);
+        if (!settings.renewalsEnabled()) return List.of(RENEWALS_OFF_INFO);
+        if (settings.renewalsDryRun()) return List.of(RENEWALS_DRY_RUN_INFO);
+        return List.of();
     }
 
-    /** The renewal rule's predicate (also the Subscriptions page's "renewal overdue" flag); false while in dry run. */
+    /** The renewal rule's predicate (also the Subscriptions page's "renewal overdue" flag); false unless charging. */
     public static boolean renewalOverdue(BillingFacts.Core c, AdminBillingSettings settings, Instant now) {
         return renewalRuleActive(settings) && renewalOverdue(c, settings.runningMode(), now);
     }
@@ -149,7 +160,7 @@ public final class BillingHealthRules {
             if (c == null) {
                 anyUnknown = true;
                 for (String r : TENANT_RULES) {
-                    // A rule that isn't checked (renewals in dry run) is never "unknown": its alert simply clears.
+                    // A rule that isn't checked (renewals off / dry run) is never "unknown": its alert simply clears.
                     if (r.equals(RENEWAL_NOT_ATTEMPTED) && !renewalRuleActive(settings)) continue;
                     unknownKeys.add(key(r, t.tenantId()));
                 }
@@ -165,6 +176,11 @@ public final class BillingHealthRules {
                 out.add(new Firing(CHARGE_STUCK, t.tenantId(), t.name(), TITLES.get(CHARGE_STUCK),
                         numbers("pending", c.stuckPending(), "ambiguous", c.ambiguous(), "needs_review", c.needsReview(),
                                 "oldest_minutes", minutes(c.oldestStuckAt(), now), "mode", mode)));
+            }
+            if (c.cardChecksStuck() > 0) {
+                out.add(new Firing(CARD_CHECK_STUCK, t.tenantId(), t.name(), TITLES.get(CARD_CHECK_STUCK),
+                        numbers("card_checks", c.cardChecksStuck(), "oldest_minutes", minutes(c.oldestCardCheckAt(), now),
+                                "mode", mode)));
             }
             if (renewalOverdue(c, settings, now)) {
                 BillingFacts.Subscription s = c.subscription();

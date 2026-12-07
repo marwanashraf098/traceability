@@ -21,6 +21,7 @@ const RULES: Record<string, string> = {
   snapshot_stale: 'Merchant snapshot stale',
   billing_webhook_problem: 'Kashier webhooks failing read-back, or none for 24 h while charges ran',
   billing_charge_stuck: 'A billing charge with no outcome (> 30 min after it was sent)',
+  billing_card_check_stuck: 'Card check stuck — a Change card check with no outcome (> 30 min)',
   billing_renewal_not_attempted: 'A renewal due but not attempted (> 2 h after the 10:00 run)',
   billing_downgrade_overdue: 'A failed payment not moved to Free after the 3 AM run',
   billing_plan_hold_sync: 'Plan-hold Shopify sync failed or pending > 1 h',
