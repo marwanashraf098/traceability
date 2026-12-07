@@ -92,7 +92,9 @@ Main / PastDue / Trial / Scheduled / Mobile / PaymentMethod / Shell / Bars bar 2
   "Card check stuck"; a card check is never a charge in tiles / MRR / failed counts (approved 2026-12-07).
 - Flake (2nd sighting, accepted 2026-12-07): frontend `printJobs.test.tsx` "progress 'Preparing waybills… 98 of
   245'" — fails under the full run, green alone.
-**Returns → Shopify R3 — BUILT (2026-12-08; branch `r3-shopify-refund-record`, pushed, NOT merged, NOT deployed;
+R3 merged 2026-12-08 (4795743a): refunds recorded in Shopify for COD/manual orders. Deploy + live check pending.
+
+**Returns → Shopify R3 — BUILT (2026-12-08; branch `r3-shopify-refund-record`, merged to main, NOT deployed;
 migration V286).** A refund recorded in Traced is recorded in Shopify too — a RECORD only, no money moves.
 - **What it sends:** ONE `refundCreate` per return_refunds row that isn't voided: one REFUND transaction (parent = a
   manual SALE / CAPTURE, that payment's own gateway, the row's amount), no refund lines / restock / shipping / duties,
@@ -127,8 +129,10 @@ migration V286).** A refund recorded in Traced is recorded in Shopify too — a 
   (4), ShopifyReturnsWriteGuardTest g1–g4 widened + g5 (payment read before refund); frontend shopifyRefundRecordR3
   (5) + browser shopifyRefundRecordR3 (8, Chromium + WebKit, EN/LTR + AR/RTL). Revert checks: payment check removed,
   notify true, resend on ambiguous, refundLineItems added, early-exit fix removed, void alert skipped — all RED.
-- **Open:** `shopifySyncEndR2.test.tsx` e3 used `refund_not_recorded` as its example of an UNKNOWN blocker — it now
-  fails; not edited (existing test). Proposed: change its example code to `exchange_fo_open` (R4, still unknown).
+- Approved test edits (2026-12-08): migration counts +1 (MigrationSmokeTest 285, NotTracedBackfillTest 230); the new
+  endpoint classified like shopify-sync retry (`skip(R_RETURNS)`) in PortalOrderLeakTest / ShadowOrderLeakTest;
+  shopifySyncEndR2 e3's unknown blocker → `exchange_fo_open`. Full suites: backend 6,099 (only ExchangeBackfillTest +
+  z1 red), frontend 2,802 green.
 - Release: needs V286 + the server deploy; turn SHOPIFY_NEW_SCOPES_NOTICE on once R3/R4 ship.
 
 **Returns → Shopify R3 — Step 0 (2026-12-07; DIAGNOSIS ONLY, no code / migration / commit).** Dev store marwan-nnrumxdy
