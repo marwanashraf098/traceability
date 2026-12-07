@@ -5741,7 +5741,7 @@ export interface BillingOverview {
   trialEnded?: boolean
   /** S8 — a store from before the trial (no subscription yet): unlimited until this date, then Free. */
   beforePaidStart?: { paidStartDate: string }
-  /** Change card — the saved card (present only while card update is on and a card is saved). */
+  /** The saved card: always for active / past_due; with card update on, any state (absent when none). */
   card?: { brand?: string; last4?: string; expMonth?: number; expYear?: number; expiringSoon: boolean }
   /** Change card — present only while TRACED_BILLING_CARD_UPDATE_ENABLED is on. */
   cardUpdate?: { available: boolean; processing: boolean; amountMinor: number }

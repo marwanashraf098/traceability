@@ -6,7 +6,8 @@ import { Button, Modal, cn } from '../../components/ui'
 import { BillingError, cairoDate } from './billingUi'
 
 // Change card — Settings › Billing › Payment method (design: "Traced — Settings › Billing restyle", board
-// PaymentMethod). Shown only while the server sends `cardUpdate` (TRACED_BILLING_CARD_UPDATE_ENABLED). An ACTIVE
+// PaymentMethod). Shown for the saved card of an active / past_due subscription, and (with `cardUpdate` sent —
+// TRACED_BILLING_CARD_UPDATE_ENABLED) the "no card" note; the Change card button needs `cardUpdate`. An ACTIVE
 // subscriber confirms, then leaves for Kashier's hosted page (a 1.00 EGP card check, kept); the server saves the card
 // after Kashier confirms. A past_due store sees its card read-only — paying with another card is the past-due panel's.
 

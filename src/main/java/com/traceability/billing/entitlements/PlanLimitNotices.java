@@ -91,7 +91,8 @@ public class PlanLimitNotices {
 
     /**
      * /me's plan keys. ONE effective plan and at most ONE count per dimension per call: the notice and the sidebar
-     * card ({@code planUsage}) share them, so the card adds no second pieces count. {@code trialDaysLeft}: the running
+     * card ({@code planUsage}) share them, so the card adds no second pieces count; without the notice the card's
+     * pieces count comes from a per-tenant 60 s cache (one count per tenant per minute). {@code trialDaysLeft}: the running
      * trial's days left (BillingTrials, already read by /me), or null.
      */
     public Me forMe(UUID tenantId, String role, Long trialDaysLeft) {
@@ -113,16 +114,62 @@ public class PlanLimitNotices {
             if (!e.features().bazarPos()) bazarAllowed = hasLiveBazar(tenantId);
         }
         Map<String, Object> notice = owner && wantNotice ? notice(e, refusing, count) : null;
-        Map<String, Object> usage = wantUsage && USAGE_SOURCES.contains(e.source()) ? usage(e, count, trialDaysLeft) : null;
+        Map<String, Object> usage = null;
+        if (wantUsage && USAGE_SOURCES.contains(e.source())) {
+            // The sidebar card's pieces count: the notice's count when it ran in this request (fresh — it refreshes
+            // the cache), else the tenant's cached count (≤ usageCacheTtl old), else one count.
+            Long fresh = counts.get(PlanUsage.PIECES);
+            long pieces = fresh != null ? cachePut(tenantId, fresh) : cachedPieces(tenantId);
+            usage = usage(e, pieces, trialDaysLeft);
+        }
         return new Me(features, notice, bazarAllowed, usage);
     }
 
-    private static Map<String, Object> usage(Entitlements.Effective e, Function<String, Long> count, Long trialDaysLeft) {
+    // ── /me planUsage cache (billing restyle review, 2026-12-07) ────────────────────────────────────────────────
+    // Per tenant, in memory, TTL only (default 60 s): /me is hot and the pieces count is the expensive one. Not
+    // invalidated on receiving / piece moves — a correct invalidation would have to run after commit from the ledger's
+    // hot path; the card is display only and a minute old at most. The notice never reads it (always fresh).
+
+    private record CachedCount(long value, long atNanos) {}
+
+    private final java.util.concurrent.ConcurrentHashMap<UUID, CachedCount> usageCache =
+        new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile java.time.Duration usageCacheTtl = java.time.Duration.ofSeconds(60);
+    private volatile java.util.function.LongSupplier nanoClock = System::nanoTime;
+
+    @org.springframework.beans.factory.annotation.Value("${traced.billing.plan-usage-cache-seconds:60}")
+    void setUsageCacheSeconds(long seconds) {
+        this.usageCacheTtl = java.time.Duration.ofSeconds(Math.max(0, seconds));
+    }
+
+    /** Tests: a fake monotonic clock (nanoseconds). */
+    void setNanoClock(java.util.function.LongSupplier clock) {
+        this.nanoClock = clock;
+    }
+
+    private long cachedPieces(UUID tenantId) {
+        CachedCount c = usageCache.get(tenantId);
+        long now = nanoClock.getAsLong();
+        if (c != null && now - c.atNanos() < usageCacheTtl.toNanos()) return c.value();
+        return cachePut(tenantId, PlanUsage.count(jdbc, tenantId, PlanUsage.PIECES));
+    }
+
+    private long cachePut(UUID tenantId, long value) {
+        long now = nanoClock.getAsLong();
+        if (usageCache.size() > 10_000) {
+            long ttl = usageCacheTtl.toNanos();
+            usageCache.entrySet().removeIf(en -> now - en.getValue().atNanos() >= ttl);
+        }
+        usageCache.put(tenantId, new CachedCount(value, now));
+        return value;
+    }
+
+    private static Map<String, Object> usage(Entitlements.Effective e, long piecesUsed, Long trialDaysLeft) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("planCode", e.planCode());
         out.put("state", e.source());
         Map<String, Object> pieces = new LinkedHashMap<>();
-        pieces.put("used", count.apply(PlanUsage.PIECES));
+        pieces.put("used", piecesUsed);
         pieces.put("limit", e.limits().pieces());
         out.put("pieces", pieces);
         out.put("trialDaysLeft", Entitlements.SOURCE_TRIAL.equals(e.source()) ? trialDaysLeft : null);

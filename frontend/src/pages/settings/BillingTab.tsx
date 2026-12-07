@@ -219,8 +219,10 @@ export default function BillingTab() {
           {/* ── Current plan ──────────────────────────────────────────────── */}
           <CurrentPlanCard data={data} planChange={showPlanChange ? planChange : null} />
 
-          {/* Change card — present only while the server sends cardUpdate (TRACED_BILLING_CARD_UPDATE_ENABLED). */}
-          {data.cardUpdate && <PaymentMethodCard data={data} />}
+          {/* Payment method — the saved card of an active / past_due subscription always; with Change card on
+              (cardUpdate sent) also the "no card" note. The Change card button itself needs cardUpdate. */}
+          {(data.cardUpdate || (data.card && (sub.state === 'active' || sub.state === 'past_due')))
+            && <PaymentMethodCard data={data} />}
 
           {/* ── Plans ─────────────────────────────────────────────────────── */}
           {!paid && (
@@ -309,7 +311,7 @@ function CurrentPlanCard({ data, planChange }: { data: BillingOverview; planChan
           <p className="text-caption font-semibold uppercase tracking-wider text-muted">{t('settings.billing.currentPlan')}</p>
           <div className="flex flex-wrap items-center gap-2.5">
             <h3 id="billing-current-title" className="text-[24px] max-sm:text-[22px] font-bold text-primary">{planName(sub.planCode)}</h3>
-            <Badge tone={status.tone} label={t(`settings.billing.status.${status.key}`)} />
+            {status.key !== 'free' && <Badge tone={status.tone} label={t(`settings.billing.status.${status.key}`)} />}
             {next && (
               <Badge tone="warning" label={t('settings.billing.status.from', {
                 plan: planName(next.plan), date: cairoDate(next.at, lang, false) })} />

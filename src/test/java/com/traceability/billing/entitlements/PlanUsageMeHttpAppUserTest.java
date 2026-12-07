@@ -263,6 +263,33 @@ class PlanUsageMeHttpAppUserTest {
         assertThat(me.path("planUsage").path("pieces").path("used").asInt()).isEqualTo(950);
     }
 
+    @Test
+    void p7_twoMeCallsWithin60s_oneCount_thenRecountAfterTheTtl() {
+        // Billing restyle review (2026-12-07): /me's planUsage pieces count is cached per tenant for 60 s. Pieces added
+        // between two /me calls inside the minute don't show (no second count); past the minute they do.
+        settings.setForTest(false, true, false);   // no notice in this request → the card's own (cached) count
+        java.util.concurrent.atomic.AtomicLong now = new java.util.concurrent.atomic.AtomicLong(1_000_000_000L);
+        planNotices.setNanoClock(now::get);
+        try {
+            T t = tenant("plus");
+            pieces(t, 10, "available");
+            UUID m = user(t, "manager");
+            String managerToken = jwt.issueAccessToken(m, t.tenant(), "manager");
+            assertThat(json(send(HttpMethod.GET, "/api/v1/me", owner(t), null))
+                .path("planUsage").path("pieces").path("used").asInt()).isEqualTo(10);
+            pieces(t, 5, "available");
+            now.addAndGet(java.time.Duration.ofSeconds(59).toNanos());
+            // Same tenant, another user, 59 s later: the cached count, not a second one.
+            assertThat(json(send(HttpMethod.GET, "/api/v1/me", managerToken, null))
+                .path("planUsage").path("pieces").path("used").asInt()).isEqualTo(10);
+            now.addAndGet(java.time.Duration.ofSeconds(2).toNanos());
+            assertThat(json(send(HttpMethod.GET, "/api/v1/me", owner(t), null))
+                .path("planUsage").path("pieces").path("used").asInt()).isEqualTo(15);
+        } finally {
+            planNotices.setNanoClock(System::nanoTime);
+        }
+    }
+
     UUID user(T t, String role) {
         UUID id = UUID.randomUUID();
         pg.update("INSERT INTO users (id, tenant_id, name, email, password_hash, role, active) "

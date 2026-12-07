@@ -483,11 +483,17 @@ public class BillingCheckoutService {
             if (pastDue != null) out.put("pastDue", pastDue);
             // S6b — usage against the effective plan's limits (the usage bars).
             if (planLimits != null) out.put("usage", planLimits.usage(tenantId));
-            // Change card — present only while TRACED_BILLING_CARD_UPDATE_ENABLED is on.
-            if (cardUpdate != null && cardUpdate.settings().enabled()) {
-                Map<String, Object> card = cardUpdate.card(tenantId);
-                if (card != null) out.put("card", card);
-                out.put("cardUpdate", cardUpdate.cardUpdate(tenantId));
+            // The saved card (brand, last 4, expiry) — always for an active / past_due subscription (billing restyle
+            // review, 2026-12-07); with the Change card switch on, also for any state (the dashed "no card" note).
+            // `cardUpdate` (the Change card button) only while TRACED_BILLING_CARD_UPDATE_ENABLED is on.
+            if (cardUpdate != null) {
+                boolean enabled = cardUpdate.settings().enabled();
+                Object state = sub.get("state");
+                if (enabled || "active".equals(state) || "past_due".equals(state)) {
+                    Map<String, Object> card = cardUpdate.card(tenantId);
+                    if (card != null) out.put("card", card);
+                }
+                if (enabled) out.put("cardUpdate", cardUpdate.cardUpdate(tenantId));
             }
             return out;
         });

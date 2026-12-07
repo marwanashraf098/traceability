@@ -154,6 +154,51 @@ describe('Settings › Billing — the restyle behaviour changes', () => {
     expect(screen.getByTestId('billing-usage-users-note')).toHaveTextContent('2 over your plan')
     expect(screen.queryByTestId('billing-usage-locations-note')).toBeNull()
   })
+
+  // Review (2026-12-07): the saved card always shows for active / past_due; Change card only with cardUpdate.
+  const CARD = { brand: 'Visa', last4: '1019', expMonth: 9, expYear: 2029, expiringSoon: false }
+
+  test('r9 a saved card without cardUpdate: the Payment method card shows (active and past_due), no Change card', async () => {
+    overview = { ...overview, card: CARD }
+    const { unmount } = renderSettings()
+    const card = await screen.findByTestId('billing-payment-method')
+    expect(card).toHaveTextContent('Visa •••• 1019')
+    expect(card).toHaveTextContent('09/2029')
+    expect(within(card).queryByTestId('billing-change-card')).toBeNull()
+    unmount()
+
+    overview = { ...pastDue(), card: CARD }
+    renderSettings()
+    const pd = await screen.findByTestId('billing-payment-method')
+    expect(pd).toHaveTextContent('Visa •••• 1019')
+    expect(within(pd).queryByTestId('billing-change-card')).toBeNull()
+  })
+
+  test('r10 a saved card with cardUpdate: the Change card button too; no card and no cardUpdate: no section', async () => {
+    overview = { ...overview, card: CARD, cardUpdate: { available: true, processing: false, amountMinor: 100 } }
+    const { unmount } = renderSettings()
+    const card = await screen.findByTestId('billing-payment-method')
+    expect(within(card).getByTestId('billing-change-card')).toBeInTheDocument()
+    unmount()
+
+    overview = { subscription: { state: 'free', planCode: 'free' }, plans: PLANS, card: CARD }
+    renderSettings()
+    await screen.findByTestId('billing-current')
+    expect(screen.queryByTestId('billing-payment-method')).toBeNull()   // a card on Free: not shown
+  })
+
+  test('r11 Free: no status pill next to "Free"; active keeps its pill', async () => {
+    const active = overview
+    overview = { subscription: { state: 'free', planCode: 'free' }, plans: PLANS }
+    const { unmount } = renderSettings()
+    const current = await screen.findByTestId('billing-current')
+    expect(within(current).getAllByText('Free')).toHaveLength(1)
+    unmount()
+
+    overview = active
+    renderSettings()
+    expect(within(await screen.findByTestId('billing-current')).getByText('Active')).toBeInTheDocument()
+  })
 })
 
 function me(usage: PlanUsage | undefined, role: Me['role'] = 'owner'): Me {
