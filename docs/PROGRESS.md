@@ -4,6 +4,8 @@
 
 ## Current state
 
+R2 merged 2026-12-07 (b965ea3e): Shopify return end fixes + Other-reason fix. Waiting for deploy and live check on marwan-nnrumxdy.
+
 **Returns → Shopify R2 — a request that ends in Traced ends its Shopify return (2026-12-06; NO migration; branch
 `r2-shopify-return-end`, NOT merged, NOT deployed). Returns without a Shopify exchange line; exchange lines are R4.**
 - **One rule, `ShopifyReturnSyncRules.endBlockers(ctx, items, ret)`** → the reasons the return can't be closed /
