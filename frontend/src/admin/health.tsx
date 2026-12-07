@@ -2,7 +2,7 @@
 // attention per merchant, founder alerts (firing + resolved in the last 24 h) and the slowest queries. Read-only; merchants
 // flagged "ignore in health checks" are listed collapsed at the bottom and not checked.
 import { useCallback, useEffect, useState } from 'react'
-import { adminApi, AdminApiError, type HealthAlert, type HealthPage, type Level, type TenantHealth } from './api'
+import { adminApi, AdminApiError, type HealthAlert, type HealthBilling, type HealthPage, type Level, type TenantHealth } from './api'
 import { recordPath } from './records'
 import { ago } from './merchants'
 import { SnapshotBar } from './snapshot'
@@ -18,6 +18,47 @@ const RULES: Record<string, string> = {
   connections_high: 'Database connections above 80 %',
   disconnected_store_webhooks: 'Disconnected store still receiving webhooks',
   bosta_poll_stale: 'Bosta polling stale (> 30 min) for a merchant that needs it',
+  snapshot_stale: 'Merchant snapshot stale',
+  billing_webhook_problem: 'Kashier webhooks failing read-back, or none for 24 h while charges ran',
+  billing_charge_stuck: 'A billing charge with no outcome (> 30 min after it was sent)',
+  billing_card_check_stuck: 'Card check stuck — a Change card check with no outcome (> 30 min)',
+  billing_renewal_not_attempted: 'A renewal due but not attempted (> 2 h after the 10:00 run)',
+  billing_downgrade_overdue: 'A failed payment not moved to Free after the 3 AM run',
+  billing_plan_hold_sync: 'Plan-hold Shopify sync failed or pending > 1 h',
+  billing_notice_failed: 'A billing e-mail (trial reminder, failure notice, receipt) not sent',
+  billing_failed_charges_spike: 'More than 3 failed charges in 1 h, all merchants',
+}
+
+function BillingSection({ b, navigate }: { b: HealthBilling; navigate: Nav }) {
+  const sw = b.switches
+  const firing = b.rules.filter((r) => r.firing.length > 0)
+  return (
+    <section className="adm-section" aria-label="Billing">
+      <div className="adm-section-head">
+        <h2>Billing <LevelText level={b.level} /></h2>
+        <span className="adm-muted-inline">Kashier {sw.runningMode} · renewals {sw.renewals} · downgrade {sw.downgrade} ·
+          {' '}notices {sw.notices} · trial {sw.trial} · plan-hold Shopify {sw.planHoldShopify}</span>
+      </div>
+      {(b.info ?? []).map((line) => <p key={line} className="adm-info" role="note">{line}</p>)}
+      <p className="adm-muted">{b.withFacts} of {b.merchants} merchant(s) checked{b.testFlagged > 0 ? ` · ${b.testFlagged} test account(s) not checked` : ''}.
+        {' '}Signature-failed Kashier webhooks are never stored — check the app log for “kashier webhook rejected”.</p>
+      {firing.length === 0 ? <p className="adm-muted">No billing rule firing.</p> : (
+        <table className="adm-table">
+          <thead><tr><th>Rule</th><th>Merchant</th><th>Numbers</th></tr></thead>
+          <tbody>{firing.flatMap((r) => r.firing.map((f, i) => (
+            <tr key={`${r.rule}-${i}`}>
+              <td>{r.title}</td>
+              <td>{f.tenantId
+                ? <a href={recordPath('merchant', f.tenantId, f.tenantId)} className="adm-a"
+                     onClick={(e) => { e.preventDefault(); navigate(recordPath('merchant', f.tenantId!, f.tenantId!)) }}>{f.tenantName}</a>
+                : 'Platform'}</td>
+              <td className="adm-muted-inline">{numbersText(f.numbers)}</td>
+            </tr>)))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  )
 }
 
 function LevelText({ level }: { level: Level }) {
@@ -129,6 +170,8 @@ export function Health({ navigate }: { navigate: Nav }) {
           </table>
         )}
       </section>
+
+      {page.billing && <BillingSection b={page.billing} navigate={navigate} />}
 
       <Alerts alerts={page.alerts} enabled={page.alertsEnabled} navigate={navigate} />
 

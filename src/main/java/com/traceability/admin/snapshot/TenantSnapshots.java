@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.traceability.admin.AdminDb;
+import com.traceability.admin.billing.BillingFacts;
 import com.traceability.admin.merchants.AdminTenantFlags;
 import com.traceability.admin.merchants.AdminTenantFlags.Flags;
 import com.traceability.admin.merchants.MerchantFacts;
@@ -50,7 +51,14 @@ import java.util.function.Supplier;
  * ("section:ExceptionClass"); the run moves on to the next tenant. Runs never overlap: a run that finds one still going
  * is skipped ({@code running}).
  *
- * <p><b>Stored</b>: counts, timestamps, statuses, booleans and ids only ({@link #SNAPSHOT}). The owner's e-mail / phone
+ * <p><b>Billing</b> (A5a): {@link BillingFacts#readCore} is read for EVERY tenant on EVERY run — a tenant that isn't
+ * due only gets its {@code billing} section replaced ({@link #refreshBilling}) — because the billing founder alerts need
+ * facts at most 10 minutes old whatever the tenant's tier; {@link BillingFacts#readUsage} (effective plan + counts)
+ * follows the tier like the other sections. Sections: {@code billing} / {@code billingUsage}; error names {@code billing}
+ * / {@code planusage}.
+ *
+ * <p><b>Stored</b>: counts, timestamps, statuses, booleans and ids only ({@link #SNAPSHOT}); for billing also plan codes,
+ * Kashier's short result codes (scrubbed) and the card's brand + last 4 — never a token, reference or payload. The owner's e-mail / phone
  * and the shop domains are stripped before writing and kept masked / hashed in {@link TenantDirectory} (memory).
  *
  * <p><b>Read</b> ({@link #all}, {@link #one}): one SELECT on the admin pool — the pages never loop over tenants.
@@ -74,6 +82,7 @@ public class TenantSnapshots {
     private final MerchantFacts merchants;
     private final TenantHealthFacts health;
     private final StockSyncFacts stock;
+    private final BillingFacts billing;
     private final TenantDirectory directory;
     private final Clock clock;
     private final Instant startedAt;
@@ -81,7 +90,8 @@ public class TenantSnapshots {
     private final AtomicBoolean running = new AtomicBoolean();
 
     public TenantSnapshots(AdminDb db, AdminTenantLoop loop, AdminTenantFlags flags, MerchantFacts merchants,
-                           TenantHealthFacts health, StockSyncFacts stock, TenantDirectory directory,
+                           TenantHealthFacts health, StockSyncFacts stock, BillingFacts billing,
+                           TenantDirectory directory,
                            @Value("${traced.admin.snapshot.startup-grace-seconds:600}") long startupGraceSeconds) {
         this.db = db;
         this.loop = loop;
@@ -89,6 +99,7 @@ public class TenantSnapshots {
         this.merchants = merchants;
         this.health = health;
         this.stock = stock;
+        this.billing = billing;
         this.directory = directory;
         this.clock = Clock.systemUTC();
         this.startedAt = clock.instant();
@@ -107,7 +118,18 @@ public class TenantSnapshots {
 
     /** One tenant's stored snapshot; a section is null when it wasn't computed (tier) or its read failed (error). */
     public record Row(UUID tenantId, Instant computedAt, Tier tier, Reason reason, MerchantFacts.Facts merchants,
-                      TenantHealthFacts.Facts health, StockSyncFacts.Summary stock, String error) {
+                      TenantHealthFacts.Facts health, StockSyncFacts.Summary stock, String error,
+                      BillingFacts.Core billing, BillingFacts.Usage billingUsage) {
+        public Row(UUID tenantId, Instant computedAt, Tier tier, Reason reason, MerchantFacts.Facts merchants,
+                   TenantHealthFacts.Facts health, StockSyncFacts.Summary stock, String error) {
+            this(tenantId, computedAt, tier, reason, merchants, health, stock, error, null, null);
+        }
+
+        /** When the billing core was read (A5a: every run, whatever the tier); null = never. */
+        public Instant billingAt() {
+            return billing == null ? null : billing.at();
+        }
+
         /** A section the tier computes but this run couldn't read. */
         public boolean failed(String section) {
             return error != null && List.of(error.split(", ")).stream().anyMatch(e -> e.startsWith(section + ":"));
@@ -145,7 +167,8 @@ public class TenantSnapshots {
             return new Row(tenantId, computedAt == null ? null : computedAt.toInstant(), Tier.of(tier), reason,
                     section(m, "merchants", MerchantFacts.Facts.class),
                     section(m, "health", TenantHealthFacts.Facts.class),
-                    section(m, "stock", StockSyncFacts.Summary.class), error);
+                    section(m, "stock", StockSyncFacts.Summary.class), error,
+                    section(m, "billing", BillingFacts.Core.class), section(m, "billingUsage", BillingFacts.Usage.class));
         } catch (Exception e) {
             log.warn("admin snapshot row unreadable tenant={} ({})", tenantId, e.getClass().getSimpleName());
             return new Row(tenantId, computedAt == null ? null : computedAt.toInstant(), Tier.of(tier), null, null, null,
@@ -219,7 +242,7 @@ public class TenantSnapshots {
         for (Tenant t : tenants) ids.add(t.id());
         directory.retainOnly(ids);
 
-        int computed = 0, skipped = 0, identity = 0, failed = 0;
+        int computed = 0, skipped = 0, identity = 0, failed = 0, billingRefreshed = 0, billingFailed = 0;
         Map<Tier, Integer> byTier = new HashMap<>();
         List<long[]> perTenant = new ArrayList<>();
         List<UUID> order = new ArrayList<>();
@@ -233,6 +256,8 @@ public class TenantSnapshots {
                 if (!directory.has(t.id())) {
                     identity += identity(t.id()) ? 1 : 0;
                 }
+                if (refreshBilling(t.id())) billingRefreshed++;
+                else billingFailed++;
                 continue;
             }
             long ts = System.nanoTime();
@@ -252,9 +277,11 @@ public class TenantSnapshots {
         }
         long ms = AdminTimings.ms(t0);
         log.info("admin snapshot timing run force={} tenants={} computed={} active={} dormant={} quiet={} skipped={} "
-                        + "identity={} failed={} ms={} slowest=[{}] groups={}", force, tenants.size(), computed,
+                        + "identity={} failed={} ms={} slowest=[{}] groups={} billingRefreshed={} billingFailed={}",
+                force, tenants.size(), computed,
                 byTier.getOrDefault(Tier.ACTIVE, 0), byTier.getOrDefault(Tier.DORMANT, 0),
-                byTier.getOrDefault(Tier.QUIET, 0), skipped, identity, failed, ms, slow, AdminTimings.drain());
+                byTier.getOrDefault(Tier.QUIET, 0), skipped, identity, failed, ms, slow, AdminTimings.drain(),
+                billingRefreshed, billingFailed);
         return new RunResult(true, tenants.size(), computed, skipped, identity, failed, byTier, ms);
     }
 
@@ -272,6 +299,25 @@ public class TenantSnapshots {
             return true;
         } catch (RuntimeException e) {
             log.warn("admin snapshot identity read unavailable tenant={} ({})", tenantId, e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    /**
+     * A5a — a tenant that isn't due: re-read its billing core and replace only that section of its row (the other
+     * sections keep their tier's cadence; computed_at is untouched, the core carries its own {@code at}). A failed
+     * read leaves the old core, which ages out of the alerts' 10-minute window (unknown, never resolved).
+     */
+    boolean refreshBilling(UUID tenantId) {
+        try {
+            BillingFacts.Core c = TenantContext.runAs(tenantId, () -> billing.readCore(tenantId));
+            String json = SNAPSHOT.writeValueAsString(c);
+            AdminTimings.time("snapshot.billing_write", () -> db.jdbc().update(
+                    "UPDATE admin_tenant_snapshot SET metrics = jsonb_set(metrics, '{billing}', ?::jsonb) WHERE tenant_id = ?",
+                    json, tenantId));
+            return true;
+        } catch (Exception e) {
+            log.warn("admin snapshot billing read unavailable tenant={} ({})", tenantId, e.getClass().getSimpleName());
             return false;
         }
     }
@@ -299,6 +345,8 @@ public class TenantSnapshots {
             d = new Decision(Tier.ACTIVE, Reason.NONE);
         }
         StockSyncFacts.Summary ss = d.full() ? strip(read(tenantId, "stock", errors, () -> stock.summary(tenantId))) : null;
+        BillingFacts.Core bc = read(tenantId, "billing", errors, () -> billing.readCore(tenantId));
+        BillingFacts.Usage bu = read(tenantId, "planusage", errors, () -> billing.readUsage(tenantId));
 
         ObjectNode m = SNAPSHOT.createObjectNode();
         m.put("v", FORMAT);
@@ -306,6 +354,8 @@ public class TenantSnapshots {
         if (mf != null) m.set("merchants", SNAPSHOT.valueToTree(strip(mf)));
         if (hf != null) m.set("health", SNAPSHOT.valueToTree(strip(hf)));
         if (ss != null) m.set("stock", SNAPSHOT.valueToTree(ss));
+        if (bc != null) m.set("billing", SNAPSHOT.valueToTree(bc));
+        if (bu != null) m.set("billingUsage", SNAPSHOT.valueToTree(bu));
         String error = errors.isEmpty() ? null : String.join(", ", errors);
         if (error != null && error.length() > 500) error = error.substring(0, 500);
         String json = m.toString();
@@ -317,7 +367,7 @@ public class TenantSnapshots {
                        metrics = EXCLUDED.metrics, error = EXCLUDED.error""",
                 tenantId, Timestamp.from(now), d.tier().wire(), json, err));
         return new Row(tenantId, now, d.tier(), d.reason(), mf == null ? null : strip(mf), hf == null ? null : strip(hf),
-                ss, err);
+                ss, err, bc, bu);
     }
 
     private <T> T read(UUID tenantId, String section, List<String> errors, Supplier<T> r) {

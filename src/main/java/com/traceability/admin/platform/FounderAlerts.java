@@ -1,5 +1,7 @@
 package com.traceability.admin.platform;
 
+import com.traceability.admin.billing.BillingHealthRules;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.traceability.admin.AdminDb;
 import com.traceability.admin.AdminMailer;
@@ -69,14 +71,20 @@ public class FounderAlerts {
     private static final ObjectMapper JSON = new ObjectMapper();
     static final UUID NO_TENANT = new UUID(0, 0);
 
-    static final Map<String, String> RULE_TITLES = Map.of(
-            "webhook_stall", "Shopify webhooks stalled",
-            "job_heartbeat_stale", "Background job server heartbeat stale",
-            "failed_jobs", "Many background jobs failed",
-            "connections_high", "Database connections high",
-            "disconnected_store_webhooks", "Disconnected store still receiving webhooks",
-            "bosta_poll_stale", "Bosta polling stale",
-            "snapshot_stale", "Merchant snapshot stale");
+    static final Map<String, String> RULE_TITLES = titles();
+
+    private static Map<String, String> titles() {
+        Map<String, String> m = new HashMap<>(Map.of(
+                "webhook_stall", "Shopify webhooks stalled",
+                "job_heartbeat_stale", "Background job server heartbeat stale",
+                "failed_jobs", "Many background jobs failed",
+                "connections_high", "Database connections high",
+                "disconnected_store_webhooks", "Disconnected store still receiving webhooks",
+                "bosta_poll_stale", "Bosta polling stale",
+                "snapshot_stale", "Merchant snapshot stale"));
+        m.putAll(BillingHealthRules.TITLES); // A5a
+        return Map.copyOf(m);
+    }
 
     static final Map<String, String> NOTICE_WORDS = Map.of(
             "firing", "FIRING", "still_firing", "STILL FIRING", "resolved", "RESOLVED");
@@ -118,7 +126,10 @@ public class FounderAlerts {
     private int runTimed() {
         PlatformHealthService.Snapshot s = health.fresh();
         Instant now = Instant.now();
-        Evaluation ev = HealthRules.evaluate(s.platform(), s.tenants(), s.snapshotState(), now);
+        Evaluation ev = HealthRules.evaluate(s.platform(), s.tenants(), s.snapshotState(), now)
+                .plus(BillingHealthRules.evaluate(s.billing(), health.billingSettings(), now));
+        Set<String> quietKeys = new HashSet<>();
+        for (UUID t : s.billingQuiet()) for (String r : BillingHealthRules.TENANT_RULES) quietKeys.add(key(r, t));
         Set<UUID> ignored = new HashSet<>();
         Map<UUID, String> names = new HashMap<>();
         for (AdminTenantLoop.Tenant t : s.ignored()) {
@@ -130,13 +141,21 @@ public class FounderAlerts {
         names.putAll(watched);
 
         db.inTx(() -> {
-            apply(ev, ignored, watched, now);
+            apply(ev, ignored, watched, now, quietKeys);
             return null;
         });
         return deliver(names);
     }
 
     void apply(Evaluation ev, Set<UUID> ignored, Map<UUID, String> names, Instant now) {
+        apply(ev, ignored, names, now, Set.of());
+    }
+
+    /**
+     * @param quietKeys (A5a) single (rule, tenant) alerts to resolve without a notice when not firing — a merchant
+     *                  flagged Test account: its billing alerts close quietly, its other alerts are unchanged.
+     */
+    void apply(Evaluation ev, Set<UUID> ignored, Map<UUID, String> names, Instant now, Set<String> quietKeys) {
         var jdbc = db.jdbc();
         Map<String, Open> open = new HashMap<>();
         jdbc.query("SELECT id, rule_key, tenant_id, last_notified_at, pending_notice, "
@@ -186,7 +205,8 @@ public class FounderAlerts {
             Open o = e.getValue();
             if (o.tenantId() == null && unknownPlatform.contains(o.rule())) continue;
             if (o.tenantId() != null && unknownTenants.contains(o.tenantId())) continue;
-            boolean quiet = o.tenantId() != null && ignored.contains(o.tenantId());
+            if (ev.unknownKeys().contains(e.getKey())) continue;
+            boolean quiet = (o.tenantId() != null && ignored.contains(o.tenantId())) || quietKeys.contains(e.getKey());
             boolean gone = o.tenantId() != null && !ignored.contains(o.tenantId()) && !names.containsKey(o.tenantId());
             if (gone) continue; // not in this run's tenant list (cut by the loop's budget / cap) — unknown
             if (quiet || !o.anyoneTold()) {
