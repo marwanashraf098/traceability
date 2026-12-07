@@ -6,6 +6,19 @@
 
 R1 merged 2026-12-07 (513e482d), quiet release: SHOPIFY_NEW_SCOPES_NOTICE stays off until R3/R4 ship. Release order: `shopify app deploy --version traced-27` FIRST, then the server deploy straight after (main now carries the new scopes in application.yml — a server deploy before traced-27 asks Shopify for scopes the live app version lacks).
 
+Released 2026-12-07: traced-27 live in Shopify, server deployed from 4fc52a1b, SHOPIFY_NEW_SCOPES_NOTICE=false on prod. Test store marwan-nnrumxdy approved (write_orders + write_merchant_managed_fulfillment_orders granted). Turn the notice on when R3/R4 ship. Next: R3 Step 0.
+- **Ported from the unmerged `docs/r0-r1-wrapup` (2026-12-06):**
+  - R0 decisions: hold at submit; at dispatch release AWAITING_PAYMENT + Traced's hold, then fulfil; auto-release is a
+    merchant setting (N days, default 3, full undo); all three write scopes or skip; never `orderMarkAsPaid` before the
+    returned line is processed. Fulfil-at-dispatch is still untested.
+  - **Test setup kept for R4:** dev app "Traced R0 test" on marwan-nnrumxdy, `SHOPIFY_R0_CLIENT_ID` / `_SECRET` in
+    `.env` (gitignored); Traced Main location 97942733050 (`read_locations` not yet granted); test orders #1020, #1021,
+    #1027, #1028 (tag R0-TEST) left in Shopify and as status new in prod tenant "marwan"; R0 call log, R1 screenshots and
+    scripts in `~/Documents/traceability-notes/r0-r1/` (scripts in `…/r0-r1/scripts`; outside the repo, token masked).
+  - Load flake: PlacesS5Test and PutAwayListTest can fail in the full backend run when the test DB's SSL setup fails
+    ("An error occurred while setting up the SSL connection" at Flyway); green alone (PutAwayListTest 13/13,
+    2026-12-07). z1 is bug 123ru7v47tq.
+
 **Settings › Billing restyle + sidebar pieces card + full over-limit bar (2026-12-07; NO migration; branch
 `feat/billing-tab-restyle`, MERGED (main e6cf9671), DEPLOYED 2026-12-07 (main 70c90aea)).** Deploy: app-only `--no-cache` rebuild; no migration, no new env. Design: artifact "Traced — Settings › Billing restyle" (boards
 Main / PastDue / Trial / Scheduled / Mobile / PaymentMethod / Shell / Bars bar 2 / SidebarUsage).
