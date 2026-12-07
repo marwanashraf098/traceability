@@ -1,42 +1,46 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { CalendarClock } from 'lucide-react'
 import { BillingPlan, PlanChangeQuote, PlanChangeStatus, ServerMessageError, cancelSubscription, getPlanChangeQuote,
   schedulePlanChange, undoScheduledChange, upgradePlan } from '../../api'
-import { Button, Modal, cn } from '../../components/ui'
-import { egp } from './BillingTab'
+import { Button, Modal } from '../../components/ui'
+import { BillingError, IntervalToggle, PAID, PlanCard, cairoDate, egp } from './billingUi'
 
 // Kashier S7a — plan changes for an ACTIVE paid subscription (owner only; shown only while the server's plan-change
 // endpoints are on). Every amount and date the owner sees comes from the server's quote: an upgrade sends back the
 // amount it showed, and the server refuses (QUOTE_CHANGED) if the price is different now. Downgrades / yearly → monthly
 // happen at the renewal; cancel = Free at the end of the paid period. Undo while it hasn't happened yet.
-
-const PAID: BillingPlan['code'][] = ['plus', 'pro', 'max']
+//
+// Restyle (2026-12-07): one state (usePlanChange) drawn in three places of the tab — the scheduled / cancel banner in
+// the attention area (PlanChangeBanner), the plan cards (PlanChangePanel) and the "Cancel subscription" row at the
+// bottom (CancelRow); the confirm dialog is shared. Each result / error shows where its action was.
 
 type Dialog = { quote: PlanChangeQuote; planCode: string; interval: 'month' | 'year' }
+type Where = 'banner' | 'plans' | 'cancel'
 
-export default function PlanChangePanel({ plans, status, currentPlan, currentInterval, onChanged }: {
-  plans: BillingPlan[]
+export type PlanChange = ReturnType<typeof usePlanChange>
+
+export function usePlanChange({ status, currentPlan, currentInterval, onChanged }: {
   status: PlanChangeStatus
   currentPlan: string
   currentInterval: string
   onChanged: () => void
 }) {
   const { t, i18n } = useTranslation()
-  const [interval, setBillingInterval] = useState<'month' | 'year'>(currentInterval === 'year' ? 'year' : 'month')
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [message, setMessage] = useState<string | null>(null)
+  const [error, setError] = useState<{ at: Where; text: string } | null>(null)
+  const [message, setMessage] = useState<{ at: Where; text: string } | null>(null)
+  const [origin, setOrigin] = useState<Where>('plans')
 
-  useEffect(() => { setBillingInterval(currentInterval === 'year' ? 'year' : 'month') }, [currentInterval])
-
-  const date = (iso: string) => new Date(iso).toLocaleDateString(i18n.language === 'ar' ? 'ar-EG' : 'en-GB',
-    { day: 'numeric', month: 'long', year: 'numeric' })
+  const date = (iso: string) => cairoDate(iso, i18n.language)
   const planName = (code: string) => t(`settings.billing.plans.${code}`, { defaultValue: code })
   const serverError = (e: unknown, fallback: string) =>
     e instanceof ServerMessageError ? e.messageFor(i18n.language) : t(fallback)
 
   async function open(planCode: string, iv: 'month' | 'year') {
+    const at: Where = planCode === 'free' ? 'cancel' : 'plans'
+    setOrigin(at)
     setBusy(`quote-${planCode}-${iv}`)
     setError(null)
     setMessage(null)
@@ -44,7 +48,7 @@ export default function PlanChangePanel({ plans, status, currentPlan, currentInt
       const quote = await getPlanChangeQuote(planCode, iv)
       setDialog({ quote, planCode, interval: iv })
     } catch (e) {
-      setError(serverError(e, 'settings.billing.change.quoteError'))
+      setError({ at, text: serverError(e, 'settings.billing.change.quoteError') })
     } finally {
       setBusy(null)
     }
@@ -58,20 +62,20 @@ export default function PlanChangePanel({ plans, status, currentPlan, currentInt
     try {
       if (quote.kind === 'upgrade') {
         const r = await upgradePlan(planCode, iv, quote.chargeMinor)
-        setMessage(t(`settings.billing.change.result.${r.status}`))
+        setMessage({ at: origin, text: t(`settings.billing.change.result.${r.status}`) })
       } else if (quote.kind === 'cancel') {
         const r = await cancelSubscription()
-        setMessage(r.status === 'dry_run' ? t('settings.billing.change.dryRun')
-          : t('settings.billing.change.cancelled', { date: date(r.effectiveAt ?? quote.periodEnd) }))
+        setMessage({ at: origin, text: r.status === 'dry_run' ? t('settings.billing.change.dryRun')
+          : t('settings.billing.change.cancelled', { date: date(r.effectiveAt ?? quote.periodEnd) }) })
       } else {
         const r = await schedulePlanChange(planCode, iv)
-        setMessage(r.status === 'dry_run' ? t('settings.billing.change.dryRun')
-          : t('settings.billing.change.scheduled', { date: date(r.effectiveAt ?? quote.effectiveAt) }))
+        setMessage({ at: origin, text: r.status === 'dry_run' ? t('settings.billing.change.dryRun')
+          : t('settings.billing.change.scheduled', { date: date(r.effectiveAt ?? quote.effectiveAt) }) })
       }
       setDialog(null)
       onChanged()
     } catch (e) {
-      setError(serverError(e, 'settings.billing.change.error'))
+      setError({ at: origin, text: serverError(e, 'settings.billing.change.error') })
       setDialog(null)
       onChanged()
     } finally {
@@ -85,14 +89,78 @@ export default function PlanChangePanel({ plans, status, currentPlan, currentInt
     setMessage(null)
     try {
       const r = await undoScheduledChange()
-      setMessage(r.status === 'dry_run' ? t('settings.billing.change.dryRun') : t('settings.billing.change.undone'))
+      setMessage({ at: 'banner', text: r.status === 'dry_run' ? t('settings.billing.change.dryRun') : t('settings.billing.change.undone') })
       onChanged()
     } catch (e) {
-      setError(serverError(e, 'settings.billing.change.error'))
+      setError({ at: 'banner', text: serverError(e, 'settings.billing.change.error') })
     } finally {
       setBusy(null)
     }
   }
+
+  return { status, currentPlan, currentInterval, dialog, setDialog, busy, error, message, open, confirm, undo, date, planName }
+}
+
+/** The result line + error box of one place (only the place the action came from shows them). */
+function Outcome({ pc, at }: { pc: PlanChange; at: Where }) {
+  return (
+    <>
+      {pc.message?.at === at && (
+        <p role="status" className="text-small text-primary" data-testid="billing-change-result">{pc.message.text}</p>
+      )}
+      {pc.error?.at === at && <BillingError>{pc.error.text}</BillingError>}
+    </>
+  )
+}
+
+/** Attention area: the scheduled change / cancel at the period end, with Undo; `children` = its KeepPanel. */
+export function PlanChangeBanner({ pc, children }: { pc: PlanChange; children?: React.ReactNode }) {
+  const { t, i18n } = useTranslation()
+  const { status } = pc
+  if (!status.scheduled && !status.cancel) {
+    return (
+      <>
+        {children}
+        <Outcome pc={pc} at="banner" />
+      </>
+    )
+  }
+  const scheduled = status.scheduled
+  const text = scheduled
+    ? t('settings.billing.change.scheduledBanner', {
+        plan: pc.planName(scheduled.planCode),
+        interval: t(`settings.billing.interval.${scheduled.interval}`),
+        date: pc.date(scheduled.effectiveAt),
+        price: scheduled.amountMinor != null ? egp(scheduled.amountMinor, i18n.language) : '—',
+      })
+    : t(status.cancel!.source === 'shopify_uninstall' ? 'settings.billing.change.cancelBannerShopify'
+        : 'settings.billing.change.cancelBanner', { date: pc.date(status.cancel!.effectiveAt) })
+  return (
+    <div className="rounded-2xl border border-warning/40 bg-surface overflow-hidden">
+      <div role="status" data-testid={scheduled ? 'billing-scheduled-banner' : 'billing-cancel-banner'}
+        className="bg-warning/[0.08] px-6 max-sm:px-4 py-4 flex flex-wrap items-center gap-3.5">
+        <CalendarClock size={22} strokeWidth={2} aria-hidden="true" className="text-warning-text flex-shrink-0" />
+        <p className="text-body text-warning-text font-medium flex-1 min-w-[14rem]">{text}</p>
+        <Button variant="secondary" size="sm" onClick={pc.undo} loading={pc.busy === 'undo'} disabled={pc.busy !== null}>
+          {t('settings.billing.change.undo')}
+        </Button>
+      </div>
+      {(children || pc.message?.at === 'banner' || pc.error?.at === 'banner') && (
+        <div className="px-6 max-sm:px-4 py-4 flex flex-col gap-3 empty:hidden">
+          <Outcome pc={pc} at="banner" />
+          {children}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** The plan cards for an active subscription (Upgrade now / Switch at renewal / Current) + the rules note. */
+export default function PlanChangePanel({ pc, plans }: { pc: PlanChange; plans: BillingPlan[] }) {
+  const { t } = useTranslation()
+  const { currentPlan, currentInterval } = pc
+  const [interval, setBillingInterval] = useState<'month' | 'year'>(currentInterval === 'year' ? 'year' : 'month')
+  useEffect(() => { setBillingInterval(currentInterval === 'year' ? 'year' : 'month') }, [currentInterval])
 
   const shown = plans.filter(p => p.interval === interval && PAID.includes(p.code))
     .sort((a, b) => PAID.indexOf(a.code) - PAID.indexOf(b.code))
@@ -102,140 +170,85 @@ export default function PlanChangePanel({ plans, status, currentPlan, currentInt
     || (currentInterval === 'month' && iv === 'year' && rank(code) >= rank(currentPlan))
 
   return (
-    <div className="space-y-3" data-testid="billing-plan-change">
-      {status.scheduled && (
-        <div role="status" className="rounded-2xl border border-warning/30 bg-warning/[0.06] px-4 py-3 flex flex-wrap items-center gap-3"
-          data-testid="billing-scheduled-banner">
-          <p className="text-small text-primary flex-1 min-w-[12rem]">
-            {t('settings.billing.change.scheduledBanner', {
-              plan: planName(status.scheduled.planCode),
-              interval: t(`settings.billing.interval.${status.scheduled.interval}`),
-              date: date(status.scheduled.effectiveAt),
-              price: status.scheduled.amountMinor != null ? egp(status.scheduled.amountMinor, i18n.language) : '—',
-            })}
-          </p>
-          <Button variant="secondary" size="sm" onClick={undo} loading={busy === 'undo'} disabled={busy !== null}>
-            {t('settings.billing.change.undo')}
-          </Button>
-        </div>
-      )}
-      {status.cancel && (
-        <div role="status" className="rounded-2xl border border-warning/30 bg-warning/[0.06] px-4 py-3 flex flex-wrap items-center gap-3"
-          data-testid="billing-cancel-banner">
-          <p className="text-small text-primary flex-1 min-w-[12rem]">
-            {t(status.cancel.source === 'shopify_uninstall' ? 'settings.billing.change.cancelBannerShopify'
-              : 'settings.billing.change.cancelBanner', { date: date(status.cancel.effectiveAt) })}
-          </p>
-          <Button variant="secondary" size="sm" onClick={undo} loading={busy === 'undo'} disabled={busy !== null}>
-            {t('settings.billing.change.undo')}
-          </Button>
-        </div>
-      )}
-      {status.upgrade?.status === 'checking' && (
-        <p role="status" className="text-small text-muted">{t('settings.billing.change.result.checking')}</p>
-      )}
-
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <p className="text-body font-semibold text-primary">{t('settings.billing.change.title')}</p>
-        <div role="radiogroup" aria-label={t('settings.billing.intervalLabel')} className="inline-flex rounded-lg border border-line p-0.5">
-          {(['month', 'year'] as const).map(iv => (
-            <button key={iv} type="button" role="radio" aria-checked={interval === iv} onClick={() => setBillingInterval(iv)}
-              className={cn('px-3 h-8 rounded-md text-small',
-                interval === iv ? 'bg-trace-blue/10 text-trace-blue-hover font-semibold' : 'text-primary/80 hover:bg-elevated')}>
-              {t(`settings.billing.interval.${iv}`)}
-            </button>
-          ))}
-        </div>
+    <section id="plans" aria-labelledby="billing-plans-title" className="flex flex-col gap-3.5 scroll-mt-4"
+      data-testid="billing-plan-change">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 id="billing-plans-title" className="text-[18px] font-bold text-primary">{t('settings.billing.change.title')}</h3>
+        <IntervalToggle value={interval} onChange={setBillingInterval} />
       </div>
-
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3.5 sm:grid-cols-3">
         {shown.map(p => {
           const current = p.code === currentPlan && p.interval === currentInterval
           const up = immediate(p.code, p.interval)
           return (
-            <div key={p.code} className={cn('rounded-2xl border bg-surface p-4 flex flex-col gap-2',
-              current ? 'border-trace-blue/40' : 'border-line')} data-testid={`billing-change-${p.code}`}>
-              <p className="text-body font-semibold text-primary">{planName(p.code)}</p>
-              <p className="text-h3 text-primary">
-                {t('settings.billing.price', { amount: egp(p.amountMinor, i18n.language) })}
-                <span className="text-small text-muted"> / {t(`settings.billing.per.${p.interval}`)}</span>
-              </p>
-              <ul className="text-small text-muted space-y-0.5 flex-1">
-                <li>{p.limits.pieces == null ? t('settings.billing.unlimitedPieces') : t('settings.billing.pieces', { count: p.limits.pieces })}</li>
-                <li>{p.limits.users == null ? t('settings.billing.unlimitedUsers') : t('settings.billing.users', { count: p.limits.users })}</li>
-                <li>{p.limits.locations == null ? t('settings.billing.unlimitedLocations') : t('settings.billing.locations', { count: p.limits.locations })}</li>
-                {p.features.analytics && <li>{t('settings.billing.analytics')}</li>}
-                {p.features.bazar_pos && <li>{t('settings.billing.bazar')}</li>}
-              </ul>
-              {current ? (
-                <p className="text-small font-semibold text-trace-blue-hover text-center py-2">{t('settings.billing.change.current')}</p>
-              ) : (
-                <Button variant={up ? 'primary' : 'secondary'} onClick={() => open(p.code, p.interval)}
-                  loading={busy === `quote-${p.code}-${p.interval}`} disabled={busy !== null}>
-                  {t(up ? 'settings.billing.change.upgrade' : 'settings.billing.change.downgrade')}
-                </Button>
-              )}
-            </div>
+            <PlanCard key={p.code} plan={p} testId={`billing-change-${p.code}`}
+              marker={p.code === currentPlan ? t('settings.billing.yourPlan') : undefined}
+              action={current ? 'current' : {
+                label: t(up ? 'settings.billing.change.upgrade' : 'settings.billing.change.downgrade'),
+                variant: up ? 'primary' : 'secondary',
+                onClick: () => pc.open(p.code, p.interval),
+                loading: pc.busy === `quote-${p.code}-${p.interval}`,
+                disabled: pc.busy !== null,
+              }} />
           )
         })}
       </div>
+      <p className="text-small text-muted" data-testid="billing-rules-note">{t('settings.billing.rulesNote')}</p>
+      <Outcome pc={pc} at="plans" />
+    </section>
+  )
+}
 
-      {!status.cancel && (
-        <button type="button" className="text-small text-muted underline hover:text-primary"
-          onClick={() => open('free', 'month')} disabled={busy !== null} data-testid="billing-cancel">
+/** Bottom of the tab: "Cancel subscription" (dashed box, explanation + button); gone once a cancel is scheduled. */
+export function CancelRow({ pc, periodEnd }: { pc: PlanChange; periodEnd?: string }) {
+  const { t } = useTranslation()
+  if (pc.status.cancel) return null
+  return (
+    <section aria-label={t('settings.billing.change.cancel')}
+      className="rounded-2xl border border-dashed border-line px-5 py-4 flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-small text-primary/80 flex-1 min-w-[14rem]">
+          {periodEnd
+            ? t('settings.billing.change.cancelRow', { plan: pc.planName(pc.currentPlan), date: pc.date(periodEnd) })
+            : t('settings.billing.change.cancelRowNoDate')}
+        </p>
+        <button type="button" onClick={() => pc.open('free', 'month')} disabled={pc.busy !== null}
+          data-testid="billing-cancel"
+          className="btn h-10 px-4 rounded-xl border border-danger/30 bg-surface text-danger text-small font-semibold hover:bg-danger/[0.06] disabled:opacity-50">
           {t('settings.billing.change.cancel')}
         </button>
-      )}
-
-      {message && <p role="status" className="text-small text-primary" data-testid="billing-change-result">{message}</p>}
-      {error && (
-        <div role="alert" className="text-small text-danger bg-danger/10 border border-danger/25 rounded px-3 py-2">
-          {error}
-        </div>
-      )}
-
-      {dialog && (
-        <Modal onClose={() => busy === null && setDialog(null)} title={dialogTitle(dialog)}>
-          <div className="space-y-3" data-testid="billing-change-dialog">
-            <p className="text-small text-primary" data-testid="billing-change-dialog-body">{dialogBody(dialog)}</p>
-            {dialog.quote.dryRun && <p className="text-caption text-muted">{t('settings.billing.change.dryRun')}</p>}
-            <div className="flex flex-wrap justify-end gap-2 pt-1">
-              <Button variant="secondary" onClick={() => setDialog(null)} disabled={busy !== null}>
-                {dialog.quote.kind === 'cancel' ? t('settings.billing.change.keep') : t('settings.billing.change.back')}
-              </Button>
-              <span data-testid="billing-change-confirm">
-                <Button variant={dialog.quote.kind === 'cancel' ? 'danger' : 'primary'} onClick={confirm}
-                  loading={busy === 'confirm'} disabled={busy !== null}>
-                  {confirmLabel(dialog)}
-                </Button>
-              </span>
-            </div>
-          </div>
-        </Modal>
-      )}
-    </div>
+      </div>
+      <Outcome pc={pc} at="cancel" />
+    </section>
   )
+}
 
-  function dialogTitle(d: Dialog) {
+/** The confirm dialog (upgrade / switch at renewal / cancel). */
+export function PlanChangeDialog({ pc }: { pc: PlanChange }) {
+  const { t, i18n } = useTranslation()
+  const d = pc.dialog
+  if (!d) return null
+
+  function title(d: Dialog) {
     if (d.quote.kind === 'cancel') return t('settings.billing.change.cancelTitle')
-    if (d.quote.kind === 'upgrade') return t('settings.billing.change.upgradeTitle', { plan: planName(d.planCode) })
-    return t('settings.billing.change.scheduleTitle', { plan: planName(d.planCode) })
+    if (d.quote.kind === 'upgrade') return t('settings.billing.change.upgradeTitle', { plan: pc.planName(d.planCode) })
+    return t('settings.billing.change.scheduleTitle', { plan: pc.planName(d.planCode) })
   }
 
-  function dialogBody(d: Dialog) {
+  function body(d: Dialog) {
     const q = d.quote
     const per = t(`settings.billing.per.${d.interval}`)
     const price = q.newPriceMinor != null ? egp(q.newPriceMinor, i18n.language) : '—'
-    if (q.kind === 'cancel') return t('settings.billing.change.cancelBody', { date: date(q.periodEnd) })
+    if (q.kind === 'cancel') return t('settings.billing.change.cancelBody', { date: pc.date(q.periodEnd) })
     if (q.kind === 'scheduled') {
-      return t('settings.billing.change.scheduleBody', { date: date(q.effectiveAt), plan: planName(d.planCode), price, per })
+      return t('settings.billing.change.scheduleBody', { date: pc.date(q.effectiveAt), plan: pc.planName(d.planCode), price, per })
     }
     const now = q.free ? t('settings.billing.change.upgradeFree')
       : q.newCycle ? t('settings.billing.change.upgradeCredit', { amount: egp(q.chargeMinor, i18n.language),
           credit: egp(q.creditMinor ?? 0, i18n.language) })
       : t('settings.billing.change.upgradeCharge', { amount: egp(q.chargeMinor, i18n.language), days: q.daysLeft })
     const then = q.newCycle ? t('settings.billing.change.upgradeThenYearly', { price })
-      : t('settings.billing.change.upgradeThen', { date: date(q.periodEnd), price, per })
+      : t('settings.billing.change.upgradeThen', { date: pc.date(q.periodEnd), price, per })
     return `${now} ${then}`
   }
 
@@ -245,6 +258,26 @@ export default function PlanChangePanel({ plans, status, currentPlan, currentInt
       return d.quote.free ? t('settings.billing.change.confirmUpgradeFree')
         : t('settings.billing.change.confirmUpgrade', { amount: egp(d.quote.chargeMinor, i18n.language) })
     }
-    return t('settings.billing.change.confirmSchedule', { date: date(d.quote.effectiveAt) })
+    return t('settings.billing.change.confirmSchedule', { date: pc.date(d.quote.effectiveAt) })
   }
+
+  return (
+    <Modal onClose={() => pc.busy === null && pc.setDialog(null)} title={title(d)}>
+      <div className="space-y-3" data-testid="billing-change-dialog">
+        <p className="text-small text-primary" data-testid="billing-change-dialog-body">{body(d)}</p>
+        {d.quote.dryRun && <p className="text-caption text-muted">{t('settings.billing.change.dryRun')}</p>}
+        <div className="flex flex-wrap justify-end gap-2 pt-1">
+          <Button variant="secondary" onClick={() => pc.setDialog(null)} disabled={pc.busy !== null}>
+            {d.quote.kind === 'cancel' ? t('settings.billing.change.keep') : t('settings.billing.change.back')}
+          </Button>
+          <span data-testid="billing-change-confirm">
+            <Button variant={d.quote.kind === 'cancel' ? 'danger' : 'primary'} onClick={pc.confirm}
+              loading={pc.busy === 'confirm'} disabled={pc.busy !== null}>
+              {confirmLabel(d)}
+            </Button>
+          </span>
+        </div>
+      </div>
+    </Modal>
+  )
 }

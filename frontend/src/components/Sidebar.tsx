@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import type { Me } from '../api'
 import { Logo } from './Logo'
+import SidebarPlanUsage from './SidebarPlanUsage'
 import { cn } from './ui'
 import { analyticsEnabled, isReadyPage, type AnalyticsPageId } from '../analytics/flag'
 import { sharedSearch } from '../analytics/period'
@@ -485,6 +486,7 @@ export default function Sidebar({ role, me, navOpen, onCloseNav, notOpened = nul
             {link({ to: '/settings', icon: Settings, labelKey: 'nav.settings' }, true)}
           </div>
         )}
+        {!isWorker && <SidebarPlanUsage me={me} collapsed={collapsed} tipProps={bind} />}
         <div className={cn('px-[18px] py-[14px] flex items-center gap-2.5', !isWorker && 'border-t border-sidebar-line',
           collapsed && 'min-[900px]:justify-center min-[900px]:px-0')}
           {...bind(me?.name ?? (role ? t(`users.roles.${role}`) : ''))} tabIndex={collapsed ? 0 : undefined}>

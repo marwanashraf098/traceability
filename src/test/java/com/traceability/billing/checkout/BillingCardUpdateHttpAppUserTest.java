@@ -514,14 +514,27 @@ class BillingCardUpdateHttpAppUserTest {
     }
 
     @Test
-    void s1_switchOff_404_andNoKeysInGetBilling() {
+    void s1_switchOff_404_cardShownButNoCardUpdate() {
+        // Billing restyle review (approved 2026-12-07): the saved card is shown whatever the switch says; only the
+        // Change card action (cardUpdate) is behind it.
         Fixture f = activeSubscription();
         settings.setEnabled(false);
         ResponseEntity<String> res = send(HttpMethod.POST, "/api/v1/billing/card", owner(f), null);
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
         JsonNode overview = json(send(HttpMethod.GET, "/api/v1/billing", owner(f), null));
-        assertThat(overview.has("card")).isFalse();
+        assertThat(overview.path("card").path("last4").asText()).isNotBlank();
+        assertThat(overview.path("card").has("brand")).isTrue();
         assertThat(overview.has("cardUpdate")).isFalse();
+        pg.update("UPDATE billing_subscriptions SET state = 'past_due', past_due_since = now()"
+            + " WHERE tenant_id = ?", f.tenant());
+        try {
+            JsonNode pastDue = json(send(HttpMethod.GET, "/api/v1/billing", owner(f), null));
+            assertThat(pastDue.path("card").path("last4").asText()).isNotBlank();
+            assertThat(pastDue.has("cardUpdate")).isFalse();
+        } finally {
+            pg.update("UPDATE billing_subscriptions SET state = 'active', past_due_since = NULL"
+                + " WHERE tenant_id = ?", f.tenant());
+        }
         verify(sessions, never()).createSession(any());
     }
 

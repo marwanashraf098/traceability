@@ -11,11 +11,14 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 
 /**
  * Kashier S6b — what the owner sees and is sent about plan limits. Every method runs on the caller's transaction +
@@ -67,17 +70,41 @@ public class PlanLimitNotices {
         this.kashier = kashier;
     }
 
-    /** /me's plan keys; {@code bazarAllowed}: may the sidebar show Bazar (false = Bazar POS not in the plan, no live bazar). */
-    public record Me(Map<String, Object> features, Map<String, Object> notice, boolean bazarAllowed) {
-        static final Me NONE = new Me(null, null, true);
+    /**
+     * /me's plan keys; {@code bazarAllowed}: may the sidebar show Bazar (false = Bazar POS not in the plan, no live bazar);
+     * {@code usage}: {@link #ME_USAGE_KEY} (owner / manager, billing on, a plan that applies — see {@link #forMe}).
+     */
+    public record Me(Map<String, Object> features, Map<String, Object> notice, boolean bazarAllowed,
+                     Map<String, Object> usage) {
+        static final Me NONE = new Me(null, null, true, null);
     }
 
+    /** /me's sidebar pieces card: {planCode, state, pieces {used, limit|null}, trialDaysLeft|null}. */
+    public static final String ME_USAGE_KEY = "planUsage";
+    /** Effective-plan sources the sidebar card shows; exempt / billing_off / error = no card. */
+    static final List<String> USAGE_SOURCES = List.of(Entitlements.SOURCE_SUBSCRIPTION, Entitlements.SOURCE_TRIAL,
+        Entitlements.SOURCE_FREE, Entitlements.SOURCE_BEFORE_PAID_START);
+
     public Me forMe(UUID tenantId, String role) {
+        return forMe(tenantId, role, null);
+    }
+
+    /**
+     * /me's plan keys. ONE effective plan and at most ONE count per dimension per call: the notice and the sidebar
+     * card ({@code planUsage}) share them, so the card adds no second pieces count; without the notice the card's
+     * pieces count comes from a per-tenant 60 s cache (one count per tenant per minute). {@code trialDaysLeft}: the running
+     * trial's days left (BillingTrials, already read by /me), or null.
+     */
+    public Me forMe(UUID tenantId, String role, Long trialDaysLeft) {
         boolean owner = "owner".equals(role);
+        boolean wantUsage = owner || "manager".equals(role);
         boolean refusing = settings.refusing();
-        if (!refusing && !(owner && settings.noticesEnabled())) return Me.NONE;
+        boolean wantNotice = refusing || (owner && settings.noticesEnabled());
+        if (!wantNotice && !wantUsage) return Me.NONE;
         if (!rollout.on(tenantId)) return Me.NONE;
         Entitlements.Effective e = entitlements.effective(tenantId);
+        Map<String, Long> counts = new HashMap<>();
+        Function<String, Long> count = dim -> counts.computeIfAbsent(dim, d -> PlanUsage.count(jdbc, tenantId, d));
         Map<String, Object> features = null;
         boolean bazarAllowed = true;
         if (refusing && (!e.features().analytics() || !e.features().bazarPos())) {
@@ -86,8 +113,67 @@ public class PlanLimitNotices {
             features.put("bazarPos", e.features().bazarPos());
             if (!e.features().bazarPos()) bazarAllowed = hasLiveBazar(tenantId);
         }
-        Map<String, Object> notice = owner ? notice(tenantId, e, refusing) : null;
-        return new Me(features, notice, bazarAllowed);
+        Map<String, Object> notice = owner && wantNotice ? notice(e, refusing, count) : null;
+        Map<String, Object> usage = null;
+        if (wantUsage && USAGE_SOURCES.contains(e.source())) {
+            // The sidebar card's pieces count: the notice's count when it ran in this request (fresh — it refreshes
+            // the cache), else the tenant's cached count (≤ usageCacheTtl old), else one count.
+            Long fresh = counts.get(PlanUsage.PIECES);
+            long pieces = fresh != null ? cachePut(tenantId, fresh) : cachedPieces(tenantId);
+            usage = usage(e, pieces, trialDaysLeft);
+        }
+        return new Me(features, notice, bazarAllowed, usage);
+    }
+
+    // ── /me planUsage cache (billing restyle review, 2026-12-07) ────────────────────────────────────────────────
+    // Per tenant, in memory, TTL only (default 60 s): /me is hot and the pieces count is the expensive one. Not
+    // invalidated on receiving / piece moves — a correct invalidation would have to run after commit from the ledger's
+    // hot path; the card is display only and a minute old at most. The notice never reads it (always fresh).
+
+    private record CachedCount(long value, long atNanos) {}
+
+    private final java.util.concurrent.ConcurrentHashMap<UUID, CachedCount> usageCache =
+        new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile java.time.Duration usageCacheTtl = java.time.Duration.ofSeconds(60);
+    private volatile java.util.function.LongSupplier nanoClock = System::nanoTime;
+
+    @org.springframework.beans.factory.annotation.Value("${traced.billing.plan-usage-cache-seconds:60}")
+    void setUsageCacheSeconds(long seconds) {
+        this.usageCacheTtl = java.time.Duration.ofSeconds(Math.max(0, seconds));
+    }
+
+    /** Tests: a fake monotonic clock (nanoseconds). */
+    void setNanoClock(java.util.function.LongSupplier clock) {
+        this.nanoClock = clock;
+    }
+
+    private long cachedPieces(UUID tenantId) {
+        CachedCount c = usageCache.get(tenantId);
+        long now = nanoClock.getAsLong();
+        if (c != null && now - c.atNanos() < usageCacheTtl.toNanos()) return c.value();
+        return cachePut(tenantId, PlanUsage.count(jdbc, tenantId, PlanUsage.PIECES));
+    }
+
+    private long cachePut(UUID tenantId, long value) {
+        long now = nanoClock.getAsLong();
+        if (usageCache.size() > 10_000) {
+            long ttl = usageCacheTtl.toNanos();
+            usageCache.entrySet().removeIf(en -> now - en.getValue().atNanos() >= ttl);
+        }
+        usageCache.put(tenantId, new CachedCount(value, now));
+        return value;
+    }
+
+    private static Map<String, Object> usage(Entitlements.Effective e, long piecesUsed, Long trialDaysLeft) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("planCode", e.planCode());
+        out.put("state", e.source());
+        Map<String, Object> pieces = new LinkedHashMap<>();
+        pieces.put("used", piecesUsed);
+        pieces.put("limit", e.limits().pieces());
+        out.put("pieces", pieces);
+        out.put("trialDaysLeft", Entitlements.SOURCE_TRIAL.equals(e.source()) ? trialDaysLeft : null);
+        return out;
     }
 
     private boolean hasLiveBazar(UUID tenantId) {
@@ -96,18 +182,33 @@ public class PlanLimitNotices {
             Boolean.class, tenantId));
     }
 
-    private Map<String, Object> notice(UUID tenantId, Entitlements.Effective e, boolean refusing) {
+    private Map<String, Object> notice(Entitlements.Effective e, boolean refusing, Function<String, Long> count) {
         if (!e.limits().any()) return null;
+        if (refusing && e.free()) {
+            // restricted: the first dimension over (kind / dimension / used / limit as before) plus EVERY dimension
+            // over ({@code over}, in DIMENSIONS order) and the plan, so the bar can list them all.
+            List<Map<String, Object>> over = new ArrayList<>();
+            for (String dim : PlanUsage.DIMENSIONS) {
+                Integer limit = e.limits().of(dim);
+                if (limit == null) continue;
+                long used = count.apply(dim);
+                if (used > limit) over.add(dimension(dim, used, limit));
+            }
+            if (!over.isEmpty()) {
+                Map<String, Object> first = over.get(0);
+                Map<String, Object> r = row("restricted", (String) first.get("dimension"),
+                    (Long) first.get("used"), (Integer) first.get("limit"));
+                r.put("planCode", e.planCode());
+                r.put("over", over);
+                return r;
+            }
+        }
         Map<String, Object> worst = null;
         double worstPct = -1;
-        for (String dim : PlanUsage.DIMENSIONS) {
+        for (String dim : NOTICE_DIMENSIONS) {
             Integer limit = e.limits().of(dim);
             if (limit == null) continue;
-            long used = PlanUsage.count(jdbc, tenantId, dim);
-            if (refusing && e.free() && used > limit) {
-                return row("restricted", dim, used, limit);
-            }
-            if (!NOTICE_DIMENSIONS.contains(dim)) continue;
+            long used = count.apply(dim);
             double pct = limit == 0 ? (used > 0 ? 1000 : 0) : used * 100.0 / limit;
             if (pct > worstPct) {
                 worstPct = pct;
@@ -116,6 +217,14 @@ public class PlanLimitNotices {
         }
         if (!settings.noticesEnabled() || worst == null || worstPct < WARN_PERCENT) return null;
         return worst;
+    }
+
+    private static Map<String, Object> dimension(String dim, long used, int limit) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("dimension", dim);
+        m.put("used", used);
+        m.put("limit", limit);
+        return m;
     }
 
     private static Map<String, Object> row(String kind, String dim, long used, int limit) {

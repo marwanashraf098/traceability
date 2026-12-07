@@ -3025,7 +3025,6 @@
         "upgrade": "Upgrade",
         "downgrade": "Switch at renewal",
         "cancel": "Cancel subscription",
-        "loading": "Checking the price…",
         "quoteError": "The price couldn't be checked. Try again.",
         "upgradeTitle": "Upgrade to {{plan}}",
         "upgradeCharge": "You'll be charged EGP {{amount}} now on your saved card — the difference for the {{days}} days left in this period.",
@@ -3058,7 +3057,9 @@
           "checking": "We're confirming the payment. Your plan switches as soon as it's confirmed.",
           "dry_run": "Test run — nothing was charged or changed."
         },
-        "error": "Your plan couldn't be changed. Nothing was charged — try again."
+        "error": "Your plan couldn't be changed. Nothing was charged — try again.",
+        "cancelRow": "Cancel anytime. You keep {{plan}} until {{date}}, then move to Free. Nothing is deleted.",
+        "cancelRowNoDate": "Cancel anytime. You keep your plan until the end of the paid period, then move to Free. Nothing is deleted."
       },
       "history": {
         "title": "Payment history",
@@ -3108,7 +3109,25 @@
           "charge": "We charge EGP 1 to check your card. It isn't refunded.",
           "back": "Back",
           "continue": "Continue to Kashier"
-        }
+        },
+        "subtitle": "Used for every renewal."
+      },
+      "yourPlan": "Your plan",
+      "onTrialNow": "On trial now",
+      "choosePlan": "Choose a plan",
+      "nextRenewal": "Next renewal",
+      "endsOn": "Ends on",
+      "endsOnLine": "Ends on {{date}}",
+      "trialDays": "Trial days used",
+      "rulesNote": "Prices include VAT. An upgrade starts now and charges only the difference for the days left; a smaller plan starts at your next renewal. No refunds.",
+      "changesOff": "Plan changes aren't available right now. Contact us on",
+      "lockedPastDue": "You can change or cancel your plan once this payment is made.",
+      "status": {
+        "active": "Active",
+        "past_due": "Payment due",
+        "trialing": "Free trial",
+        "free": "Free",
+        "from": "{{plan}} from {{date}}"
       }
     },
     "sections": {
@@ -8477,17 +8496,43 @@
       "locations": "Locations"
     },
     "bar": {
-      "restricted": "You're over the Free plan's limits — upgrade, or choose what to keep.",
       "limit_100": "You've reached your plan's limit.",
       "limit_80": "You're close to your plan's limit.",
       "usage": "{{what}}: {{used}} of {{limit}}.",
-      "upgrade": "Upgrade"
+      "upgrade": "Upgrade",
+      "restrictedTitle": "You're over the {{plan}} plan's limits.",
+      "restrictedHint": "You can't add more until you upgrade or choose what to keep.",
+      "keep": "Choose what to keep"
     },
     "usage": {
       "title": "Usage",
       "of": "{{used}} of {{limit}}",
-      "unlimited": "{{used}} · Unlimited"
+      "unlimited": "{{used}} · Unlimited",
+      "atLimit": "At your limit",
+      "over_one": "{{count}} over your plan",
+      "over_other": "{{count}} over your plan"
     },
     "receivingWarning": "This receipt would take you past your plan's limit of {{limit}} pieces ({{counted}} now + {{adding}} here). Finishing it will be refused unless you receive fewer or upgrade."
+  },
+  "planUsage": {
+    "planHeader": "{{plan}} plan",
+    "trialHeader": "{{plan}} · free trial",
+    "noPlanHeader": "Your plan",
+    "daysLeft_one": "{{count}} day left",
+    "daysLeft_other": "{{count}} days left",
+    "limitReached": "Limit reached",
+    "pieces": "Pieces",
+    "unlimited": "{{used}} · unlimited",
+    "upgrade": "Upgrade plan →",
+    "seePlans": "See plans →",
+    "choosePlan": "Choose a plan →",
+    "aria": {
+      "normal": "Pieces used on {{plan}}, open Billing",
+      "near": "Pieces near the {{plan}} limit, open Billing",
+      "reached": "Pieces limit reached on {{plan}}, open Billing",
+      "trial_one": "{{plan}} free trial, {{count}} day left, open Billing",
+      "trial_other": "{{plan}} free trial, {{count}} days left, open Billing",
+      "ring": "Pieces {{pct}} percent used, open Billing"
+    }
   }
 }

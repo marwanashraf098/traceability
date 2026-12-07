@@ -150,13 +150,20 @@ public class UserService {
         if (places) self.put("placesDormant", !com.traceability.places.Places.anySetUp(jdbc, tenantId));
         // Kashier S6b — the plan's keys (PlanLimitNotices.forMe: absent unless refusals / limit notices are on for a
         // billing-on tenant). Bazar POS not in the plan → no Bazar item / wizard, unless a bazar is live (it finishes).
+        // Sidebar pieces card (planUsage, owner / manager): same call, same counts as the notice — no second count.
+        com.traceability.billing.trial.BillingTrials.Trial barTrial = billingTrials == null ? null
+            : billingTrials.barTrial(tenantId);
         com.traceability.billing.entitlements.PlanLimitNotices.Me plan = planLimitNotices == null ? null
-            : planLimitNotices.forMe(tenantId, (String) self.get("role"));
+            : planLimitNotices.forMe(tenantId, (String) self.get("role"),
+                barTrial == null ? null : billingTrials.daysLeft(barTrial));
         if (plan != null && plan.features() != null) {
             self.put(com.traceability.billing.entitlements.PlanLimitNotices.ME_FEATURES_KEY, plan.features());
         }
         if (plan != null && plan.notice() != null) {
             self.put(com.traceability.billing.entitlements.PlanLimitNotices.ME_NOTICE_KEY, plan.notice());
+        }
+        if (plan != null && plan.usage() != null) {
+            self.put(com.traceability.billing.entitlements.PlanLimitNotices.ME_USAGE_KEY, plan.usage());
         }
         boolean bazarInPlan = plan == null || plan.features() == null
             || Boolean.TRUE.equals(plan.features().get("bazarPos"));
@@ -204,7 +211,7 @@ public class UserService {
         // trial, the paid plans announcement is left out of /me for every role: one bar, never two.
         boolean trialBar = false;
         if (billingTrials != null) {
-            trialBar = billingTrials.barTrial(tenantId) != null;
+            trialBar = barTrial != null;
             Map<String, Object> trial = trialBar ? billingTrials.forMe(tenantId, userId, (String) self.get("role")) : null;
             if (trial != null) self.put(com.traceability.billing.trial.BillingTrials.ME_KEY, trial);
         }

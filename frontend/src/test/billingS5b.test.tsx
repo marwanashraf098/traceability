@@ -82,7 +82,7 @@ describe('Settings › Billing › Payment history', () => {
     expect(paid).toHaveTextContent('2 Dec 2026')
     expect(paid).toHaveTextContent('Plus · Monthly · renewal')
     expect(paid).toHaveTextContent('2 Dec 2026 – 1 Jan 2027')
-    expect(paid).toHaveTextContent('EGP 999.00')
+    expect(paid).toHaveTextContent('EGP 999')
     expect(paid).toHaveTextContent('Visa •••• 1019')
     expect(paid).toHaveTextContent('Paid')
     expect(paid).toHaveTextContent('TRC-TEST-2026-000002')

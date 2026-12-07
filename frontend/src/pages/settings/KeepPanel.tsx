@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { KeepView, ServerMessageError, getKeepView, saveKeepChoice } from '../../api'
 import { Button, cn } from '../../components/ui'
+import { BillingError } from './billingUi'
 
 // Kashier S7b — "Choose what to keep". Shown in Settings › Billing only while a plan boundary is coming up (a scheduled
 // downgrade / cancel at the period end, or a past-due store's move to Free + 7 days) AND the new plan would put
@@ -9,7 +10,13 @@ import { Button, cn } from '../../components/ui'
 // of what's in stock) with a running total against the new limit. Saving records the choice; nothing moves until the
 // boundary, where the server re-checks it. Renders nothing otherwise.
 
-export default function KeepPanel({ onSaved }: { onSaved?: () => void }) {
+export default function KeepPanel({ onSaved, onReady, bare = false }: {
+  onSaved?: () => void
+  /** Called once the view has loaded (rendered or not) — the tab's #keep scroll waits for it. */
+  onReady?: () => void
+  /** Inside the scheduled / cancel banner: no card of its own. */
+  bare?: boolean
+}) {
   const { t, i18n } = useTranslation()
   const [view, setView] = useState<KeepView | null>(null)
   const [users, setUsers] = useState<Record<string, boolean>>({})
@@ -28,7 +35,8 @@ export default function KeepPanel({ onSaved }: { onSaved?: () => void }) {
   }
 
   useEffect(() => {
-    getKeepView().then(load).catch(() => setView(null))
+    getKeepView().then(load).catch(() => setView(null)).finally(() => onReady?.())
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const totals = useMemo(() => {
@@ -77,9 +85,10 @@ export default function KeepPanel({ onSaved }: { onSaved?: () => void }) {
   }
 
   return (
-    <section className="rounded-2xl border border-warning/40 bg-surface p-4 flex flex-col gap-4" data-testid="billing-keep">
+    <section id="keep" aria-labelledby="billing-keep-title" data-testid="billing-keep"
+      className={cn('flex flex-col gap-4 scroll-mt-4', !bare && 'rounded-2xl border border-warning/40 bg-surface px-6 max-sm:px-4 py-5')}>
       <div className="flex flex-col gap-1">
-        <h3 className="text-body font-semibold text-primary">{t('billing.keep.title')}</h3>
+        <h3 id="billing-keep-title" className="text-body font-semibold text-primary">{t('billing.keep.title')}</h3>
         <p className="text-small text-muted">
           {t(`billing.keep.intro.${view.boundary.trigger}`, { when, plan: t(`settings.billing.plans.${view.boundary.planCode}`) })}
         </p>
@@ -88,19 +97,21 @@ export default function KeepPanel({ onSaved }: { onSaved?: () => void }) {
         {view.chosen && <p className="text-caption text-muted" data-testid="billing-keep-chosen">{t('billing.keep.chosen')}</p>}
       </div>
 
+      {((over.users && limits.users != null) || (over.locations && limits.locations != null)) && (
+      <div className="grid gap-7 md:grid-cols-2">
       {over.users && limits.users != null && (
-        <fieldset className="flex flex-col gap-2" data-testid="billing-keep-users">
-          <legend className="text-small font-semibold text-primary">
-            {t('billing.keep.users.title')}{' '}
+        <fieldset className="flex flex-col gap-2 min-w-0" data-testid="billing-keep-users">
+          <legend className="w-full flex justify-between gap-2 pb-1.5 text-small font-semibold text-primary">
+            <span>{t('billing.keep.users.title')}</span>{' '}
             <Count used={totals.users} limit={limits.users} />
           </legend>
           {(view.users ?? []).map(u => (
-            <label key={u.id} className="flex items-center gap-2 text-small text-primary">
+            <label key={u.id} className="flex items-center gap-2.5 min-h-[36px] border-b border-line last:border-b-0 text-small text-primary">
               <input type="checkbox" checked={users[u.id] ?? u.keep} disabled={u.locked}
                 onChange={e => setUsers(s => ({ ...s, [u.id]: e.target.checked }))} />
-              <span>{u.name}</span>
-              <span className="text-caption text-muted">· {t(`billing.keep.role.${u.role}`, { defaultValue: u.role })}</span>
-              {u.locked && <span className="text-caption text-muted">· {t('billing.keep.users.locked')}</span>}
+              <span className="flex-1 min-w-0 truncate">{u.name}{' '}
+                <span className="text-muted">· {t(`billing.keep.role.${u.role}`, { defaultValue: u.role })}</span></span>
+              {u.locked && <span className="text-caption text-muted">{t('billing.keep.users.locked')}</span>}
             </label>
           ))}
           <p className="text-caption text-muted">{t('billing.keep.users.note')}</p>
@@ -108,28 +119,30 @@ export default function KeepPanel({ onSaved }: { onSaved?: () => void }) {
       )}
 
       {over.locations && limits.locations != null && (
-        <fieldset className="flex flex-col gap-2" data-testid="billing-keep-locations">
-          <legend className="text-small font-semibold text-primary">
-            {t('billing.keep.locations.title')}{' '}
+        <fieldset className="flex flex-col gap-2 min-w-0" data-testid="billing-keep-locations">
+          <legend className="w-full flex justify-between gap-2 pb-1.5 text-small font-semibold text-primary">
+            <span>{t('billing.keep.locations.title')}</span>{' '}
             <Count used={totals.locations} limit={limits.locations} />
           </legend>
           {(view.locations ?? []).map(l => (
-            <label key={l.id} className="flex items-center gap-2 text-small text-primary">
+            <label key={l.id} className="flex items-center gap-2.5 min-h-[36px] border-b border-line last:border-b-0 text-small text-primary">
               <input type="checkbox" checked={locations[l.id] ?? l.keep} disabled={l.locked}
                 onChange={e => setLocations(s => ({ ...s, [l.id]: e.target.checked }))} />
-              <span>{l.name}</span>
-              <span className="text-caption text-muted">· {t('billing.keep.locations.pieces', { count: l.pieces })}</span>
-              {l.locked && <span className="text-caption text-muted">· {t(l.main ? 'billing.keep.locations.main' : 'billing.keep.locations.busy')}</span>}
+              <span className="flex-1 min-w-0 truncate">{l.name}{' '}
+                <span className="text-muted">· {t('billing.keep.locations.pieces', { count: l.pieces })}</span></span>
+              {l.locked && <span className="text-caption text-muted">{t(l.main ? 'billing.keep.locations.main' : 'billing.keep.locations.busy')}</span>}
             </label>
           ))}
           <p className="text-caption text-muted">{t('billing.keep.locations.note')}</p>
         </fieldset>
       )}
+      </div>
+      )}
 
       {over.pieces && limits.pieces != null && view.pieces && (
         <div className="flex flex-col gap-2" data-testid="billing-keep-pieces">
-          <p className="text-small font-semibold text-primary">
-            {t('billing.keep.pieces.title')}{' '}
+          <p className="flex justify-between gap-2 text-small font-semibold text-primary">
+            <span>{t('billing.keep.pieces.title')}</span>{' '}
             <Count used={totals.pieces} limit={limits.pieces} />
           </p>
           {view.pieces.lostDestroyed > 0 && (
@@ -138,23 +151,24 @@ export default function KeepPanel({ onSaved }: { onSaved?: () => void }) {
             </p>
           )}
           <p className="text-caption text-muted">{t('billing.keep.pieces.notHoldable', { count: view.pieces.notHoldable })}</p>
+          <div className="overflow-x-auto rounded-xl border border-line">
           <table className="w-full text-small">
             <thead>
-              <tr className="text-caption text-muted text-start">
-                <th className="text-start font-normal py-1">{t('billing.keep.pieces.variant')}</th>
-                <th className="text-end font-normal py-1">{t('billing.keep.pieces.inStock')}</th>
-                <th className="text-end font-normal py-1">{t('billing.keep.pieces.keep')}</th>
+              <tr className="text-caption uppercase tracking-wider text-muted text-start">
+                <th className="text-start font-medium px-3 py-2">{t('billing.keep.pieces.variant')}</th>
+                <th className="text-end font-medium px-3 py-2">{t('billing.keep.pieces.inStock')}</th>
+                <th className="text-end font-medium px-3 py-2">{t('billing.keep.pieces.keep')}</th>
               </tr>
             </thead>
             <tbody>
               {view.pieces.variants.map(v => (
                 <tr key={v.variantId} className="border-t border-line">
-                  <td className="py-1.5 text-primary">
+                  <td className="px-3 py-1.5 text-primary">
                     {v.productTitle}
                     {v.variantTitle && v.variantTitle !== 'Default Title' && <span className="text-muted"> / {v.variantTitle}</span>}
                   </td>
-                  <td className="py-1.5 text-end text-muted">{v.inStock}</td>
-                  <td className="py-1.5 text-end">
+                  <td className="px-3 py-1.5 text-end text-muted tabular-nums">{v.inStock}</td>
+                  <td className="px-3 py-1.5 text-end">
                     <input type="number" inputMode="numeric" min={v.minKeep} max={v.inStock}
                       aria-label={t('billing.keep.pieces.keepFor', { name: v.productTitle })}
                       className="w-20 h-8 rounded-md border border-line bg-surface px-2 text-end"
@@ -168,14 +182,15 @@ export default function KeepPanel({ onSaved }: { onSaved?: () => void }) {
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <Button onClick={save} disabled={busy} data-testid="billing-keep-save">{t('billing.keep.save')}</Button>
         {msg && <p role="status" className="text-small text-primary">{msg}</p>}
-        {error && <p role="alert" className="text-small text-danger">{error}</p>}
       </div>
+      {error && <BillingError>{error}</BillingError>}
     </section>
   )
 }

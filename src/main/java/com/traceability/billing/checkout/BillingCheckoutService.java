@@ -443,8 +443,12 @@ public class BillingCheckoutService {
             Map<String, Object> out = new LinkedHashMap<>();
             Map<String, Object> sub = new LinkedHashMap<>();
             List<Map<String, Object>> rows = jdbc.queryForList("""
-                    SELECT state, plan_code, interval, current_period_end, trial_ends_at
-                      FROM billing_subscriptions WHERE tenant_id = ?
+                    SELECT s.state, s.plan_code, s.interval, s.current_period_end, s.trial_ends_at,
+                           CASE WHEN s.state IN ('active', 'past_due') THEN p.amount_minor END AS amount_minor
+                      FROM billing_subscriptions s
+                      LEFT JOIN billing_plans p
+                        ON p.code = s.plan_code AND p.interval = s.interval AND p.version = s.plan_version
+                     WHERE s.tenant_id = ?
                     """, tenantId);
             if (rows.isEmpty()) {
                 sub.put("state", "free");
@@ -456,6 +460,9 @@ public class BillingCheckoutService {
                 sub.put("interval", r.get("interval"));
                 if (r.get("current_period_end") != null) sub.put("currentPeriodEnd", r.get("current_period_end").toString());
                 if (r.get("trial_ends_at") != null) sub.put("trialEndsAt", r.get("trial_ends_at").toString());
+                // Restyle 2026-12-07: the subscription's OWN price (its plan_version — what the renewal charges),
+                // shown on the current-plan card; only for a paid subscription.
+                if (r.get("amount_minor") != null) sub.put("amountMinor", ((Number) r.get("amount_minor")).longValue());
             }
             out.put("subscription", sub);
             // Kashier S8 — trial / no-trial / before-paid-start keys (absent while the trial switch is off).
@@ -476,11 +483,17 @@ public class BillingCheckoutService {
             if (pastDue != null) out.put("pastDue", pastDue);
             // S6b — usage against the effective plan's limits (the usage bars).
             if (planLimits != null) out.put("usage", planLimits.usage(tenantId));
-            // Change card — present only while TRACED_BILLING_CARD_UPDATE_ENABLED is on.
-            if (cardUpdate != null && cardUpdate.settings().enabled()) {
-                Map<String, Object> card = cardUpdate.card(tenantId);
-                if (card != null) out.put("card", card);
-                out.put("cardUpdate", cardUpdate.cardUpdate(tenantId));
+            // The saved card (brand, last 4, expiry) — always for an active / past_due subscription (billing restyle
+            // review, 2026-12-07); with the Change card switch on, also for any state (the dashed "no card" note).
+            // `cardUpdate` (the Change card button) only while TRACED_BILLING_CARD_UPDATE_ENABLED is on.
+            if (cardUpdate != null) {
+                boolean enabled = cardUpdate.settings().enabled();
+                Object state = sub.get("state");
+                if (enabled || "active".equals(state) || "past_due".equals(state)) {
+                    Map<String, Object> card = cardUpdate.card(tenantId);
+                    if (card != null) out.put("card", card);
+                }
+                if (enabled) out.put("cardUpdate", cardUpdate.cardUpdate(tenantId));
             }
             return out;
         });
