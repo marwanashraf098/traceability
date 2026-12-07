@@ -321,7 +321,8 @@ class AdminSnapshotHttpAppUserTest {
         }
     }
 
-    static final Set<String> ALLOWED = Set.of(
+    /** A3p's keys + (A5a) the billing sections' keys ({@link BillingSnapshotPaths#ALLOWED}). */
+    static final Set<String> ALLOWED = java.util.stream.Stream.concat(BillingSnapshotPaths.ALLOWED.stream(), Set.of(
             "v", "reason",
             "merchants.demo", "merchants.simulated", "merchants.genericCourier", "merchants.couriers[]",
             "merchants.stores[]", "merchants.stores[].id", "merchants.stores[].status", "merchants.stores[].disconnectedAt",
@@ -340,7 +341,8 @@ class AdminSnapshotHttpAppUserTest {
             "stock.lastError.source", "stock.lastError.at", "stock.lastError.errorClass", "stock.lastError.message",
             "stock.mainLinked", "stock.locationProblems",
             "stock.drift.at", "stock.drift.mode", "stock.drift.variantsChecked", "stock.drift.differences",
-            "stock.drift.confirmed", "stock.drift.stale");
+            "stock.drift.confirmed", "stock.drift.stale").stream())
+            .collect(java.util.stream.Collectors.toUnmodifiableSet());
 
     @Test
     void p1_storedKeysWithinAllowlist_noPii() throws Exception {

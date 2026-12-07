@@ -2,6 +2,7 @@
 // server. Customer data arrives masked; "Reveal" goes through the A2a reveal endpoint (passkey step-up). The URL holds
 // only the record's type, merchant and id — never a search query (that stays in memory, for "Back to results").
 import { useEffect, useState, type ReactNode } from 'react'
+import { MerchantBilling } from './subscriptions'
 import { MerchantSnapshot } from './snapshot'
 import { adminApi, AdminApiError, type RecordResponse } from './api'
 import { MerchantFlags } from './flags'
@@ -420,6 +421,7 @@ function MerchantView({ v, tenantId, navigate }: { v: J; tenantId: string; navig
       </section>
       <MerchantFlags tenantId={tenantId} />
       <MerchantSnapshot tenantId={tenantId} />
+      <MerchantBilling tenantId={tenantId} />
       <Section title="Connections">
         <table className="adm-table">
           <thead><tr><th>Connection</th><th>Status</th><th>Details</th></tr></thead>

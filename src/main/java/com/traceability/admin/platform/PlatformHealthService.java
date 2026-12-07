@@ -1,5 +1,8 @@
 package com.traceability.admin.platform;
 
+import com.traceability.admin.billing.AdminBillingSettings;
+import com.traceability.admin.billing.BillingHealthRules;
+
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.traceability.admin.AdminAudit;
@@ -54,10 +57,12 @@ public class PlatformHealthService {
     private final AdminAudit audit;
     private final TenantSnapshots snapshots;
     private final TenantDirectory directory;
+    private final AdminBillingSettings billingSettings;
     private final TtlCache<Map<String, Object>> platformCache = new TtlCache<>(PLATFORM_TTL, Clock.systemUTC());
 
     public PlatformHealthService(AdminDb db, AdminTenantLoop loop, AdminTenantFlags flags, AdminAudit audit,
                                  TenantSnapshots snapshots, TenantDirectory directory,
+                                 AdminBillingSettings billingSettings,
                                  @Value("${traced.admin.alerts.enabled:false}") boolean alertsEnabled) {
         this.alertsEnabled = alertsEnabled;
         this.db = db;
@@ -66,17 +71,32 @@ public class PlatformHealthService {
         this.audit = audit;
         this.snapshots = snapshots;
         this.directory = directory;
+        this.billingSettings = billingSettings;
     }
 
     /**
      * {@code at}: the newest snapshot row behind {@code tenants}; {@code computedAt}: per tenant (absent = no row yet,
      * "computing"); {@code snapshotState}: for the {@code snapshot_stale} rule.
      */
+    /**
+     * {@code billing} (A5a): the billing alert inputs — watched tenants NOT flagged Test account (their billing never
+     * pages anyone); {@code billingQuiet}: the test-flagged ones (their open billing alerts resolve without a notice).
+     */
     public record Snapshot(Instant at, Map<String, Object> platform, List<TenantInput> tenants, List<Tenant> ignored,
-                           Map<UUID, Instant> computedAt, HealthRules.SnapshotState snapshotState) {
+                           Map<UUID, Instant> computedAt, HealthRules.SnapshotState snapshotState,
+                           List<BillingHealthRules.Input> billing, Set<UUID> billingQuiet) {
         public Snapshot(Instant at, Map<String, Object> platform, List<TenantInput> tenants, List<Tenant> ignored) {
-            this(at, platform, tenants, ignored, Map.of(), null);
+            this(at, platform, tenants, ignored, Map.of(), null, List.of(), Set.of());
         }
+
+        public Snapshot(Instant at, Map<String, Object> platform, List<TenantInput> tenants, List<Tenant> ignored,
+                        Map<UUID, Instant> computedAt, HealthRules.SnapshotState snapshotState) {
+            this(at, platform, tenants, ignored, computedAt, snapshotState, List.of(), Set.of());
+        }
+    }
+
+    public AdminBillingSettings billingSettings() {
+        return billingSettings;
     }
 
     /** The hatch's jsonb as a map; null when it can't be read (the page then shows grey tiles). */
@@ -118,10 +138,20 @@ public class PlatformHealthService {
         }
         Map<UUID, TenantSnapshots.Row> rows = AdminTimings.time("health.snapshot", snapshots::all);
         List<TenantInput> inputs = new ArrayList<>();
+        List<BillingHealthRules.Input> billing = new ArrayList<>();
+        Set<UUID> billingQuiet = new java.util.HashSet<>();
         Map<UUID, Instant> computedAt = new HashMap<>();
         Instant newest = null;
         for (Tenant t : watched) {
             TenantSnapshots.Row r = rows.get(t.id());
+            AdminTenantFlags.Flags fl = f.get(t.id());
+            if (fl != null && fl.isTest()) {
+                billingQuiet.add(t.id());
+            } else {
+                boolean usable = r != null && r.billing() != null
+                        && (!forAlerts || SnapshotTiers.freshForAlerts(r.billingAt(), now));
+                billing.add(new BillingHealthRules.Input(t.id(), t.name(), usable ? r.billing() : null));
+            }
             TenantHealthFacts.Facts h = null;
             if (r != null && r.computedAt() != null) {
                 computedAt.put(t.id(), r.computedAt());
@@ -135,7 +165,8 @@ public class PlatformHealthService {
             TenantSnapshots.Staleness st = snapshots.staleness(rows, watched, now);
             state = new HealthRules.SnapshotState(st.known(), st.overdue(), st.oldestRowMinutes());
         }
-        return new Snapshot(newest == null ? now : newest, platform, inputs, ignored, computedAt, state);
+        return new Snapshot(newest == null ? now : newest, platform, inputs, ignored, computedAt, state, billing,
+                billingQuiet);
     }
 
     public Snapshot snapshot() {
@@ -164,7 +195,11 @@ public class PlatformHealthService {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("asOf", s.at().toString());
         out.put("platform", s.platform());
-        out.put("tiles", tiles(s, now));
+        List<Map<String, Object>> tiles = new ArrayList<>(tiles(s, now));
+        Map<String, Object> billing = billingSection(s, now);
+        tiles.add(billingTile(s, now));
+        out.put("tiles", tiles);
+        out.put("billing", billing);
         List<Map<String, Object>> rows = new ArrayList<>();
         int unavailable = 0;
         for (TenantInput t : s.tenants()) {
@@ -191,6 +226,61 @@ public class PlatformHealthService {
     }
 
     private final boolean alertsEnabled;
+
+    /** A5a — the Billing tile: level from {@link BillingHealthRules#level}, the platform's 24 h / 7 d numbers. */
+    Map<String, Object> billingTile(Snapshot s, Instant now) {
+        HealthRules.Evaluation ev = BillingHealthRules.evaluate(s.billing(), billingSettings, now);
+        long failed7d = 0, webhooks = 0, problems = 0;
+        for (BillingHealthRules.Input t : s.billing()) {
+            if (t.core() == null) continue;
+            failed7d += t.core().failed7d();
+            webhooks += t.core().webhooks24h();
+            problems += t.core().webhookProblems24h();
+        }
+        return tile("billing", "Billing (Kashier " + billingSettings.runningMode() + ")",
+                BillingHealthRules.level(ev, s.billing()),
+                webhooks + " webhook(s) in 24 h · " + problems + " failed read-back",
+                failed7d + " failed charge(s) in 7 days · " + ev.firings().size() + " billing alert(s)");
+    }
+
+    /**
+     * A5a — the Health page's Billing section: what the billing rules see now (on the page's snapshot, whatever its
+     * age), each rule with its firings, and billing's switches. Counts, names and codes only.
+     */
+    Map<String, Object> billingSection(Snapshot s, Instant now) {
+        HealthRules.Evaluation ev = BillingHealthRules.evaluate(s.billing(), billingSettings, now);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("switches", billingSettings.describe());
+        out.put("info", BillingHealthRules.info(billingSettings));
+        out.put("level", BillingHealthRules.level(ev, s.billing()).wire());
+        long known = s.billing().stream().filter(t -> t.core() != null).count();
+        out.put("merchants", s.billing().size());
+        out.put("withFacts", known);
+        out.put("testFlagged", s.billingQuiet().size());
+        List<Map<String, Object>> rules = new ArrayList<>();
+        List<String> order = new ArrayList<>(BillingHealthRules.PLATFORM_RULES);
+        order.addAll(BillingHealthRules.TENANT_RULES);
+        for (String rule : order) {
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("rule", rule);
+            r.put("title", BillingHealthRules.TITLES.get(rule));
+            List<Map<String, Object>> fs = new ArrayList<>();
+            for (HealthRules.Firing f : ev.firings()) {
+                if (!f.ruleKey().equals(rule)) continue;
+                Map<String, Object> m = new LinkedHashMap<>();
+                if (f.tenantId() != null) {
+                    m.put("tenantId", f.tenantId().toString());
+                    m.put("tenantName", f.tenantName());
+                }
+                m.put("numbers", f.numbers());
+                fs.add(m);
+            }
+            r.put("firing", fs);
+            rules.add(r);
+        }
+        out.put("rules", rules);
+        return out;
+    }
 
     private static int rank(String level) {
         return switch (level) { case "red" -> 3; case "amber" -> 2; case "grey" -> 1; default -> 0; };

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import AdminApp from '../../admin/AdminApp'
 import { bytesToB64u, b64uToBytes, credentialToJson } from '../../admin/webauthn'
@@ -76,7 +76,8 @@ describe('admin app', () => {
     for (const label of ['Search', 'Merchants', 'Health', 'Stock sync', 'Actions', 'Approvals', 'Support', 'Subscriptions']) {
       expect(nav).toHaveTextContent(label)
     }
-    expect(screen.getAllByText('Soon')).toHaveLength(4)
+    expect(screen.getAllByText('Soon')).toHaveLength(3)
+    expect(within(screen.getByRole('link', { name: /Subscriptions/ })).queryByText('Soon')).not.toBeInTheDocument()
     expect(await screen.findByText('Signed in')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('link', { name: /Actions/ }))
     expect(screen.getByRole('heading', { name: 'Actions is coming soon' })).toBeInTheDocument()

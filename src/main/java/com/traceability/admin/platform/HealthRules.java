@@ -44,7 +44,30 @@ public final class HealthRules {
 
     public record Firing(String ruleKey, UUID tenantId, String tenantName, String summary, Map<String, Object> numbers) {}
 
-    public record Evaluation(List<Firing> firings, List<String> unknownPlatformRules, List<UUID> unknownTenants) {}
+    /**
+     * {@code unknownKeys} (A5a): single (rule, tenant) pairs that are unknown this run ("rule|tenantId", tenant null =
+     * the zero UUID) — the billing rules use it so that a tenant whose billing facts are stale keeps only its BILLING
+     * alerts unresolved, never its other ones.
+     */
+    public record Evaluation(List<Firing> firings, List<String> unknownPlatformRules, List<UUID> unknownTenants,
+                             java.util.Set<String> unknownKeys) {
+        public Evaluation(List<Firing> firings, List<String> unknownPlatformRules, List<UUID> unknownTenants) {
+            this(firings, unknownPlatformRules, unknownTenants, java.util.Set.of());
+        }
+
+        /** Both evaluations' firings and unknowns (the A3 rules + the A5a billing rules, one alert run). */
+        public Evaluation plus(Evaluation other) {
+            List<Firing> f = new ArrayList<>(firings);
+            f.addAll(other.firings());
+            List<String> up = new ArrayList<>(unknownPlatformRules);
+            up.addAll(other.unknownPlatformRules());
+            List<UUID> ut = new ArrayList<>(unknownTenants);
+            ut.addAll(other.unknownTenants());
+            java.util.Set<String> uk = new java.util.LinkedHashSet<>(unknownKeys);
+            uk.addAll(other.unknownKeys());
+            return new Evaluation(f, up, ut, uk);
+        }
+    }
 
     /**
      * The background snapshot's state for {@code snapshot_stale}: {@code known} false right after startup (the job

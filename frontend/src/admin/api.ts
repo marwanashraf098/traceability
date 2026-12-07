@@ -93,7 +93,7 @@ export interface HealthAlert {
 }
 export interface HealthPage {
   asOf: string; tiles: HealthTile[]; tenants: TenantHealth[]; ignored: { tenantId: string; name: string }[]
-  alerts: HealthAlert[]; alertsEnabled: boolean
+  alerts: HealthAlert[]; alertsEnabled: boolean; billing?: HealthBilling
   platform: null | {
     db_size_bytes?: number; max_connections?: number; connections_by_state?: Record<string, number>
     longest_active_query_seconds?: number | null; oldest_idle_in_transaction_seconds?: number | null
@@ -131,6 +131,34 @@ export interface StockDetail {
     tracedDamaged?: number | null; delta?: number | null; since?: string | null; skipReason?: string | null }[]
 }
 
+// A5a — Subscriptions (read-only; from the background snapshot) + the merchant Billing section (live, one tenant)
+export interface SubUsage { used: number; limit?: number }
+export interface SubRow {
+  tenantId: string; name: string; test?: boolean; computing?: boolean; paidStartDate?: string; factsAt?: string
+  plan?: string; status?: string; interval?: string | null; mode?: string | null; amountMinor?: number
+  currentPeriodEnd?: string; nextRenewal?: string; renewalOverdue?: boolean; trialEndsAt?: string; cancelling?: boolean
+  scheduledChange?: string; pastDueSince?: string
+  lastCharge?: { kind: string; status: string; mode: string; amountMinor: number; at?: string; code?: string }
+  cardOnFile?: boolean; card?: { brand?: string; last4?: string; mode: string }; chargeStuck?: boolean
+  effectivePlan?: string | null; planSource?: string; billingOn?: boolean
+  usage?: { pieces: SubUsage; users: SubUsage; locations: SubUsage }
+  planHeld?: boolean; planHeldPieces?: number; overLimit?: boolean; receivingStopped?: boolean
+}
+export interface SubSummary {
+  byPlan: Record<string, number>; byStatus: Record<string, number>; cancelling: number; planHeld: number
+  mrrMinor: number; mrrTestMinor: number; paidThisMonthMinor: number; paidThisMonthTestMinor: number
+  failedCharges7d: number; trialsEnding7d: number; paidStartNext7d: number; billingDayMerchants: number
+  upcomingPaidStarts: Record<string, number>; computing: number; testFlagged: number
+}
+export interface SubscriptionsPage {
+  asOf: string; switches: Record<string, string>; billingDay: string; summary: SubSummary; merchants: SubRow[]
+}
+export type BillingDetail = Record<string, unknown>
+export interface HealthBilling {
+  switches: Record<string, string>; info?: string[]; level: Level; merchants: number; withFacts: number; testFlagged: number
+  rules: { rule: string; title: string; firing: { tenantId?: string; tenantName?: string; numbers: Record<string, unknown> }[] }[]
+}
+
 export const adminApi = {
   session: () => call<SessionInfo>('GET', '/auth/session'),
   loginPassword: (email: string, password: string) =>
@@ -164,6 +192,8 @@ export const adminApi = {
   updateTenantFlags: (tenantId: string, change: { isTest?: boolean; ignoreInHealth?: boolean; note?: string }) =>
     call<TenantFlags>('PUT', `/merchants/${encodeURIComponent(tenantId)}/flags`, change),
   health: () => call<HealthPage>('GET', '/health'),
+  subscriptions: () => call<SubscriptionsPage>('GET', '/subscriptions'),
+  merchantBilling: (tenantId: string) => call<BillingDetail>('GET', `/merchants/${encodeURIComponent(tenantId)}/billing`),
   stock: () => call<{ asOf: string; merchants: StockRow[] }>('GET', '/stock'),
   stockMerchant: (tenantId: string) => call<StockDetail>('GET', `/stock/${encodeURIComponent(tenantId)}`),
   snapshotStatus: (tenantId: string) =>

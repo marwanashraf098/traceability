@@ -4,6 +4,21 @@
 
 ## Current state
 
+**Super admin A5a — Subscriptions (read-only) + billing health alerts (2026-12-07; NO MIGRATION; branch `admin-a5a`,
+worktree `~/Documents/traceability-a5a`, NOT merged / NOT committed).** For deploy before billing day 2026-12-10.
+- Write-up + open decisions: `REPORT-A5A.md`; deploy: `docs/runbooks/admin-a5a-rollout.md`.
+- Package `admin.billing`: `BillingFacts` (read-only, runAs + RLS; never a token / agreement / reference / body — card
+  brand + last 4 only), `BillingHealthRules` (7 rules, pure), `SubscriptionsService` + controller (GET only:
+  `/admin-api/subscriptions`, `/admin-api/merchants/{id}/billing`, audited `subscriptions_view` / `merchant_billing_view`).
+- Snapshot: `metrics.billing` read for EVERY tenant on EVERY run (`TenantSnapshots.refreshBilling` for tenants not due)
+  + `metrics.billingUsage` at tier cadence (`Entitlements.effective` + `PlanUsage`). Allowlist `BillingSnapshotPaths`.
+- `HealthRules.Evaluation.unknownKeys`: a stale billing core keeps only that merchant's billing alerts open.
+- Counters are for the running Kashier mode only. Test-account billing alerts close quietly.
+- Renewals in dry run (billing's own `BillingRenewalSettings.dryRun()`) → the renewal rule is not checked; Health ›
+  Billing shows "Renewals in dry run — not charging" (approved 2026-12-07).
+- Flake (2nd sighting, accepted 2026-12-07): frontend `printJobs.test.tsx` "progress 'Preparing waybills… 98 of
+  245'" — fails under the full run, green alone.
+R2 merged 2026-12-07 (b965ea3e): Shopify return end fixes + Other-reason fix. Waiting for deploy and live check on marwan-nnrumxdy.
 R2 deployed 7 Dec and live-checked on marwan-nnrumxdy (#1030): return reason Other, return closed automatically, not restocked. 'Refund owed' banner expected until R3.
 
 **Returns → Shopify R2 — a request that ends in Traced ends its Shopify return (2026-12-06; NO migration; branch

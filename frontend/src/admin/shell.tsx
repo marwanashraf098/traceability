@@ -5,6 +5,7 @@ import { passkeyErrorMessage } from './webauthn'
 import { Health } from './health'
 import { Merchants } from './merchants'
 import { Stock } from './stock'
+import { Subscriptions } from './subscriptions'
 import { RecordView, recordTitle } from './records'
 import { Search } from './search'
 import { forgetSearch } from './searchMemory'
@@ -21,7 +22,7 @@ export const NAV: NavItem[] = [
   { path: '/actions', label: 'Actions', ready: false },
   { path: '/approvals', label: 'Approvals', ready: false },
   { path: '/support', label: 'Support', ready: false },
-  { path: '/subscriptions', label: 'Subscriptions', ready: false },
+  { path: '/subscriptions', label: 'Subscriptions', ready: true },
   { path: '/audit', label: 'Audit log', ready: true },
   { path: '/security', label: 'Security', ready: true },
 ]
@@ -86,6 +87,7 @@ export function Shell({ email, path, navigate, onSignedOut }: {
             : current.path === '/merchants' ? <Merchants navigate={navigate} />
             : current.path === '/health' ? <Health navigate={navigate} />
             : current.path === '/stock-sync' ? <Stock />
+            : current.path === '/subscriptions' ? <Subscriptions navigate={navigate} />
             : current.path === '/audit' ? <AuditLog />
             : current.path === '/security' ? <Security onSignedOut={onSignedOut} />
             : <ComingSoon label={current.label} />}
@@ -132,6 +134,8 @@ const ACTION_LABELS: Record<string, string> = {
   tenant_flags_changed: 'Changed merchant flags',
   health_view: 'Opened platform health',
   stock_sync_view: 'Opened stock sync',
+  subscriptions_view: 'Opened subscriptions',
+  merchant_billing_view: 'Opened a merchant’s billing',
 }
 
 export function AuditLog() {
