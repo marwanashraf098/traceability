@@ -1372,6 +1372,18 @@ export interface Me {
   /** Kashier S8 — the free trial bar (owner / manager while the trial runs); absent otherwise. While present, the
    *  paid plans announcement is absent for everyone in the store (one bar). */
   billingTrial?: BillingTrial
+  /** The sidebar pieces card (owner / manager, billing on for the store); absent otherwise. */
+  planUsage?: PlanUsage
+}
+
+/** /me planUsage — the effective plan and its pieces (limit null = unlimited). state = the effective plan's source. */
+export interface PlanUsage {
+  /** null while unlimited by rule (before paid plans start). */
+  planCode: string | null
+  state: 'subscription' | 'trial' | 'free' | 'before_paid_start'
+  pieces: { used: number; limit: number | null }
+  /** Days left while the free trial runs; null otherwise. */
+  trialDaysLeft: number | null
 }
 
 /** Kashier S8: the running free Max trial. Dates are YYYY-MM-DD (Cairo). */
@@ -1404,6 +1416,9 @@ export interface PlanLimitNotice {
   dimension: PlanDimension
   used: number
   limit: number
+  /** restricted only: the plan whose limits apply, and EVERY dimension over (in pieces, users, locations order). */
+  planCode?: string
+  over?: { dimension: PlanDimension; used: number; limit: number }[]
 }
 
 export type PlanDimension = 'pieces' | 'users' | 'locations'
@@ -5709,7 +5724,9 @@ export type CheckoutStatus = 'none' | 'confirming' | 'active' | 'declined' | 'ex
 
 export interface BillingOverview {
   subscription: { state: 'free' | 'trialing' | 'active' | 'past_due'; planCode: string; interval?: string;
-                  currentPeriodEnd?: string; trialEndsAt?: string }
+                  currentPeriodEnd?: string; trialEndsAt?: string
+                  /** The subscription's own price (its plan version), active / past_due only. */
+                  amountMinor?: number }
   plans: BillingPlan[]
   checkout?: { attemptId: string; status: CheckoutStatus; planCode: string; interval: string }
   /** S6a — present only while the subscription is past_due. */

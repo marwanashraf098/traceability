@@ -197,6 +197,11 @@ public class BillingTrials {
         return t != null && rollout.on(tenantId) ? t : null;
     }
 
+    /** Days left in a running trial, today in Cairo (the same count as /me's {@code billingTrial.daysLeft}). */
+    public long daysLeft(Trial t) {
+        return t.daysLeft(BillingLaunch.today(clock));
+    }
+
     /** /me {@code billingTrial} for this user, or null (no bar trial, or a worker). */
     public Map<String, Object> forMe(UUID tenantId, UUID userId, String role) {
         boolean owner = "owner".equals(role);

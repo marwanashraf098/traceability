@@ -4,6 +4,42 @@
 
 ## Current state
 
+**Settings › Billing restyle + sidebar pieces card + full over-limit bar (2026-12-07; NO migration; branch
+`feat/billing-tab-restyle`, NOT merged, NOT deployed).** Design: artifact "Traced — Settings › Billing restyle" (boards
+Main / PastDue / Trial / Scheduled / Mobile / PaymentMethod / Shell / Bars bar 2 / SidebarUsage).
+- **Order:** header → attention (past-due panel with Pay now's result INSIDE it; scheduled / cancel banner with KeepPanel
+  inside it, else KeepPanel alone; checking lines) → current-plan card (name, status pill Active / Payment due / Free
+  trial / Free / "Plus from <date>", interval · the subscription's OWN price, next renewal + card, the trial days-left
+  bar, usage 3-up with "At your limit" / "N over your plan") → Payment method (still only while `cardUpdate` is sent)
+  → plans (ONE `PlanCard` + ONE `IntervalToggle`, radiogroup, for Subscribe and Change plan; "Your plan" / "On trial
+  now") → VAT + rules note → Payment history (whole EGP; list layout < 640 px) → Cancel row (dashed). Anchors `#keep`,
+  `#plans`, `#payment-method` scroll on load. One error look (`billingUi.BillingError`) inside each section.
+- **PlanChangePanel split:** `usePlanChange` (one state) + `PlanChangeBanner` / `PlanChangePanel` (cards) / `CancelRow`
+  / `PlanChangeDialog`; a result / error shows where its action was. Dates: `billingUi.cairoDate` (Cairo, long month) —
+  "Renews on" and the plan-change dates moved off the browser time zone.
+- **New lines:** past due → locked note "You can change or cancel your plan once this payment is made." (+ VAT note);
+  active with plan changes off (404) → "Plan changes aren't available right now. Contact us on +20 122 165 0074"
+  (`BillingTab.SUPPORT_PHONE`); declined + canPay:false → the contact line.
+- **GET /billing:** `subscription.amountMinor` = the subscription's own plan_version price (active / past_due only).
+- **/me `planUsage`** {planCode, state (subscription | trial | free | before_paid_start), pieces {used, limit|null},
+  trialDaysLeft|null} — owner + manager, absent for a worker / billing off / exempt. Built in
+  `PlanLimitNotices.forMe` from the SAME Effective + count the notice uses (one count per dimension per /me, shared;
+  no cache). Cost: for an owner / manager of a billing-on store it now adds one `Entitlements.effective` + the pieces
+  count to /me even while the entitlement switches are off. `BillingTrials.daysLeft(trial)` (barTrial read once).
+- **Restricted notice:** adds `planCode` + `over` (every dimension over, DIMENSIONS order); `PlanLimitBar` lists them,
+  "Choose what to keep" (only while /billing/keep has a boundary → #keep) + "Upgrade" (→ #plans). Strings
+  `planLimits.bar.restricted` replaced by `restrictedTitle` / `restrictedHint` / `keep`; `settings.billing.change.loading`
+  removed.
+- **Sidebar:** `SidebarPlanUsage` above the user (owner / manager, only with planUsage): tones < 80 / ≥ 80 / ≥ 100,
+  trial "Max · free trial" + days left, Max / trial "N · unlimited" (no bar); collapsed → 44 px ring (only with a limit).
+- **Existing tests edited (approved 2026-12-07):** billingS5b:85 'EGP 999.00' → 'EGP 999'; billingS6b restricted bar test
+  (new /me shape, new text, href #plans). Nothing else touched.
+- Tests: frontend billingRestyle (18), backend PlanUsageMeHttpAppUserTest (6, whole app on app_user). Revert checks all
+  red except: s8 (the worker is gated twice — Sidebar AND the card) and p3 (forMe's rollout return already drops
+  demo / review / billing off; the USAGE_SOURCES filter only keeps a fail-open answer out) — each green by design.
+- Kept as is: usage counts in Arabic stay Latin digits (S6b pins "850 of 1000"); trialEnded still not rendered;
+  checkout confirming / declined / expired / failed still not shown; Payment method still behind cardUpdate.
+
 **Super admin A5a — Subscriptions (read-only) + billing health alerts (2026-12-07; NO MIGRATION; MERGED (main 03b9a31e),
 NOT deployed).** For deploy before billing day 2026-12-10.
 - Write-up + open decisions: `REPORT-A5A.md`; deploy: `docs/runbooks/admin-a5a-rollout.md`.

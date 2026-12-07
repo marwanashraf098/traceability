@@ -49,13 +49,15 @@ describe('owner plan-limit bar', () => {
     expect(screen.queryByTestId('plan-limit-bar')).toBeNull()
   })
 
-  test('restricted: "upgrade, or choose what to keep", the usage, a link to Settings › Billing', () => {
+  test('restricted: over the Free plan limits, the usage, "Upgrade" to Settings › Billing #plans', () => {
     renderWithProviders(<PlanLimitBar me={{ ...base,
-      planLimitNotice: { kind: 'restricted', dimension: 'pieces', used: 200, limit: 150 } }} />)
+      planLimitNotice: { kind: 'restricted', dimension: 'pieces', used: 200, limit: 150, planCode: 'free',
+        over: [{ dimension: 'pieces', used: 200, limit: 150 }] } }} />)
     const bar = screen.getByTestId('plan-limit-bar')
-    expect(bar).toHaveTextContent("You're over the Free plan's limits — upgrade, or choose what to keep.")
-    expect(bar).toHaveTextContent('Pieces in stock: 200 of 150.')
-    expect(screen.getByTestId('plan-limit-bar-link')).toHaveAttribute('href', '/settings?tab=billing')
+    expect(bar).toHaveTextContent("You're over the Free plan's limits.")
+    expect(bar).toHaveTextContent('Pieces in stock 200 of 150.')
+    expect(bar).toHaveTextContent("You can't add more until you upgrade or choose what to keep.")
+    expect(screen.getByTestId('plan-limit-bar-link')).toHaveAttribute('href', '/settings?tab=billing#plans')
   })
 
   test('80 %: close to the limit', () => {
