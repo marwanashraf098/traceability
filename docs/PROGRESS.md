@@ -5,7 +5,7 @@
 ## Current state
 
 **Settings › Billing restyle + sidebar pieces card + full over-limit bar (2026-12-07; NO migration; branch
-`feat/billing-tab-restyle`, MERGED (main e6cf9671), NOT deployed).** Deploy: app-only `--no-cache` rebuild; no migration, no new env. Design: artifact "Traced — Settings › Billing restyle" (boards
+`feat/billing-tab-restyle`, MERGED (main e6cf9671), DEPLOYED 2026-12-07 (main 70c90aea)).** Deploy: app-only `--no-cache` rebuild; no migration, no new env. Design: artifact "Traced — Settings › Billing restyle" (boards
 Main / PastDue / Trial / Scheduled / Mobile / PaymentMethod / Shell / Bars bar 2 / SidebarUsage).
 - **Order:** header → attention (past-due panel with Pay now's result INSIDE it; scheduled / cancel banner with KeepPanel
   inside it, else KeepPanel alone; checking lines) → current-plan card (name, status pill Active / Payment due / Free
@@ -43,6 +43,19 @@ Main / PastDue / Trial / Scheduled / Mobile / PaymentMethod / Shell / Bars bar 2
   demo / review / billing off; the USAGE_SOURCES filter only keeps a fail-open answer out) — each green by design.
 - Kept as is: usage counts in Arabic stay Latin digits (S6b pins "850 of 1000"); trialEnded still not rendered;
   checkout confirming / declined / expired / failed still not shown.
+- **Deployed + live-checked 2026-12-07:**
+  - Deployed main 70c90aea (no migration; prod Flyway still ends at V285).
+  - Live-checked on tenant A (9051048a-48bc-4dc9-ba56-86bb3e89bd5d, Free, 150 / 150 pieces) in EN, AR and phone width:
+    sidebar pieces card ("Limit reached", "Upgrade plan →"), the Billing tab's new layout (no pill on Free, usage
+    "over your plan" labels, Subscribe cards + VAT note, payment history) — all as designed.
+  - Visible only to rollout tenants (`TRACED_BILLING_TENANTS` = A) until the S10 switch-on on 10 Dec.
+  - Design source: artifact "Traced — Settings › Billing restyle" (boards Main, PastDue, Trial, Scheduled, Mobile,
+    PaymentMethod, Shell, Bars, SidebarUsage, Popups).
+  - Post-launch follow-ups (designed, not built): top bars 3 (near a limit, ≥ 80 %) and 4 (switch / cancel coming);
+    popups (announcement restyle, receiving-limit dialog with "you can receive N more", add-user / location warning
+    before typing, locked-feature card for Finances / Bazar); checkout states confirming / declined / expired / failed
+    on the tab (inventory #9); persistent upgrade results (#10); a trialEnded message; non-billing mail behind the
+    shared send limiter.
 
 **Super admin A5a — Subscriptions (read-only) + billing health alerts (2026-12-07; NO MIGRATION; DEPLOYED 2026-12-07
 ~22:22 Cairo — main 03b9a31e + docs 67a0d340).** Live before billing day 2026-12-10.

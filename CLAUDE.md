@@ -933,6 +933,14 @@ locations=…`), `TRACED_BILLING_PLAN_HOLD_SHOPIFY_ENABLED` (false → the hold'
 `BillingActivationService.settle`; that settle HOLDS while a renewal / proration is pending or failed_ambiguous, and
 `BillingTokenDeletion` skips any card an open attempt (pending / failed_ambiguous / needs_review) still references.
 
+**Billing restyle (2026-12-07, no migration):**
+- /me `planUsage` (pieces only) is cached per tenant for 60 s (`traced.billing.plan-usage-cache-seconds`, TTL only);
+  the over-limit notice (`planLimitNotice`) never reads that cache — it always counts fresh.
+- GET /billing sends the saved card (`card`) whenever one exists for an active / past_due store; `cardUpdate` (the
+  Change card button) only while `TRACED_BILLING_CARD_UPDATE_ENABLED` is on.
+- Shared billing UI lives in `frontend/src/pages/settings/billingUi.tsx` (PlanCard, IntervalToggle, the error box,
+  the usage grid, Cairo dates) — never a second copy in a tab.
+
 ## Pre-merge checklist
 
 - **New dependencies (or a version bump) must pass a no-cache Docker build with an empty Maven cache before merge**
