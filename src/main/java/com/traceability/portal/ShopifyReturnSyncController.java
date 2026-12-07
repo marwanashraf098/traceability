@@ -85,6 +85,16 @@ public class ShopifyReturnSyncController {
         scheduler.nudgeInScope(tenantId, id);   // R2 gap 1: a re-armed request's next step runs now
     }
 
+    /** R3 — "I recorded it in Shopify": the refunds left to a person on this request are settled by hand. */
+    @PostMapping("/return-requests/{id}/shopify-sync/refund-recorded")
+    @PreAuthorize("hasAnyRole('OWNER','MANAGER')")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void refundRecorded(@PathVariable UUID id, @AuthenticationPrincipal CustomUserDetails principal) {
+        UUID tenantId = own(id);
+        sync.markRefundRecorded(tenantId, id, principal.userId());
+        scheduler.nudgeInScope(tenantId, id);   // the end may go ahead now
+    }
+
     private UUID own(UUID id) {
         UUID tenantId = TenantContext.require();
         // R2 gap 3: an unlisted tenant reaches these only for a return Traced already created (followed to its end).

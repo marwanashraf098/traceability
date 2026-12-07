@@ -100,7 +100,7 @@ public class ShopifyReturnSyncService {
 
     record Item(UUID id, String itemStatus, boolean graded, String lineGid, String reason) {}
 
-    record Action(String action, String unitKey, String status, int attempts) {
+    record Action(String action, String unitKey, String status, int attempts, Instant attemptedAt) {
         boolean finalForProcess() {
             return Set.of("applied", "skipped", "resolved").contains(status);
         }
@@ -151,13 +151,71 @@ public class ShopifyReturnSyncService {
 
     private Map<String, Action> actions(UUID tenantId, UUID requestId) {
         Map<String, Action> out = new LinkedHashMap<>();
-        jdbc.query("SELECT action, unit_key, status, attempts FROM shopify_return_actions " +
+        jdbc.query("SELECT action, unit_key, status, attempts, attempted_at FROM shopify_return_actions " +
                 "WHERE tenant_id = ? AND request_id = ? ORDER BY created_at, id",
             rs -> {
-                Action a = new Action(rs.getString(1), rs.getString(2), rs.getString(3), rs.getInt(4));
+                Action a = new Action(rs.getString(1), rs.getString(2), rs.getString(3), rs.getInt(4),
+                    instant(rs.getTimestamp(5)));
                 out.put(a.action() + ":" + a.unitKey(), a);
             }, tenantId, requestId);
         return out;
+    }
+
+    /** R3 — one return_refunds 'refund' row of the request, and whether a 'void' row cancels it. */
+    record RefundRow(UUID id, java.math.BigDecimal amount, String currency, boolean voided) {}
+
+    static final String REFUND_ROWS_SQL =
+        "SELECT r.id, r.amount, r.currency, EXISTS (SELECT 1 FROM return_refunds v WHERE v.voids_refund_id = r.id " +
+        "    AND v.tenant_id = r.tenant_id AND v.kind = 'void') AS voided " +
+        "FROM return_refunds r WHERE r.request_id = ? AND r.tenant_id = ? AND r.kind = 'refund' ORDER BY r.created_at, r.id";
+
+    static List<RefundRow> refundRows(JdbcTemplate jdbc, UUID tenantId, UUID requestId) {
+        return jdbc.query(REFUND_ROWS_SQL, (rs, i) -> new RefundRow(rs.getObject("id", UUID.class),
+            rs.getBigDecimal("amount"), rs.getString("currency"), rs.getBoolean("voided")), requestId, tenantId);
+    }
+
+    /** An unconfirmed refund record is re-read for its marker for this long after the send; then a person checks. */
+    static final int REFUND_READBACK_HOURS = 24;
+
+    /** R3 — the end rule's view of the request's refunds (rows not voided), or null while no refund is due. */
+    static List<ShopifyReturnSyncRules.RefundClaim> refundClaims(String type, String status, List<RefundRow> rows,
+                                                                 Map<String, Action> actions) {
+        if (!ShopifyReturnSyncRules.refundDue(type, status)) return null;
+        List<ShopifyReturnSyncRules.RefundClaim> out = new ArrayList<>();
+        for (RefundRow r : rows) {
+            if (r.voided()) continue;
+            Action a = actions.get("refund:" + r.id());
+            out.add(a == null ? new ShopifyReturnSyncRules.RefundClaim(null, 0)
+                : new ShopifyReturnSyncRules.RefundClaim(a.status(), a.attempts()));
+        }
+        return out;
+    }
+
+    /** R3 — something for {@link #recordRefunds} to do now: a row to send, or an unconfirmed one still to be read back. */
+    private static boolean refundWork(Ctx c, List<RefundRow> rows, Map<String, Action> actions) {
+        if (!ShopifyReturnSyncRules.refundDue(c.type(), c.status())) return false;
+        for (RefundRow r : rows) {
+            if (r.voided()) continue;
+            Action a = actions.get("refund:" + r.id());
+            if (a == null || a.retryable()) return true;
+            if ("failed_ambiguous".equals(a.status()) && a.attemptedAt() != null
+                    && a.attemptedAt().isAfter(Instant.now().minusSeconds(REFUND_READBACK_HOURS * 3600L))) return true;
+        }
+        return false;
+    }
+
+    /** SQL twin of {@link #refundWork} for the return_requests row aliased {@code rr} (the sweep). */
+    static String refundWorkSql(String rr) {
+        return "(((" + rr + ".type = 'refund' AND " + rr + ".status::text = 'refunded') OR (" + rr + ".type = 'exchange' AND " +
+            rr + ".status::text = 'exchanged')) AND EXISTS (SELECT 1 FROM return_refunds f WHERE f.tenant_id = " + rr +
+            ".tenant_id AND f.request_id = " + rr + ".id AND f.kind = 'refund' " +
+            "  AND NOT EXISTS (SELECT 1 FROM return_refunds v WHERE v.voids_refund_id = f.id AND v.tenant_id = f.tenant_id " +
+            "                  AND v.kind = 'void') " +
+            "  AND NOT EXISTS (SELECT 1 FROM shopify_return_actions a WHERE a.tenant_id = f.tenant_id " +
+            "                  AND a.request_id = " + rr + ".id AND a.action = 'refund' AND a.unit_key = f.id::text " +
+            "                  AND NOT (a.status = 'failed' AND a.attempts < " + ShopifyReturnSyncRules.MAX_ATTEMPTS + ") " +
+            "                  AND NOT (a.status = 'failed_ambiguous' AND a.attempted_at > now() - interval '" +
+            REFUND_READBACK_HOURS + " hours'))))";
     }
 
     /** Is this request one the feature applies to at all (listed, switched on, decided after switch-on, a refund)? */
@@ -580,13 +638,20 @@ public class ShopifyReturnSyncService {
             ("close".equals(a.action()) || "cancel".equals(a.action()))
                 && (Set.of("applied", "skipped", "resolved", "failed_ambiguous", "needs_review").contains(a.status())
                     || ("failed".equals(a.status()) && a.attempts() >= ShopifyReturnSyncRules.MAX_ATTEMPTS)));
-        if (toProcess.isEmpty() && (!terminal || ended)) return;
+        // R3: the refund record is due even when the return already ended (Shopify closes a fully processed return
+        // by itself, so the close is usually recorded "already closed" before the refund exists) — never skip it here.
+        List<RefundRow> refunds = inTenant(t, () -> refundRows(jdbc, t, c.requestId()));
+        boolean refundWork = refundWork(c, refunds, done);
+        if (toProcess.isEmpty() && !refundWork && (!terminal || ended)) return;
         // Process always comes before close / cancel, whichever Traced event came first: while an item is still
         // awaited or came back ungraded, the return's end is PENDING (no Shopify read, no call) — the grading's
         // sync processes it, then ends it. In Traced's own flow 'exchanged' / refunded / closed leave no such item;
         // this guards any out-of-order arrival of the end before the grading.
         // The checks that need no Shopify read (ret = null) — while one blocks and nothing is to process, no call.
-        if (toProcess.isEmpty() && !ShopifyReturnSyncRules.endBlockers(c, items, null).isEmpty()) return;
+        if (toProcess.isEmpty() && !refundWork
+                && !ShopifyReturnSyncRules.endBlockers(c, items, null, refundClaims(c.type(), c.status(), refunds, done)).isEmpty()) {
+            return;
+        }
 
         String token = token(c);
         if (token == null) return;
@@ -626,10 +691,15 @@ public class ShopifyReturnSyncService {
 
         for (Item i : toProcess) processUnit(c, token, i, status, lines, rfo, mainGid);
 
-        // After the read: every end blocker, including the ones that need Shopify's answer (R3 / R4 plug in there).
-        if (!terminal || !ShopifyReturnSyncRules.endBlockers(c, items, ret).isEmpty()) return;
-        // Every graded unit must be settled before the return is ended in Shopify.
+        // R3: process first, then record the refund (refund requests at 'refunded', owed exchanges at 'exchanged').
+        if (refundWork) recordRefunds(c, token, items);
+
+        // After the read: every end blocker, including the ones that need Shopify's answer (R4 plugs in there).
         Map<String, Action> now = inTenant(t, () -> actions(t, c.requestId()));
+        List<RefundRow> refundsNow = inTenant(t, () -> refundRows(jdbc, t, c.requestId()));
+        if (!terminal || !ShopifyReturnSyncRules.endBlockers(c, items, ret,
+                refundClaims(c.type(), c.status(), refundsNow, now)).isEmpty()) return;
+        // Every graded unit must be settled before the return is ended in Shopify.
         for (Item i : items) {
             if (!i.graded()) continue;
             Action a = now.get("process:" + i.id());
@@ -701,6 +771,155 @@ public class ShopifyReturnSyncService {
             } else {
                 finishAction(c, "process", key, "failed_ambiguous", null, r.reason());
             }
+        }
+    }
+
+    // ── R3: the refund record ──────────────────────────────────────────────────────────────────
+
+    /**
+     * R3 (approved 2026-12-07) — ONE refundCreate per return_refunds row that isn't voided, a RECORD of money the
+     * merchant paid outside Shopify (no lines, no restock, no shipping, notify false; @idempotent key
+     * traced-refund-&lt;row id&gt;). Runs after every graded unit's process is settled. Before every send the order's
+     * payments are read fresh: only an order paid entirely through manual gateways (COD / manual) is recorded
+     * ({@link ShopifyReturnSyncRules#refundPlan}); anything else is skipped quietly ("Record it yourself"). Claim before
+     * call; ONE attempt; DEFINITE → retried (≤ 5); AMBIGUOUS → never re-sent: settled by reading the order's refunds for
+     * the row's marker, else a person checks. No transaction is open during a Shopify call.
+     */
+    private void recordRefunds(Ctx c, String token, List<Item> items) {
+        UUID t = c.tenantId();
+        Map<String, Action> acts = inTenant(t, () -> actions(t, c.requestId()));
+        for (Item i : items) {
+            if (!i.graded()) continue;
+            Action a = acts.get("process:" + i.id());
+            if (a == null || !a.finalForProcess()) return;      // process first — the refund waits for it
+        }
+        List<RefundRow> rows = inTenant(t, () -> refundRows(jdbc, t, c.requestId()));
+        List<RefundRow> toSend = new ArrayList<>();
+        List<RefundRow> toSettle = new ArrayList<>();
+        for (RefundRow r : rows) {
+            if (r.voided()) continue;
+            Action a = acts.get("refund:" + r.id());
+            if (a == null || a.retryable()) toSend.add(r);
+            else if ("failed_ambiguous".equals(a.status())) toSettle.add(r);
+        }
+        if (toSend.isEmpty() && toSettle.isEmpty()) return;
+        if (c.orderGid() == null || !c.orderGid().startsWith("gid://shopify/Order/")) {
+            for (RefundRow r : toSend) recordRefundWithoutCall(c, r, "skipped", "not_a_shopify_order");
+            return;
+        }
+        if (!ShopifyGateway.isScopeGranted("write_orders", c.scopes())) {
+            for (RefundRow r : toSend) recordRefundWithoutCall(c, r, "skipped", "no_permission");
+            return;
+        }
+        ShopifyReturnsWriteGateway.PaymentState ps;
+        try {
+            ps = writes.orderPaymentState(c.shopDomain(), token, c.orderGid());
+        } catch (ShopifyReturnsAccessDeniedException e) {
+            for (RefundRow r : toSend) recordRefundWithoutCall(c, r, "skipped", "no_permission");
+            return;
+        } catch (RuntimeException e) {
+            log.warn("Shopify return sync: payment read failed tenant={} request={} cause={}", t, c.requestId(),
+                e.getClass().getSimpleName());
+            return;                                             // later; no attempt spent
+        }
+        for (RefundRow r : toSettle) {
+            String found = refundWithMarker(ps, c, r);
+            if (found != null) settleRefund(c, r, "failed_ambiguous", "applied", "confirmed_by_readback", found);
+        }
+        Map<String, java.math.BigDecimal> sentNow = new HashMap<>();
+        for (RefundRow r : toSend) {
+            String already = refundWithMarker(ps, c, r);
+            if (already != null) {                              // Shopify already holds it (an earlier answer was lost)
+                recordRefundWithoutCall(c, r, "applied", "found_in_shopify");
+                inTenant(t, () -> jdbc.update("UPDATE shopify_return_actions SET shopify_refund_gid = ? WHERE tenant_id = ? " +
+                    "AND request_id = ? AND action = 'refund' AND unit_key = ?", already, t, c.requestId(), r.id().toString()));
+                continue;
+            }
+            ShopifyReturnSyncRules.RefundPlan plan = ShopifyReturnSyncRules.refundPlan(ps.transactions(), sentNow, r.amount());
+            if (!plan.send()) {
+                recordRefundWithoutCall(c, r, "skipped", plan.skipReason());
+                continue;
+            }
+            if (!claimRefund(c, r)) continue;
+            String note = ShopifyReturnSyncRules.refundNote(c.reference(), r.id());
+            ReturnsWriteResponse res = call(() -> writes.refundCreateRecord(c.shopDomain(), token, c.orderGid(),
+                plan.parentGid(), plan.gateway(), r.amount(), note, ShopifyReturnSyncRules.refundKey(r.id())));
+            if (res.ok()) {
+                String gid = res.payload() == null ? null : res.payload().path("refund").path("id").asText(null);
+                settleRefund(c, r, "pending", "applied", null, gid);
+                sentNow.merge(plan.parentGid(), r.amount(), java.math.BigDecimal::add);
+            } else if (res.denied()) {
+                finishAction(c, "refund", r.id().toString(), "skipped", "no_permission", null);
+            } else if (res.definite()) {
+                finishAction(c, "refund", r.id().toString(), "failed", null, res.reason());
+            } else {
+                String found = null;
+                try {
+                    found = refundWithMarker(writes.orderPaymentState(c.shopDomain(), token, c.orderGid()), c, r);
+                } catch (RuntimeException e) {
+                    log.warn("Shopify return sync: refund read-back failed tenant={} request={} cause={}", t,
+                        c.requestId(), e.getClass().getSimpleName());
+                }
+                if (found != null) {
+                    settleRefund(c, r, "pending", "applied", "confirmed_by_readback", found);
+                    sentNow.merge(plan.parentGid(), r.amount(), java.math.BigDecimal::add);
+                } else {
+                    finishAction(c, "refund", r.id().toString(), "failed_ambiguous", null, res.reason());
+                }
+            }
+        }
+    }
+
+    /** The id of the order's refund carrying this row's note marker, or null. */
+    private static String refundWithMarker(ShopifyReturnsWriteGateway.PaymentState ps, Ctx c, RefundRow r) {
+        if (ps == null) return null;
+        String marker = ShopifyReturnSyncRules.refundMarker(r.id());
+        for (ShopifyReturnsWriteGateway.OrderRefund o : ps.refunds()) {
+            String n = o.note() == null ? "" : o.note();
+            if (n.contains(c.reference()) && n.contains(marker)) return o.id();
+        }
+        return null;
+    }
+
+    /** Claim-before-call for one refund row: a new row, or a definitely failed one within its attempts. */
+    private boolean claimRefund(Ctx c, RefundRow r) {
+        List<UUID> id = inTenant(c.tenantId(), () -> jdbc.queryForList(
+            "INSERT INTO shopify_return_actions (tenant_id, request_id, action, unit_key, return_refund_id, amount, status, " +
+            "    attempts, attempted_at) VALUES (?, ?, 'refund', ?, ?, ?, 'pending', 1, now()) " +
+            "ON CONFLICT (tenant_id, request_id, action, unit_key) DO UPDATE SET status = 'pending', " +
+            "    attempts = shopify_return_actions.attempts + 1, attempted_at = now(), error = NULL, updated_at = now() " +
+            "WHERE shopify_return_actions.status = 'failed' AND shopify_return_actions.attempts < ? " +
+            "RETURNING id",
+            UUID.class, c.tenantId(), c.requestId(), r.id().toString(), r.id(), r.amount(), ShopifyReturnSyncRules.MAX_ATTEMPTS));
+        return !id.isEmpty();
+    }
+
+    /** A refund row decided without a call (skipped / found in Shopify). Only a new row or a definitely failed one. */
+    private void recordRefundWithoutCall(Ctx c, RefundRow r, String status, String reason) {
+        inTenant(c.tenantId(), () -> jdbc.update(
+            "INSERT INTO shopify_return_actions (tenant_id, request_id, action, unit_key, return_refund_id, amount, status, " +
+            "    reason, done_at) VALUES (?, ?, 'refund', ?, ?, ?, ?, ?, now()) " +
+            "ON CONFLICT (tenant_id, request_id, action, unit_key) DO UPDATE SET status = EXCLUDED.status, " +
+            "    reason = EXCLUDED.reason, done_at = now(), updated_at = now() " +
+            "WHERE shopify_return_actions.status = 'failed'",
+            c.tenantId(), c.requestId(), r.id().toString(), r.id(), r.amount(), status, reason));
+    }
+
+    private void settleRefund(Ctx c, RefundRow r, String from, String status, String reason, String gid) {
+        inTenant(c.tenantId(), () -> jdbc.update(
+            "UPDATE shopify_return_actions SET status = ?, reason = ?, shopify_refund_gid = ?, error = NULL, " +
+            "    updated_at = now(), done_at = now() " +
+            "WHERE tenant_id = ? AND request_id = ? AND action = 'refund' AND unit_key = ? AND status = ?",
+            status, reason, gid, c.tenantId(), c.requestId(), r.id().toString(), from));
+        if ("applied".equals(status)) {
+            inTenant(c.tenantId(), () -> {
+                Map<String, Object> m = new HashMap<>();
+                m.put("refund_id", r.id().toString());
+                m.put("amount", r.amount().toPlainString());
+                m.put("currency", r.currency());
+                new ReturnRequestLifecycle(jdbc).event(c.tenantId(), c.requestId(), "shopify_refund_recorded", null, m);
+                return null;
+            });
         }
     }
 
@@ -840,7 +1059,9 @@ public class ShopifyReturnSyncService {
                 "       OR (rr.shopify_sync_status = 'resolved' AND rr.shopify_return_gid IS NOT NULL) " +
                 "       OR (rr.shopify_sync_status = 'created' AND NOT EXISTS (SELECT 1 FROM shopify_return_actions a " +
                 "            WHERE a.tenant_id = rr.tenant_id AND a.request_id = rr.id AND a.action IN ('close', 'cancel') " +
-                "              AND a.status IN ('applied', 'skipped', 'resolved')))) " +
+                "              AND a.status IN ('applied', 'skipped', 'resolved'))) " +
+                // R3 — a refund still to record (Shopify usually closed the return by itself already).
+                "       OR (rr.shopify_sync_status = 'created' AND " + refundWorkSql("rr") + ")) " +
                 // R2 gap 4 — a request whose end waits for a person goes last, so it can't starve newer ones.
                 "ORDER BY EXISTS (SELECT 1 FROM shopify_return_actions sa WHERE sa.tenant_id = rr.tenant_id " +
                 "           AND sa.request_id = rr.id AND " + ShopifyReturnSyncRules.endStuckSql("sa") + "), " +
@@ -1012,7 +1233,11 @@ public class ShopifyReturnSyncService {
                 "        WHERE i.id = a.request_item_id AND i.tenant_id = a.tenant_id " +
                 "          AND NOT (i.item_status = 'done' AND i.arrived_at IS NOT NULL))))",
                 tenantId, requestId, ShopifyReturnSyncRules.MAX_ATTEMPTS);
-            return a + b;
+            // R3: a refund recorded in Shopify and voided in Traced afterwards — the person fixed it in Shopify.
+            int c = jdbc.update(
+                "UPDATE shopify_return_actions a SET reason = 'voided_checked', updated_at = now() " +
+                "WHERE a.tenant_id = ? AND a.request_id = ? AND " + VOIDED_AFTER_RECORDED_SQL, tenantId, requestId);
+            return a + b + c;
         });
         if (n == 0) throw new org.springframework.web.server.ResponseStatusException(
             org.springframework.http.HttpStatus.CONFLICT, "Nothing waits for a check on this request.");
@@ -1020,6 +1245,90 @@ public class ShopifyReturnSyncService {
             new ReturnRequestLifecycle(jdbc).event(tenantId, requestId, "shopify_sync_checked", actor, null);
             return null;
         });
+    }
+
+    /**
+     * R3 — a refund Traced recorded in Shopify whose return_refunds row was voided afterwards (an owed exchange can still
+     * be voided once 'exchanged'): Traced never reverses a refund in Shopify — the LOW shopify_return_sync_check alert
+     * (reason refund_voided) asks a person to fix it there; "I checked it in Shopify" clears it. For an action row {@code a}.
+     */
+    public static final String VOIDED_AFTER_RECORDED_SQL =
+        "(a.action = 'refund' AND a.status = 'applied' AND a.reason IS DISTINCT FROM 'voided_checked' " +
+        " AND EXISTS (SELECT 1 FROM return_refunds v WHERE v.voids_refund_id = a.return_refund_id " +
+        "             AND v.tenant_id = a.tenant_id AND v.kind = 'void'))";
+
+    /** R3 — "I recorded it in Shopify": every refund row left to a person (skipped / unconfirmed) → resolved. */
+    public void markRefundRecorded(UUID tenantId, UUID requestId, UUID actor) {
+        int n = inTenant(tenantId, () -> jdbc.update(
+            "UPDATE shopify_return_actions a SET status = 'resolved', reason = 'recorded_by_person', updated_at = now(), " +
+            "    done_at = now() " +
+            "WHERE a.tenant_id = ? AND a.request_id = ? AND a.action = 'refund' " +
+            "  AND (a.status IN ('skipped', 'failed_ambiguous', 'needs_review') OR (a.status = 'failed' AND a.attempts >= ?)) " +
+            "  AND NOT EXISTS (SELECT 1 FROM return_refunds v WHERE v.voids_refund_id = a.return_refund_id " +
+            "                  AND v.tenant_id = a.tenant_id AND v.kind = 'void')",
+            tenantId, requestId, ShopifyReturnSyncRules.MAX_ATTEMPTS));
+        if (n == 0) throw new org.springframework.web.server.ResponseStatusException(
+            org.springframework.http.HttpStatus.CONFLICT, "No refund waits to be recorded in Shopify on this request.");
+        Map<String, Object> meta = new HashMap<>();
+        meta.put("refunds", n);
+        inTenant(tenantId, () -> {
+            new ReturnRequestLifecycle(jdbc).event(tenantId, requestId, "shopify_refund_marked_recorded", actor, meta);
+            if (audit != null) audit.record(actor, "shopify_refund_recorded_by_person", "return_request",
+                requestId.toString(), meta);
+            return null;
+        });
+        log.info("Shopify return sync: refund marked recorded by a person tenant={} request={} rows={}", tenantId, requestId, n);
+    }
+
+    private static Map<String, Action> refundActions(JdbcTemplate jdbc, UUID tenantId, UUID requestId) {
+        Map<String, Action> out = new LinkedHashMap<>();
+        jdbc.query("SELECT action, unit_key, status, attempts, attempted_at, reason FROM shopify_return_actions " +
+                "WHERE tenant_id = ? AND request_id = ? AND action = 'refund'",
+            (org.springframework.jdbc.core.RowCallbackHandler) rs -> out.put("refund:" + rs.getString(2),
+                new Action(rs.getString(1), rs.getString(2), rs.getString(3), rs.getInt(4), instant(rs.getTimestamp(5)))),
+            tenantId, requestId);
+        return out;
+    }
+
+    /**
+     * R3 — the drawer's refund rows (not voided): state recorded | waiting | record_yourself_payment |
+     * record_yourself_permission | unconfirmed. A row a person marked recorded, or one not yet due, isn't shown.
+     */
+    static List<Map<String, Object>> refundStates(JdbcTemplate jdbc, UUID tenantId, UUID requestId, String type,
+                                                  String status) {
+        Map<String, String> reasons = new HashMap<>();
+        jdbc.query("SELECT unit_key, reason FROM shopify_return_actions WHERE tenant_id = ? AND request_id = ? " +
+                "AND action = 'refund'", (org.springframework.jdbc.core.RowCallbackHandler) rs ->
+                reasons.put(rs.getString(1), rs.getString(2)), tenantId, requestId);
+        Map<String, Action> acts = refundActions(jdbc, tenantId, requestId);
+        boolean due = ShopifyReturnSyncRules.refundDue(type, status);
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (RefundRow row : refundRows(jdbc, tenantId, requestId)) {
+            if (row.voided()) continue;
+            Action a = acts.get("refund:" + row.id());
+            String st = a == null ? null : a.status();
+            String state;
+            if (st == null || "pending".equals(st) || ("failed".equals(st) && a.attempts() < ShopifyReturnSyncRules.MAX_ATTEMPTS)) {
+                if (!due) continue;
+                state = "waiting";
+            } else if ("applied".equals(st)) {
+                state = "recorded";
+            } else if ("skipped".equals(st)) {
+                state = "no_permission".equals(reasons.get(row.id().toString()))
+                    ? "record_yourself_permission" : "record_yourself_payment";
+            } else if ("resolved".equals(st)) {
+                continue;
+            } else {
+                state = "unconfirmed";
+            }
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", row.id().toString());
+            m.put("amount", row.amount().toPlainString());
+            m.put("currency", row.currency());
+            m.put("state", state);
+            out.add(m);
+        }
+        return out;
     }
 
     // ── detail block (drawer) ──────────────────────────────────────────────────────────────────
@@ -1035,8 +1344,11 @@ public class ShopifyReturnSyncService {
             "       t.shopify_returns_sync_enabled AS enabled, t.shopify_returns_sync_since AS since, " +
             "       st.shop_domain, mo.external_id AS order_gid, " +
             "       EXISTS (SELECT 1 FROM shopify_return_actions a WHERE a.tenant_id = rr.tenant_id AND a.request_id = rr.id " +
+            "               AND a.action <> 'refund' " +
             "               AND (a.status IN ('failed_ambiguous', 'needs_review') OR (a.status = 'failed' AND a.attempts >= ?))) " +
             "         AS actions_need_check, " +
+            "       EXISTS (SELECT 1 FROM shopify_return_actions a WHERE a.tenant_id = rr.tenant_id AND a.request_id = rr.id " +
+            "               AND " + VOIDED_AFTER_RECORDED_SQL + ") AS refund_voided, " +
             "       EXISTS (SELECT 1 FROM shopify_return_actions a JOIN return_request_items i ON i.id = a.request_item_id " +
             "               AND i.tenant_id = a.tenant_id WHERE a.tenant_id = rr.tenant_id AND a.request_id = rr.id " +
             "               AND a.action = 'process' AND a.status = 'applied' " +
@@ -1079,16 +1391,31 @@ public class ShopifyReturnSyncService {
             out.put("actionsNeedCheck", needCheck);
             out.put("outOfStep", outOfStep);
             out.put("canRetry", Set.of("failed", "failed_ambiguous", "skipped").contains(sync));
-            out.put("canMarkChecked", "needs_review".equals(sync) || needCheck || outOfStep);
+            boolean refundVoided = Boolean.TRUE.equals(r.get("refund_voided"));
+            if (refundVoided) out.put("refundVoidedAfterRecorded", true);
+            out.put("canMarkChecked", "needs_review".equals(sync) || needCheck || outOfStep || refundVoided);
             if ("created".equals(sync) && !Boolean.TRUE.equals(r.get("ended"))) {
                 // R2: why the return isn't closed / cancelled in Shopify yet (present only while something blocks it).
                 List<Item> items = jdbc.query(
                     "SELECT id, item_status FROM return_request_items WHERE request_id = ? AND tenant_id = ?",
                     (rs, i) -> new Item(rs.getObject("id", UUID.class), rs.getString("item_status"), false, null, null),
                     requestId, tenantId);
-                List<String> blockers = ShopifyReturnSyncRules.endBlockers(null, items, null);
+                Map<String, Action> refundActs = refundActions(jdbc, tenantId, requestId);
+                List<String> blockers = ShopifyReturnSyncRules.endBlockers(null, items, null,
+                    refundClaims((String) r.get("type"), (String) r.get("status"), refundRows(jdbc, tenantId, requestId), refundActs));
                 if (!blockers.isEmpty()) out.put("endBlockers", blockers);
                 if (Boolean.TRUE.equals(r.get("end_stuck"))) out.put("canRetryEnd", true);
+            }
+            // R3: each refund row's record in Shopify (present only while the request has one to show).
+            if (r.get("shopify_return_gid") != null) {
+                List<Map<String, Object>> refunds = refundStates(jdbc, tenantId, requestId, (String) r.get("type"),
+                    (String) r.get("status"));
+                if (!refunds.isEmpty()) {
+                    out.put("refunds", refunds);
+                    if (refunds.stream().anyMatch(x -> !"recorded".equals(x.get("state")) && !"waiting".equals(x.get("state")))) {
+                        out.put("canMarkRefundRecorded", true);
+                    }
+                }
             }
         }
         return out;

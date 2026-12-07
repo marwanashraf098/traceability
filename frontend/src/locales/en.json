@@ -2172,9 +2172,18 @@
           "checkAgain": "Check again",
           "markChecked": "I checked it in Shopify",
           "endBlockers": {
-            "item_pending": "Waiting for items to be graded before closing in Shopify."
+            "item_pending": "Waiting for items to be graded before closing in Shopify.",
+            "refund_not_recorded": "Waiting for the refund to be recorded before closing in Shopify."
           },
           "endStuck": "Closing the return in Shopify wasn't confirmed. Try again — Traced checks Shopify first and never sends it twice.",
+          "refundRecorded": "Refund recorded in Shopify (EGP {{amount}})",
+          "refundWaiting": "Recording the refund in Shopify…",
+          "refundYourselfPayment": "Record the refund in Shopify yourself — this order wasn't paid by cash on delivery or marked paid.",
+          "refundYourselfPermission": "Record the refund in Shopify yourself — Traced doesn't have permission yet.",
+          "refundUnconfirmed": "We couldn't confirm the refund in Shopify. Check the order, then confirm.",
+          "markRefundRecorded": "I recorded it in Shopify",
+          "refundMarkedRecorded": "Marked as recorded in Shopify.",
+          "refundVoidedAfterRecorded": "This refund was voided in Traced but is still recorded in Shopify — fix it in Shopify.",
           "retryEnd": "Try again",
           "endAlreadyDone": "Shopify already shows the return as ended — recorded, nothing sent.",
           "started": "Done — Shopify will be updated in a moment.",

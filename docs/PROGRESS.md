@@ -92,6 +92,60 @@ Main / PastDue / Trial / Scheduled / Mobile / PaymentMethod / Shell / Bars bar 2
   "Card check stuck"; a card check is never a charge in tiles / MRR / failed counts (approved 2026-12-07).
 - Flake (2nd sighting, accepted 2026-12-07): frontend `printJobs.test.tsx` "progress 'Preparing waybills… 98 of
   245'" — fails under the full run, green alone.
+**Returns → Shopify R3 — BUILT (2026-12-08; branch `r3-shopify-refund-record`, pushed, NOT merged, NOT deployed;
+migration V286).** A refund recorded in Traced is recorded in Shopify too — a RECORD only, no money moves.
+- **What it sends:** ONE `refundCreate` per return_refunds row that isn't voided: one REFUND transaction (parent = a
+  manual SALE / CAPTURE, that payment's own gateway, the row's amount), no refund lines / restock / shipping / duties,
+  `refundMethods: []`, `notify: false`, note "Refunded outside Shopify via Traced RR-XXXXXX · ref <first 8 hex of the
+  refund id>" (the tail tells several rows of one request apart for the read-back), `@idempotent` key
+  `traced-refund-<id>`. Gateway: `ShopifyReturnsWriteGateway.refundCreateRecord` (write) + `orderPaymentState` (read).
+- **When:** refund requests at `refunded`, owed exchanges at `exchanged`; after every graded unit's process is settled
+  ("process first"). Runs even when the Shopify return is already closed (Shopify auto-closes a fully processed return,
+  fact a) — the old early exit in `act()` now lets refund work through, and the sweep picks up requests with a refund
+  still to record (`ShopifyReturnSyncService.refundWorkSql`). Nudged on mark-refunded, recordRefund and voidRefund.
+- **Payment rule — `ShopifyReturnSyncRules.refundPlan`, from a FRESH `orderPaymentState` read before every send:** no
+  successful SALE / CAPTURE / AUTHORIZATION → skipped `not_paid`; any successful one not manual, or a gift card /
+  store credit → `not_manual_payment` (card and mixed orders never recorded); parent = first manual SALE / CAPTURE whose
+  amount minus its successful REFUNDs (and what this run already sent) covers the row, else `over_refundable`. No
+  `write_orders` scope or ACCESS_DENIED → `no_permission`. A failed payment read spends no attempt.
+- **Claims:** `shopify_return_actions` action `refund`, unit_key = refund id, V286 adds `return_refund_id` / `amount` /
+  `shopify_refund_gid` (+ CHECK: action 'refund' ⇔ return_refund_id). OK → applied + gid + event
+  `shopify_refund_recorded`; DEFINITE → failed, retried ≤ 5 with the same key; AMBIGUOUS → read the order's refunds for
+  the marker (found → applied `confirmed_by_readback`), else `failed_ambiguous`, NEVER re-sent — later syncs (24 h after
+  the send) only re-read for the marker; a marker found before a send → applied `found_in_shopify`, no call.
+- **End blocker `refund_not_recorded`** (4-arg `endBlockers`; the 3-arg overload is unchanged): blocks the close /
+  cancel while a due row's claim is missing / pending / failed < 5 / failed_ambiguous; never for applied / skipped /
+  resolved / needs_review / failed ≥ 5.
+- **Drawer:** `shopifySync.refunds[]` {id, amount, currency, state recorded | waiting | record_yourself_payment |
+  record_yourself_permission | unconfirmed}, `canMarkRefundRecorded`, `refundVoidedAfterRecorded`. "I recorded it in
+  Shopify" = `POST /return-requests/{id}/shopify-sync/refund-recorded` (owner / manager; skipped / unconfirmed /
+  needs_review / out-of-attempts refund rows → resolved `recorded_by_person`; event + audit
+  `shopify_refund_recorded_by_person`; 409 when nothing waits). Refund actions are left out of `actionsNeedCheck`.
+- **Void after it was recorded:** no Shopify call; LOW `shopify_return_sync_check` with check_reason `refund_voided`
+  (`ShopifyReturnSyncService.VOIDED_AFTER_RECORDED_SQL`); "I checked it in Shopify" clears it (reason `voided_checked`).
+- Tests: ShopifyRefundRecordR3Test (18), ShopifyRefundRecordR3HttpAppUserTest (3, app_user), RefundCreateRecordWireTest
+  (4), ShopifyReturnsWriteGuardTest g1–g4 widened + g5 (payment read before refund); frontend shopifyRefundRecordR3
+  (5) + browser shopifyRefundRecordR3 (8, Chromium + WebKit, EN/LTR + AR/RTL). Revert checks: payment check removed,
+  notify true, resend on ambiguous, refundLineItems added, early-exit fix removed, void alert skipped — all RED.
+- **Open:** `shopifySyncEndR2.test.tsx` e3 used `refund_not_recorded` as its example of an UNKNOWN blocker — it now
+  fails; not edited (existing test). Proposed: change its example code to `exchange_fo_open` (R4, still unknown).
+- Release: needs V286 + the server deploy; turn SHOPIFY_NEW_SCOPES_NOTICE on once R3/R4 ship.
+
+**Returns → Shopify R3 — Step 0 (2026-12-07; DIAGNOSIS ONLY, no code / migration / commit).** Dev store marwan-nnrumxdy
+(app "Traced R0 test", 2026-04), orders #1031–#1035 (tag R3-TEST; paid COD; archived — Shopify refuses orderCancel on
+an order with a return). Facts: (a) returnProcess NOT_RESTOCKED ITSELF creates a 0-value refund linked to the return
+(refund line qty 1 NO_RESTOCK, line refundableQuantity → 0) and Shopify CLOSES the return on its own; outstanding then
+= −line value ("Refund owed"). (b) refundCreate WITH refundLineItems after that → userError "Quantity cannot refund more
+items than were purchased" — the money record must be transactions only (no lines); its Refund.return is null, the
+return keeps the 0-value refund. (c) refundCreate, no lines, REFUND transaction parent = the manual SALE SUCCESS →
+outstanding 0, REFUNDED. (d) Partial (649.95 of 699.95) → outstanding 0, PARTIALLY_REFUNDED, Shopify adds an
+orderAdjustment REFUND_DISCREPANCY 50.00 — with or without discrepancyReason OTHER. (e) Over net payment → "Refund
+amount $750.00 is greater than net payment received $699.95". (f) Same @idempotent key + payload → same refund id.
+(g) Refund BEFORE process also ends at 0 (FULL_RETURN_BALANCING_ADJUSTMENT). (h) maximumRefundableV2 is NULL on
+manual-gateway transactions — compute refundable as manual sales − refunds. Prod (read only): 6 requests refunded in
+the last 30 days, all COD / manual and financial_status paid; only 1 (marwan, RR-D49WDJ) has a Traced-created return +
+write_orders. Next migration is V286 (V284 / V285 used on main and prod). Decisions given 2026-12-07 → built above.
+
 R2 merged 2026-12-07 (b965ea3e): Shopify return end fixes + Other-reason fix. Waiting for deploy and live check on marwan-nnrumxdy.
 R2 deployed 7 Dec and live-checked on marwan-nnrumxdy (#1030): return reason Other, return closed automatically, not restocked. 'Refund owed' banner expected until R3.
 

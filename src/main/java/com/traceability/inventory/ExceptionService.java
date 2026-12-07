@@ -1128,6 +1128,9 @@ public class ExceptionService {
             "                  AND i.tenant_id = a.tenant_id WHERE a.tenant_id = rr.tenant_id AND a.request_id = rr.id " +
             "                  AND a.action = 'process' AND a.status = 'applied' " +
             "                  AND NOT (i.item_status = 'done' AND i.arrived_at IS NOT NULL)) THEN 'out_of_step' " +
+            "            WHEN EXISTS (SELECT 1 FROM shopify_return_actions a WHERE a.tenant_id = rr.tenant_id " +
+            "                  AND a.request_id = rr.id AND " + com.traceability.portal.ShopifyReturnSyncService.VOIDED_AFTER_RECORDED_SQL +
+            "                 ) THEN 'refund_voided' " +
             "            ELSE 'step_unconfirmed' END AS check_reason, " +
             "       COALESCE(rr.shopify_sync_attempted_at, rr.decided_at) AS occurred_at, " +
             "       'shopify_return_sync_check:' || rr.id AS subject_key " +
@@ -1141,7 +1144,10 @@ public class ExceptionService {
             "       OR EXISTS (SELECT 1 FROM shopify_return_actions a JOIN return_request_items i ON i.id = a.request_item_id " +
             "              AND i.tenant_id = a.tenant_id WHERE a.tenant_id = rr.tenant_id AND a.request_id = rr.id " +
             "              AND a.action = 'process' AND a.status = 'applied' " +
-            "              AND NOT (i.item_status = 'done' AND i.arrived_at IS NOT NULL))) " +
+            "              AND NOT (i.item_status = 'done' AND i.arrived_at IS NOT NULL)) " +
+            // R3: a refund recorded in Shopify, voided in Traced afterwards — Traced never reverses it in Shopify.
+            "       OR EXISTS (SELECT 1 FROM shopify_return_actions a WHERE a.tenant_id = rr.tenant_id AND a.request_id = rr.id " +
+            "              AND " + com.traceability.portal.ShopifyReturnSyncService.VOIDED_AFTER_RECORDED_SQL + ")) " +
             "ORDER BY occurred_at", tid, com.traceability.portal.ShopifyReturnSyncRules.MAX_ATTEMPTS,
             com.traceability.portal.ShopifyReturnSyncRules.MAX_ATTEMPTS);
     }
@@ -3259,6 +3265,7 @@ public class ExceptionService {
                     case "create_failed" -> "Shopify refused to create the return several times.";
                     case "needs_review" -> "The return in Shopify doesn't match the request, or was ended in Shopify.";
                     case "out_of_step" -> "An item's arrival was undone after Shopify had already recorded it as returned.";
+                    case "refund_voided" -> "This refund was voided in Traced but is still recorded in Shopify — fix it in Shopify.";
                     default -> "A step on the Shopify return wasn't confirmed by Shopify.";
                 };
                 String ar = switch (why) {
@@ -3266,6 +3273,7 @@ public class ExceptionService {
                     case "create_failed" -> "رفض شوبيفاي إنشاء المرتجع عدة مرات.";
                     case "needs_review" -> "المرتجع في شوبيفاي لا يطابق الطلب، أو تم إنهاؤه في شوبيفاي.";
                     case "out_of_step" -> "تم التراجع عن وصول قطعة بعد أن سجّلها شوبيفاي كمرتجعة.";
+                    case "refund_voided" -> "تم إلغاء هذا الاسترداد في Traced لكنه ما زال مسجلاً في شوبيفاي — صحّحه في شوبيفاي.";
                     default -> "لم يؤكد شوبيفاي خطوة على المرتجع.";
                 };
                 item.put("descriptionEn", "Check the Shopify return for request " + ref + ". " + en

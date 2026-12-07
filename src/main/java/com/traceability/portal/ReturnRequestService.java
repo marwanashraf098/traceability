@@ -991,13 +991,16 @@ public class ReturnRequestService {
     @Transactional
     public UUID recordRefund(UUID id, String method, java.math.BigDecimal amount, java.time.LocalDate refundedOn,
                              String reference, String note, UUID actorUserId) {
-        return requests.recordRefund(TenantContext.require(), id, method, amount, refundedOn, reference, note, actorUserId);
+        UUID refundId = requests.recordRefund(TenantContext.require(), id, method, amount, refundedOn, reference, note, actorUserId);
+        nudgeShopify(TenantContext.require(), id);   // R3: an owed exchange already 'exchanged' records it in Shopify now
+        return refundId;
     }
 
     /** POST /return-requests/{id}/refunds/{refundId}/void. */
     @Transactional
     public void voidRefund(UUID id, UUID refundId, String note, UUID actorUserId) {
         requests.voidRefund(TenantContext.require(), id, refundId, note, actorUserId);
+        nudgeShopify(TenantContext.require(), id);   // R3: a voided row is never sent; the end may go ahead now
     }
 
     /** POST /return-requests/{id}/mark-refunded. */

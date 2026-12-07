@@ -4343,6 +4343,20 @@ export interface ShopifySyncState {
   endBlockers?: string[]
   /** R2 — the close / cancel waits for a person: "Try again" re-reads Shopify first (present only when true). */
   canRetryEnd?: boolean
+  /** R3 — each refund row's record in Shopify (present only while there is one to show). */
+  refunds?: ShopifyRefundRecordState[]
+  /** R3 — "I recorded it in Shopify" (present only when true). */
+  canMarkRefundRecorded?: boolean
+  /** R3 — a refund recorded in Shopify was voided in Traced afterwards (present only when true). */
+  refundVoidedAfterRecorded?: boolean
+}
+
+/** R3 — ShopifyReturnSyncService.refundStates. */
+export interface ShopifyRefundRecordState {
+  id: string
+  amount: string
+  currency: string
+  state: 'recorded' | 'waiting' | 'record_yourself_payment' | 'record_yourself_permission' | 'unconfirmed'
 }
 
 /** Step 5c — what the X5 progress is derived from (ReturnRequestService.exchangeProgress). */
@@ -4399,6 +4413,11 @@ export function checkShopifySync(id: string) {
 /** S5a — "I checked it in Shopify". */
 export function markShopifySyncChecked(id: string) {
   return transferCommandRequest<void>(`/return-requests/${id}/shopify-sync/checked`, { method: 'POST' })
+}
+
+/** R3 — "I recorded it in Shopify": the refunds left to a person are settled by hand. */
+export function markShopifyRefundRecorded(id: string) {
+  return transferCommandRequest<void>(`/return-requests/${id}/shopify-sync/refund-recorded`, { method: 'POST' })
 }
 
 /** S5a — the owner's "Create returns in Shopify" switch (visible only for listed tenants). */

@@ -18,6 +18,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * approved: Traced creates the return, processes units NOT_RESTOCKED, removes units that never came back, closes or
  * cancels it. It never restocks in Shopify, never refunds through Shopify, never adds an exchange line (S5b: return
  * only), never sends a fee (S5c) and never notifies the customer.
+ *
+ * <p>R3 (approved 2026-12-07): one more write, {@code refundCreate} — a RECORD of a refund the merchant paid outside
+ * Shopify: a manual-gateway REFUND transaction only (no refund lines, no restock, no shipping, no refund methods, notify
+ * false, @idempotent), sent only after a fresh read of the order's payments ({@code orderPaymentState}).
  */
 class ShopifyReturnsWriteGuardTest {
 
@@ -51,7 +55,7 @@ class ShopifyReturnsWriteGuardTest {
             }
         }
         assertThat(found).containsExactlyInAnyOrder("returnCreate", "returnProcess", "removeFromReturn", "returnClose",
-            "returnCancel");
+            "returnCancel", "refundCreate");
     }
 
     @Test
@@ -60,10 +64,14 @@ class ShopifyReturnsWriteGuardTest {
         String withoutNotRestocked = impl.replace("NOT_RESTOCKED", "");
         assertThat(withoutNotRestocked).doesNotContain("RESTOCKED");
         for (String banned : List.of("financialTransfer", "refundShipping", "exchangeLineItems", "restockingFee",
-                "returnShippingFee", "refundDuties", "issueRefund", "\"notifyCustomer\", true")) {
+                "returnShippingFee", "refundDuties", "issueRefund", "\"notifyCustomer\", true",
+                "refundLineItems", "restockType", "allowOverRefunding", "storeCreditRefund", "\"shipping\"",
+                "\"notify\", true")) {
             assertThat(impl).as(banned).doesNotContain(banned);
         }
         assertThat(impl).contains("put(\"notifyCustomer\", false)");
+        assertThat(impl).contains("put(\"notify\", false)");
+        assertThat(impl).contains("@idempotent(key: $key)");
     }
 
     @Test
@@ -75,7 +83,7 @@ class ShopifyReturnsWriteGuardTest {
                     "com/traceability/integrations/shopify/ShopifyHttpGateway.java");
             }
             for (String call : List.of(".returnCreate(", ".returnProcessNotRestocked(", ".removeFromReturn(", ".returnClose(",
-                    ".returnCancel(")) {
+                    ".returnCancel(", ".refundCreateRecord(", ".orderPaymentState(")) {
                 if (e.getValue().contains(call)) {
                     assertThat(e.getKey()).as(call).isEqualTo("com/traceability/portal/ShopifyReturnSyncService.java");
                 }
@@ -88,6 +96,24 @@ class ShopifyReturnsWriteGuardTest {
         Set<String> names = new TreeSet<>();
         for (Method m : ShopifyReturnsWriteGateway.class.getDeclaredMethods()) names.add(m.getName());
         assertThat(names).containsExactlyInAnyOrder("returnableFulfillments", "orderReturnNotes", "returnCreate",
-            "returnProcessNotRestocked", "removeFromReturn", "returnClose", "returnCancel");
+            "returnProcessNotRestocked", "removeFromReturn", "returnClose", "returnCancel", "refundCreateRecord",
+            "orderPaymentState");
+    }
+
+    /**
+     * R3: the refund record is sent only after a fresh read of the order's payments in the SAME method — the read
+     * appears before the call, and the call's plan comes from {@code refundPlan} (card / mixed / pending never sent).
+     */
+    @Test
+    void g5_paymentReadBeforeRefund() throws IOException {
+        String svc = Files.readString(MAIN.resolve("com/traceability/portal/ShopifyReturnSyncService.java"));
+        int call = svc.indexOf(".refundCreateRecord(");
+        assertThat(call).as("the one call site").isPositive();
+        assertThat(svc.indexOf(".refundCreateRecord(", call + 1)).as("one call site only").isNegative();
+        int method = svc.lastIndexOf("private void ", call);
+        String body = svc.substring(method, call);
+        assertThat(body).contains(".orderPaymentState(").contains("ShopifyReturnSyncRules.refundPlan(")
+            .contains("if (!plan.send())").contains("claimRefund(");
+        assertThat(body.indexOf(".orderPaymentState(")).isLessThan(body.indexOf("ShopifyReturnSyncRules.refundPlan("));
     }
 }

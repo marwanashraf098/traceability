@@ -123,16 +123,30 @@ public final class ShopifyReturnSyncRules {
     /** End blocker: an item is still expected, or back but not graded ({@link #END_PENDING_ITEM}). */
     public static final String BLOCKER_ITEM_PENDING = "item_pending";
 
+    /** End blocker (R3): a refund recorded in Traced is still on its way to Shopify, or its answer is unconfirmed. */
+    public static final String BLOCKER_REFUND_NOT_RECORDED = "refund_not_recorded";
+
+    /**
+     * R3 — the refund claim of one return_refunds row that isn't voided, as the end rule sees it: its action's status
+     * and attempts, or a null status when no claim exists yet.
+     */
+    public record RefundClaim(String status, int attempts) {}
+
     /**
      * R2 (2026-12-06) — THE rule for "may this request's Shopify return be closed / cancelled now?": the reasons it
      * must wait, empty when nothing blocks. A blocked return is still PROCESSED unit by unit; only its end waits.
      *
      * <p>Every check is answered from what the caller passes; a check whose input is null is skipped (the pre-read
-     * call passes no {@code ret}; the drawer passes no {@code ctx}). Today the only reason is
-     * {@link #BLOCKER_ITEM_PENDING}. Later slices plug in here — never next to it:
+     * call passes no {@code ret}; the drawer passes no {@code ctx}). Later slices plug in here — never next to it:
      * <ul>
-     *   <li>R3 {@code refund_not_recorded}: refunded in Traced but Shopify has no refund for these lines yet (from
-     *       {@code ret}).</li>
+     *   <li>{@link #BLOCKER_ITEM_PENDING}: an item is still expected, or back but not graded.</li>
+     *   <li>R3 {@link #BLOCKER_REFUND_NOT_RECORDED} (from {@code refunds}: one claim per refund row that isn't voided,
+     *       only once the refund is due — {@link #refundDue}): blocks while a claim is missing, pending, failed with
+     *       attempts left, or unconfirmed (failed_ambiguous — until the order's refunds are read for the marker, or a
+     *       person settles it). Never blocks for a recorded (applied), skipped (card / mixed / not paid / no permission
+     *       / more than is left to refund — "Record it yourself"), resolved ("I recorded it in Shopify"),
+     *       needs_review, or a claim out of automatic attempts: those never hold the end forever. Shopify closes a
+     *       fully processed return by itself anyway (R3 dev-store fact a), so in practice this shows in the drawer.</li>
      *   <li>R4 {@code exchange_fo_open}: an exchange fulfillment order of this return is neither fulfilled nor
      *       undone by a refundCreate CANCEL (from {@code ret}) — Shopify's returnClose does NOT refuse while it is
      *       held (R0 fact c), so this wait is the only guard.</li>
@@ -141,11 +155,108 @@ public final class ShopifyReturnSyncRules {
     static java.util.List<String> endBlockers(ShopifyReturnSyncService.Ctx ctx,
                                               java.util.List<ShopifyReturnSyncService.Item> items,
                                               com.fasterxml.jackson.databind.JsonNode ret) {
+        return endBlockers(ctx, items, ret, null);
+    }
+
+    static java.util.List<String> endBlockers(ShopifyReturnSyncService.Ctx ctx,
+                                              java.util.List<ShopifyReturnSyncService.Item> items,
+                                              com.fasterxml.jackson.databind.JsonNode ret,
+                                              java.util.List<RefundClaim> refunds) {
         java.util.List<String> out = new java.util.ArrayList<>();
         if (items != null && items.stream().anyMatch(i -> END_PENDING_ITEM.contains(i.itemStatus()))) {
             out.add(BLOCKER_ITEM_PENDING);
         }
+        if (refunds != null && refunds.stream().anyMatch(ShopifyReturnSyncRules::refundInMotion)) {
+            out.add(BLOCKER_REFUND_NOT_RECORDED);
+        }
         return out;
+    }
+
+    /** A refund claim still on its way (or unconfirmed): what {@link #BLOCKER_REFUND_NOT_RECORDED} waits for. */
+    static boolean refundInMotion(RefundClaim c) {
+        String s = c.status();
+        return s == null || "pending".equals(s) || "failed_ambiguous".equals(s)
+            || ("failed".equals(s) && c.attempts() < MAX_ATTEMPTS);
+    }
+
+    /**
+     * R3 — the request's refunds are due in Shopify: a refund request once it is 'refunded', an exchange (owed money,
+     * a cheaper replacement) once it is 'exchanged'. Before that nothing is sent (a refund can still be voided).
+     */
+    static boolean refundDue(String type, String status) {
+        return ("refund".equals(type) && "refunded".equals(status))
+            || ("exchange".equals(type) && "exchanged".equals(status));
+    }
+
+    /**
+     * R3 — the note on the Shopify refund: "Refunded outside Shopify via Traced RR-XXXXXX · ref 1a2b3c4d" (the first
+     * 8 hex digits of the return_refunds id). The tail makes each row's refund findable on its own after an unconfirmed
+     * answer (a request can carry several refund rows); {@link #refundMarker} is what the read-back looks for.
+     */
+    public static String refundNote(String reference, java.util.UUID refundId) {
+        return "Refunded outside Shopify via Traced " + reference + " · " + refundMarker(refundId);
+    }
+
+    /** The part of {@link #refundNote} unique to one return_refunds row. */
+    public static String refundMarker(java.util.UUID refundId) {
+        return "ref " + refundId.toString().substring(0, 8);
+    }
+
+    /** R3 — the @idempotent key of one return_refunds row's refund record. */
+    public static String refundKey(java.util.UUID refundId) {
+        return "traced-refund-" + refundId;
+    }
+
+    /** R3 — what to do with one refund row, from a fresh read of the order's payments. */
+    public record RefundPlan(String skipReason, String parentGid, String gateway) {
+        static RefundPlan skip(String reason) { return new RefundPlan(reason, null, null); }
+        public boolean send() { return skipReason == null; }
+    }
+
+    /** Skip: a payment that isn't manual (card, gift card, store credit — or a mix with manual). */
+    public static final String SKIP_NOT_MANUAL = "not_manual_payment";
+    /** Skip: no successful payment (COD not marked paid — Shopify answers "Transaction cannot be refunded"). */
+    public static final String SKIP_NOT_PAID = "not_paid";
+    /** Skip: no manual payment has this much left to refund. */
+    public static final String SKIP_OVER_REFUNDABLE = "over_refundable";
+
+    static final java.util.Set<String> PAYMENT_KINDS = java.util.Set.of("SALE", "CAPTURE", "AUTHORIZATION");
+    static final java.util.Set<String> PARENT_KINDS = java.util.Set.of("SALE", "CAPTURE");
+
+    /**
+     * R3 — THE payment rule for recording a refund in Shopify, from the order's transactions read fresh before every
+     * call ({@code left} is updated by the caller after each refund it sent in the same run):
+     * <ol>
+     *   <li>No successful SALE / CAPTURE / AUTHORIZATION → {@link #SKIP_NOT_PAID}.</li>
+     *   <li>Any successful one that isn't a manual gateway, or a gift card / store credit → {@link #SKIP_NOT_MANUAL}
+     *       (card-paid and mixed orders are never recorded).</li>
+     *   <li>The parent is the first successful manual SALE / CAPTURE whose amount, minus the successful REFUNDs
+     *       already on it, covers {@code amount} — with that parent's own gateway. Shopify gives no
+     *       maximumRefundable for manual gateways (null, R3 fact h), so Traced computes it. None → {@link #SKIP_OVER_REFUNDABLE}.</li>
+     * </ol>
+     */
+    public static RefundPlan refundPlan(java.util.List<com.traceability.integrations.shopify.ShopifyReturnsWriteGateway.PaymentTx> txs,
+                                        java.util.Map<String, java.math.BigDecimal> extraRefunded,
+                                        java.math.BigDecimal amount) {
+        java.util.List<com.traceability.integrations.shopify.ShopifyReturnsWriteGateway.PaymentTx> paid = txs.stream()
+            .filter(t -> "SUCCESS".equals(t.status()) && PAYMENT_KINDS.contains(t.kind())).toList();
+        if (paid.isEmpty()) return RefundPlan.skip(SKIP_NOT_PAID);
+        for (var t : paid) {
+            String g = t.gateway() == null ? "" : t.gateway().toLowerCase(java.util.Locale.ROOT);
+            if (!t.manual() || g.contains("gift_card") || g.contains("store_credit")) return RefundPlan.skip(SKIP_NOT_MANUAL);
+        }
+        for (var p : paid) {
+            if (!PARENT_KINDS.contains(p.kind())) continue;
+            java.math.BigDecimal left = p.amount();
+            for (var r : txs) {
+                if ("REFUND".equals(r.kind()) && "SUCCESS".equals(r.status()) && p.id().equals(r.parentId())) {
+                    left = left.subtract(r.amount());
+                }
+            }
+            if (extraRefunded != null) left = left.subtract(extraRefunded.getOrDefault(p.id(), java.math.BigDecimal.ZERO));
+            if (left.compareTo(amount) >= 0) return new RefundPlan(null, p.id(), p.gateway());
+        }
+        return RefundPlan.skip(SKIP_OVER_REFUNDABLE);
     }
 
     /** An end action (close / cancel) waiting for a person: unconfirmed, refused, or out of automatic attempts. */

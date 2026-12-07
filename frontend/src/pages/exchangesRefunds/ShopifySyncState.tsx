@@ -2,12 +2,21 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ExternalLink } from 'lucide-react'
 import {
-  ReturnRequestDetail, TransferCommandError, checkShopifySync, markShopifySyncChecked, retryShopifySync,
+  ReturnRequestDetail, TransferCommandError, checkShopifySync, markShopifyRefundRecorded, markShopifySyncChecked, retryShopifySync,
 } from '../../api'
 import { Button, useToast } from '../../components/ui'
 
 /** R2 — end blockers the drawer has copy for (ShopifyReturnSyncRules.endBlockers). */
-const END_BLOCKERS = new Set(['item_pending'])
+const END_BLOCKERS = new Set(['item_pending', 'refund_not_recorded'])
+
+/** R3 — the refund record's states and their copy keys. */
+const REFUND_COPY: Record<string, { key: string, tone: string }> = {
+  recorded: { key: 'refundRecorded', tone: '' },
+  waiting: { key: 'refundWaiting', tone: 'text-muted' },
+  record_yourself_payment: { key: 'refundYourselfPayment', tone: 'text-warning-text' },
+  record_yourself_permission: { key: 'refundYourselfPermission', tone: 'text-warning-text' },
+  unconfirmed: { key: 'refundUnconfirmed', tone: 'text-warning-text' },
+}
 
 const REASONS = new Set([
   'pre_connect_order', 'not_a_shopify_order', 'store_not_connected', 'no_permission', 'nothing_to_return',
@@ -26,7 +35,7 @@ export default function ShopifySyncState({ detail, onChanged }: {
 }) {
   const { t, i18n } = useTranslation()
   const { toast } = useToast()
-  const [busy, setBusy] = useState<'retry' | 'retryEnd' | 'check' | 'checked' | null>(null)
+  const [busy, setBusy] = useState<'retry' | 'retryEnd' | 'check' | 'checked' | 'refundRecorded' | null>(null)
   // A refused action's reason, shown in the row itself (not only in a toast) — never a silent no-op.
   const [refused, setRefused] = useState<string | null>(null)
   const s = detail.shopifySync
@@ -34,16 +43,17 @@ export default function ShopifySyncState({ detail, onChanged }: {
   const k = 'exchangesRefunds.requests.drawer.shopify'
   const reason = s.reason && REASONS.has(s.reason) ? t(`${k}.reasons.${s.reason}`) : null
 
-  async function run(kind: 'retry' | 'retryEnd' | 'check' | 'checked') {
+  async function run(kind: 'retry' | 'retryEnd' | 'check' | 'checked' | 'refundRecorded') {
     setBusy(kind)
     setRefused(null)
     try {
-      let message = t(kind === 'checked' ? `${k}.checkedDone` : `${k}.started`)
+      let message = t(kind === 'checked' ? `${k}.checkedDone` : kind === 'refundRecorded' ? `${k}.refundMarkedRecorded` : `${k}.started`)
       // R2: the same Try again endpoint ends a stuck close / cancel; Shopify may already show it ended.
       if (kind === 'retry' || kind === 'retryEnd') {
         const res = await retryShopifySync(detail.id)
         if (res && res.status === 'already_ended') message = t(`${k}.endAlreadyDone`)
-      } else if (kind === 'check') await checkShopifySync(detail.id)
+      } else if (kind === 'refundRecorded') await markShopifyRefundRecorded(detail.id)
+      else if (kind === 'check') await checkShopifySync(detail.id)
       else await markShopifySyncChecked(detail.id)
       toast({ tone: 'success', message })
       await onChanged()
@@ -106,9 +116,17 @@ export default function ShopifySyncState({ detail, onChanged }: {
       {(s.endBlockers ?? []).filter(b => END_BLOCKERS.has(b)).map(b => (
         <p key={b} className="text-small text-muted" data-testid={`shopify-sync-end-blocker-${b}`}>{t(`${k}.endBlockers.${b}`)}</p>
       ))}
+      {(s.refunds ?? []).filter(r => REFUND_COPY[r.state]).map(r => (
+        <p key={r.id} className={`text-small ${REFUND_COPY[r.state].tone}`} data-testid={`shopify-sync-refund-${r.state}`}>
+          {t(`${k}.${REFUND_COPY[r.state].key}`, { amount: formatAmount(r.amount) })}
+        </p>
+      ))}
+      {s.refundVoidedAfterRecorded && (
+        <p className="text-small text-warning-text" data-testid="shopify-sync-refund-voided">{t(`${k}.refundVoidedAfterRecorded`)}</p>
+      )}
       {link}
       {refused && <p role="alert" className="text-small text-critical" data-testid="shopify-sync-refused">{refused}</p>}
-      {(s.canRetry || s.canRetryEnd || s.status === 'failed_ambiguous' || s.canMarkChecked) && (
+      {(s.canRetry || s.canRetryEnd || s.status === 'failed_ambiguous' || s.canMarkChecked || s.canMarkRefundRecorded) && (
         <div className="flex flex-wrap gap-2">
           {s.status === 'failed_ambiguous' && (
             <Button size="sm" variant="outline" loading={busy === 'check'} disabled={busy != null} onClick={() => run('check')}>
@@ -125,6 +143,12 @@ export default function ShopifySyncState({ detail, onChanged }: {
               {t(`${k}.retryEnd`)}
             </Button>
           )}
+          {s.canMarkRefundRecorded && (
+            <Button size="sm" variant="outline" loading={busy === 'refundRecorded'} disabled={busy != null}
+              onClick={() => run('refundRecorded')} data-testid="shopify-sync-mark-refund-recorded">
+              {t(`${k}.markRefundRecorded`)}
+            </Button>
+          )}
           {s.canMarkChecked && (
             <Button size="sm" variant="outline" loading={busy === 'checked'} disabled={busy != null} onClick={() => run('checked')}>
               {t(`${k}.markChecked`)}
@@ -134,4 +158,12 @@ export default function ShopifySyncState({ detail, onChanged }: {
       )}
     </div>
   )
+}
+
+/** "900.00" → "900" / "149.50" → "149.50" — Latin digits in both languages, like the drawer's formatMoney. */
+function formatAmount(amount: string) {
+  const n = Number(amount)
+  if (!Number.isFinite(n)) return amount
+  const whole = Math.abs(n % 1) < 0.005
+  return n.toLocaleString('en-US', { minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: whole ? 0 : 2 })
 }

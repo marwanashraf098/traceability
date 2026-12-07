@@ -103,6 +103,30 @@ class ShopifyReturnsWriteGatewayImpl implements ShopifyReturnsWriteGateway {
             }
             """;
 
+    static final String ORDER_PAYMENT_STATE_QUERY = """
+            query TracedOrderPayments($id: ID!) {
+              order(id: $id) {
+                id
+                transactions(first: 50) {
+                  id kind status gateway manualPaymentGateway
+                  amountSet { shopMoney { amount } }
+                  parentTransaction { id }
+                }
+                refunds(first: 50) { id note }
+              }
+            }
+            """;
+
+    /** R3: a refund RECORD only — the REFUND transaction, nothing else (ShopifyReturnsWriteGuardTest g2). */
+    static final String REFUND_CREATE = """
+            mutation TracedRefundRecord($input: RefundInput!, $key: String!) {
+              refundCreate(input: $input) @idempotent(key: $key) {
+                refund { id }
+                userErrors { field message }
+              }
+            }
+            """;
+
     /** The ONE disposition this gateway sends. */
     static final String DISPOSITION = "NOT_RESTOCKED";
 
@@ -143,6 +167,29 @@ class ShopifyReturnsWriteGatewayImpl implements ShopifyReturnsWriteGateway {
     public JsonNode orderReturnNotes(String shopDomain, String token, String orderGid) {
         return read(shopDomain, token, ORDER_RETURN_NOTES_QUERY, mapper.createObjectNode().put("id", orderGid), "order")
             .path("order");
+    }
+
+    @Override
+    public PaymentState orderPaymentState(String shopDomain, String token, String orderGid) {
+        JsonNode order = read(shopDomain, token, ORDER_PAYMENT_STATE_QUERY, mapper.createObjectNode().put("id", orderGid),
+            "order").path("order");
+        if (order.isMissingNode() || order.isNull()) throw new ShopifyException("Shopify order not found");
+        List<PaymentTx> txs = new ArrayList<>();
+        for (JsonNode t : order.path("transactions")) {
+            java.math.BigDecimal amount;
+            try {
+                amount = new java.math.BigDecimal(t.path("amountSet").path("shopMoney").path("amount").asText("0"));
+            } catch (NumberFormatException e) {
+                amount = java.math.BigDecimal.ZERO;
+            }
+            JsonNode parent = t.path("parentTransaction");
+            txs.add(new PaymentTx(t.path("id").asText(""), t.path("kind").asText(""), t.path("status").asText(""),
+                t.path("gateway").asText(""), t.path("manualPaymentGateway").asBoolean(false), amount,
+                parent.isObject() ? parent.path("id").asText(null) : null));
+        }
+        List<OrderRefund> refunds = new ArrayList<>();
+        for (JsonNode r : order.path("refunds")) refunds.add(new OrderRefund(r.path("id").asText(""), r.path("note").asText("")));
+        return new PaymentState(List.copyOf(txs), List.copyOf(refunds));
     }
 
     private JsonNode read(String shopDomain, String token, String query, JsonNode vars, String what) {
@@ -227,6 +274,28 @@ class ShopifyReturnsWriteGatewayImpl implements ShopifyReturnsWriteGateway {
     @Override
     public ReturnsWriteResponse returnCancel(String shopDomain, String token, String returnGid) {
         return write(shopDomain, token, RETURN_CANCEL, mapper.createObjectNode().put("id", returnGid), "returnCancel");
+    }
+
+    @Override
+    public ReturnsWriteResponse refundCreateRecord(String shopDomain, String token, String orderGid,
+                                                   String parentTransactionGid, String gateway,
+                                                   java.math.BigDecimal amount, String note, String idempotencyKey) {
+        if (amount == null || amount.signum() <= 0) throw new IllegalArgumentException("refundCreate needs a positive amount");
+        if (parentTransactionGid == null || gateway == null || idempotencyKey == null || idempotencyKey.isBlank()) {
+            throw new IllegalArgumentException("refundCreate needs a parent payment, its gateway and a key");
+        }
+        ObjectNode input = mapper.createObjectNode().put("orderId", orderGid).put("notify", false);
+        if (note != null) input.put("note", note);
+        input.putArray("refundMethods");
+        input.putArray("transactions").addObject()
+            .put("orderId", orderGid)
+            .put("kind", "REFUND")
+            .put("gateway", gateway)
+            .put("amount", amount.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString())
+            .put("parentId", parentTransactionGid);
+        ObjectNode vars = mapper.createObjectNode().put("key", idempotencyKey);
+        vars.set("input", input);
+        return write(shopDomain, token, REFUND_CREATE, vars, "refundCreate");
     }
 
     private ReturnsWriteResponse write(String shopDomain, String token, String mutation, JsonNode vars, String field) {
