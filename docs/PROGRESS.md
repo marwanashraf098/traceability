@@ -4,6 +4,8 @@
 
 ## Current state
 
+R1 merged 2026-12-07 (513e482d), quiet release: SHOPIFY_NEW_SCOPES_NOTICE stays off until R3/R4 ship. Release order: `shopify app deploy --version traced-27` FIRST, then the server deploy straight after (main now carries the new scopes in application.yml — a server deploy before traced-27 asks Shopify for scopes the live app version lacks).
+
 **Settings › Billing restyle + sidebar pieces card + full over-limit bar (2026-12-07; NO migration; branch
 `feat/billing-tab-restyle`, MERGED (main e6cf9671), DEPLOYED 2026-12-07 (main 70c90aea)).** Deploy: app-only `--no-cache` rebuild; no migration, no new env. Design: artifact "Traced — Settings › Billing restyle" (boards
 Main / PastDue / Trial / Scheduled / Mobile / PaymentMethod / Shell / Bars bar 2 / SidebarUsage).
