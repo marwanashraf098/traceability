@@ -39,7 +39,7 @@ R2 merged 2026-12-07 (b965ea3e): Shopify return end fixes + Other-reason fix. Wa
   needs_review waits for "I checked it").
 
 **Change card for active subscribers (2026-12-06; MIGRATION V285 (renumbered from V284 — A3p took it); branch `feat/billing-change-card`, MERGED (main d75b7814),
-NOT deployed). STATUS: merged; deploy with the switch off, then runbook T16.**
+DEPLOYED + live-tested 2026-12-07). STATUS: done; switch OFF on prod until S10.**
 - Decisions (Marawan 2026-12-06): the card check is a **1.00 EGP Kashier session, kept, with a receipt** (no
   manualCapture / VOID / refund); the race fix covers every flow; no spike re-run (fixture = the first-payment session
   shape with amount "1.00", proven live by runbook T16).
@@ -77,7 +77,17 @@ NOT deployed). STATUS: merged; deploy with the switch off, then runbook T16.**
   controller switch → s1; receipt kind mapping → a1; frontend: dialog skipped → p2, error outside the card → p3,
   past-due button → p4, no `cardUpdate` gate → p5, return branch → r1 / r2.
 - PortalOrderLeakTest / ShadowOrderLeakTest: `POST /api/v1/billing/card` registered SKIP (approved 2026-12-06).
-- **Next:** deploy with the switch off, then runbook T16 in test mode; S10 switch-on list already updated.
+- **Deployed + live-tested 2026-12-07:**
+  - Deployed main e6988c23; V285 `billing_card_update` applied 08:21 (prod flyway ends at V285).
+  - Runbook T16 passed on tenant A (9051048a-48bc-4dc9-ba56-86bb3e89bd5d), TEST mode: Plus checkout → switch on →
+    Change card → `card_verify` 1.00 EGP succeeded (settled by the webhook); receipt TRC-TEST-2026-000013, kind
+    `card_check`, sent; the new payment method active (`v2:`), the old one `deleted` and its Kashier token deleted (no
+    error); plan / period / anchor unchanged → `renew-now` charged EGP 999 on the new card, anchor unchanged. A was
+    closed back to Free afterwards.
+  - `TRACED_BILLING_CARD_UPDATE_ENABLED=false` on prod; it is on the S10 switch-on list.
+  - Open questions for Kashier: see "Kashier billing (from S4)" (g) below.
+  - **Follow-up (post-launch):** option (b) — authorise + VOID instead of the kept EGP 1 — if Kashier confirms VOID
+    works with refund permission off.
 
 **Super admin A3p — Merchants / Health / Stock sync fast: background snapshot (2026-12-06; MIGRATION V284; MERGED
 (main bd6fd28e) + DEPLOYED 2026-12-06 ~23:44 Cairo). ClickUp 123ru7v47hm.** Ships alone, before A4a.
@@ -500,6 +510,11 @@ fix 94e0248e (Maven snapshot ranges → pins + enforcer), 443 block 9e72d537. ad
   - (b) **Kashier asked about the 2026-12-02 14:23 HTTP 500** (Pay with Token, test-fep) — awaiting an answer.
   - (c) ~~Live decline test deferred to S6~~ — moved to S10 (see "S6 closed" follow-up (b)).
   - (d) **Renewals dry run stays ON until S10**; flip `TRACED_BILLING_RENEWALS_DRY_RUN=false` at go-live.
+  - (g) **Open questions for Kashier (Change card, 2026-12-07):** (1) a save-only / zero-amount session (save a card
+    with no charge); (2) VOID with refund permission off; (3) does deleting one token affect another token's agreement
+    for the same customer; (4) is 3DS forced on save-card sessions; (5) what a 403 whose body is only `{supportID}`
+    means — seen on the recovery `createSession` right after `invalid_card` declines (cleared in ~2–40 min) and on the
+    Step 0 spike from a laptop.
   - (e) **S10:** ops script to reset tenant "marwan"'s test-mode billing to free — subscription, test card
     (soft-delete + deleteToken at Kashier), and now also its 2 paid periods + renewal attempts.
   - (g) **S5b receipts (deployed 2026-12-03):** follow-ups ~~(a) receipt_issued ledger row~~, ~~(b) history polish~~

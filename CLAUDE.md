@@ -928,6 +928,11 @@ locations=…`), `TRACED_BILLING_PLAN_HOLD_SHOPIFY_ENABLED` (false → the hold'
   at their own `trialEndsAt`. Earlier tenants: nothing (unlimited until 10 Dec, then the job's Free row).
 - Tests: BillingTrialHttpAppUserTest, BillingTrialDatesTest, frontend billingS8Trial.test.tsx.
 
+**Change card (V285, 2026-12-07; `TRACED_BILLING_CARD_UPDATE_ENABLED`, default false):** a card change is an EGP 1
+`card_verify` hosted session, KEPT (no VOID / refund), with a `card_check` receipt, settled only by
+`BillingActivationService.settle`; that settle HOLDS while a renewal / proration is pending or failed_ambiguous, and
+`BillingTokenDeletion` skips any card an open attempt (pending / failed_ambiguous / needs_review) still references.
+
 ## Pre-merge checklist
 
 - **New dependencies (or a version bump) must pass a no-cache Docker build with an empty Maven cache before merge**

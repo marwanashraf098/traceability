@@ -447,7 +447,13 @@ SELECT count(*) FROM billing_events WHERE type IN ('trial_ended','moved_to_free_
 - **Verify:** `/me` JSON keys in DevTools. `billingNotice`, `planLimitNotice`, `billingTrial` and
   `paidPlansAnnouncement` should appear only as expected.
 
-### T16 — Change card (A, active) [after the Change card deploy]
+### T16 — Change card (A, active) [after the Change card deploy] — **PASSED 2026-12-07**
+**Result (2026-12-07, prod, TEST mode, tenant A 9051048a-48bc-4dc9-ba56-86bb3e89bd5d, main e6988c23 / V285):** Plus
+checkout → switch on → Change card → `card_verify` 1.00 EGP `succeeded` (settled by the webhook); receipt
+TRC-TEST-2026-000013 kind `card_check` sent; new payment method `active` (`v2:` ciphertext), old one `deleted` and its
+Kashier token deleted (no error); plan / period / anchor unchanged. 16.3: `renew-now` charged EGP 999 on the new card,
+anchor unchanged. A closed back to Free afterwards; `TRACED_BILLING_CARD_UPDATE_ENABLED` back to false.
+
 Needs `TRACED_BILLING_CARD_UPDATE_ENABLED=true` and a **second** test card (not the card A pays with now). First proof
 of the 1.00 EGP card-check session against Kashier (no spike re-run — the request is the first-payment session with
 amount "1.00").
