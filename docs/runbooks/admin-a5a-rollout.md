@@ -1,6 +1,6 @@
 # Super admin A5a — Subscriptions (read-only) + billing health alerts
 
-**Status: BUILT on branch `admin-a5a` (worktree `~/Documents/traceability-a5a`), rebased on main fea301a2.** To deploy before
+**Status: MERGED (main 03b9a31e), NOT deployed.** To deploy before
 billing starts on **2026-12-10**. Details, test results and open items: `REPORT-A5A.md`.
 
 A new **Subscriptions** page (replaces the "Soon" item), a **Billing** section on the merchant record, a **Billing**

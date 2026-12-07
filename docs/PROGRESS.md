@@ -4,8 +4,8 @@
 
 ## Current state
 
-**Super admin A5a — Subscriptions (read-only) + billing health alerts (2026-12-07; NO MIGRATION; branch `admin-a5a`,
-worktree `~/Documents/traceability-a5a`, rebased on main fea301a2).** For deploy before billing day 2026-12-10.
+**Super admin A5a — Subscriptions (read-only) + billing health alerts (2026-12-07; NO MIGRATION; MERGED (main 03b9a31e),
+NOT deployed).** For deploy before billing day 2026-12-10.
 - Write-up + open decisions: `REPORT-A5A.md`; deploy: `docs/runbooks/admin-a5a-rollout.md`.
 - Package `admin.billing`: `BillingFacts` (read-only, runAs + RLS; never a token / agreement / reference / body — card
   brand + last 4 only), `BillingHealthRules` (7 rules, pure), `SubscriptionsService` + controller (GET only:
