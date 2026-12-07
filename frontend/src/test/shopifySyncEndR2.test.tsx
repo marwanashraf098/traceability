@@ -53,7 +53,7 @@ describe('drawer — ending the Shopify return (R2)', () => {
   })
 
   test('e3 an unknown blocker code is not shown; no keys → nothing new', async () => {
-    render({ status: 'created', endBlockers: ['refund_not_recorded'] })
+    render({ status: 'created', endBlockers: ['exchange_fo_open'] })
     expect(screen.queryByTestId(/shopify-sync-end-blocker/)).toBeNull()
     expect(screen.queryByTestId('shopify-sync-end-stuck')).toBeNull()
   })

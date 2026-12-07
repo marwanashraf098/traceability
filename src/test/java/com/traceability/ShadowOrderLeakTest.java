@@ -420,7 +420,8 @@ class ShadowOrderLeakTest {
         reg("POST /api/v1/return-requests/{id}/items/{itemId}/arrived/undo", skip(R_RETURNS));
         reg("PUT /api/v1/return-requests/{id}/pickup-area", skip(R_RETURNS));
         // Shopify-native returns S5a: the request's Shopify return (drawer) and the owner's switch.
-        for (String a : List.of("shopify-sync/retry", "shopify-sync/check", "shopify-sync/checked")) {
+        for (String a : List.of("shopify-sync/retry", "shopify-sync/check", "shopify-sync/checked",
+                "shopify-sync/refund-recorded")) {
             reg("POST /api/v1/return-requests/{id}/" + a, skip(R_RETURNS));
         }
         reg("GET /api/v1/tenant/shopify-returns-sync", skip(R_CONFIG));
