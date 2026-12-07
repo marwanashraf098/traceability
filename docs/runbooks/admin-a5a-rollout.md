@@ -1,7 +1,8 @@
 # Super admin A5a — Subscriptions (read-only) + billing health alerts
 
-**Status: MERGED (main 03b9a31e), NOT deployed.** To deploy before
-billing starts on **2026-12-10**. Details, test results and open items: `REPORT-A5A.md`.
+**Status: DEPLOYED 2026-12-07 ~22:22 Cairo (main 03b9a31e + docs 67a0d340).** Post-deploy checks: snapshot `billing`
+for all 123 tenants, 0 errors; no open `billing_%` alert; secret scan clean (the old regex's 6 hits were all the `receiving_session` false positive fixed below); live pages
+confirmed. Billing starts on **2026-12-10**. Details, test results and open items: `REPORT-A5A.md`.
 
 A new **Subscriptions** page (replaces the "Soon" item), a **Billing** section on the merchant record, a **Billing**
 tile + section on the Health page, and seven billing founder-alert rules. Everything is read-only: no write to any
@@ -37,8 +38,19 @@ App-only `--no-cache` rebuild + nginx restart (reference_prod_deploy). No Flyway
 2. **No secrets stored** (as postgres, read-only):
    ```sql
    SELECT count(*) FROM admin_tenant_snapshot
-    WHERE metrics::text ~* '(v2:|"trc-|token|agreement|merchantOrderId|transactionId|session|billed|payment_reference)';
+    WHERE metrics::text ~  '"(v2:|trcc?-[a-z2-7]{26})'          -- a value that IS a ciphertext / Kashier reference
+       OR metrics::text ~* '"[a-z_]*(token|agreement|merchant_?order_?id|transaction_?id|session_?(id|url)|billed_?to|payment_?reference)[a-z_]*": '
+                                                                -- a KEY naming a secret
+       OR metrics::text ~* 'kashier\.io';                       -- a Kashier session / payment URL
    -- 0
+   ```
+   Precise on purpose (fixed 2026-12-07): the first version matched the bare words `session` / `token` anywhere, so
+   it hit stock-sync error values like `adjustment:receiving_session` (6 rows on prod, all that label) and receipt
+   numbers `TRC-2026-…`, and would hit a count key like `openSessions`. Checked against Postgres 16: every secret
+   shape the old pattern caught still matches (plus `trcc-` customer refs and Kashier URLs); those false positives
+   don't. The tests don't use this regex — they
+   plant marker values and assert they never appear (`AdminSubscriptionsHttpAppUserTest.p1`).
+   ```sql
    SELECT count(*) FROM admin_tenant_snapshot WHERE metrics ? 'billing';   -- = number of tenants
    ```
 

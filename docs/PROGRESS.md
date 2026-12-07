@@ -44,8 +44,12 @@ Main / PastDue / Trial / Scheduled / Mobile / PaymentMethod / Shell / Bars bar 2
 - Kept as is: usage counts in Arabic stay Latin digits (S6b pins "850 of 1000"); trialEnded still not rendered;
   checkout confirming / declined / expired / failed still not shown.
 
-**Super admin A5a — Subscriptions (read-only) + billing health alerts (2026-12-07; NO MIGRATION; MERGED (main 03b9a31e),
-NOT deployed).** For deploy before billing day 2026-12-10.
+**Super admin A5a — Subscriptions (read-only) + billing health alerts (2026-12-07; NO MIGRATION; DEPLOYED 2026-12-07
+~22:22 Cairo — main 03b9a31e + docs 67a0d340).** Live before billing day 2026-12-10.
+- **Prod checks (2026-12-07, after deploy):** the snapshot has `billing` for all 123 tenants, 0 errors; no open
+  `billing_%` alert; the secret scan is clean; the live pages (Subscriptions, Health › Billing, merchant record ›
+  Billing) confirmed by Marawan. The runbook's secret-scan regex was made precise afterwards (it matched the bare word
+  "session" — 6 false hits on stock-sync errors `adjustment:receiving_session`; now keys / values only).
 - Write-up + open decisions: `REPORT-A5A.md`; deploy: `docs/runbooks/admin-a5a-rollout.md`.
 - Package `admin.billing`: `BillingFacts` (read-only, runAs + RLS; never a token / agreement / reference / body — card
   brand + last 4 only), `BillingHealthRules` (7 rules, pure), `SubscriptionsService` + controller (GET only:
@@ -226,6 +230,9 @@ V282, V283; MERGED + DEPLOYED 2026-12-06 ~01:52 Cairo, main a04a9bd3). ClickUp 1
   - Founder alert e-mail retries have no backoff when the Resend daily quota is exhausted (retried every 2 min).
   - DemoReseedJob failed once in the last 24 h (seen via hatch #19) — investigate.
   - Merchant-side "needs attention" queries are the heaviest in the DB (mean 0.5–0.9 s, peaks ~2 min) — separate task.
+  - **A5b** (subscription money actions — refund / comp / cancel from the panel, two-founder approval) waits for A4a.
+  - Kashier webhooks with a bad signature aren't recorded anywhere (one log line only) — billing session's to decide.
+  - Frontend printJobs test — flake, 2 sightings during A5a (green on rerun); add to the CLAUDE.md list if it shows again.
 - **Founder alert delivery (2026-12-06):** a notice stays pending in `admin_alert_state` (`pending_notice`,
   `notice_sent_to`) until every active founder got it; one digest e-mail per founder per run through `MailSendLimiter`;
   a failed send (EmailSendException) is retried next run, other founders unaffected, the job never throws.
