@@ -5,7 +5,7 @@
 ## Current state
 
 **Settings › Billing restyle + sidebar pieces card + full over-limit bar (2026-12-07; NO migration; branch
-`feat/billing-tab-restyle`, NOT merged, NOT deployed).** Design: artifact "Traced — Settings › Billing restyle" (boards
+`feat/billing-tab-restyle`, MERGED (main e6cf9671), NOT deployed).** Deploy: app-only `--no-cache` rebuild; no migration, no new env. Design: artifact "Traced — Settings › Billing restyle" (boards
 Main / PastDue / Trial / Scheduled / Mobile / PaymentMethod / Shell / Bars bar 2 / SidebarUsage).
 - **Order:** header → attention (past-due panel with Pay now's result INSIDE it; scheduled / cancel banner with KeepPanel
   inside it, else KeepPanel alone; checking lines) → current-plan card (name, status pill Active / Payment due / Free
