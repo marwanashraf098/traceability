@@ -43,6 +43,9 @@ import static org.mockito.Mockito.*;
  *      superseded_by_repair, ONE new receiving claim on (receipt, L, Main) sent once (+N, activate first), the away
  *      piece's transfer line moved to L, the sold piece stays on D and its skipped −1 is never re-queued; a re-run
  *      sends nothing
+ *   m6 after the remap, the away piece comes back from its transfer: it lands on L's transfer line, no Shopify +1
+ *      (its departure never left Shopify's count — the transfer push left it out), and no alert but the expected
+ *      transfer_stock_not_removed
  *   m3 twin guard — Shopify's L at Main ≠ Traced's target → refused, nothing written or sent
  *   m4 a piece in custody that can't move (reserved) → refused
  *   m5 X-Ops-Secret required
@@ -93,6 +96,7 @@ class VariantRemapHttpAppUserTest {
     @Autowired JdbcTemplate appJdbc;
     @Autowired ShopifyInventoryService inventory;
     @Autowired ExceptionService exceptions;
+    @Autowired TransferService transfers;
     @MockBean ShopifyGateway shopifyGateway;
     @MockBean ShopifyTokenProvider tokenProvider;
     @MockBean ShopifyOrderPriceGateway prices;
@@ -288,6 +292,56 @@ class VariantRemapHttpAppUserTest {
         assertThat(count("SELECT count(*) FROM pieces WHERE variant_id = ?", t.dead())).isEqualTo(5);
     }
 
+    // ── m6 ────────────────────────────────────────────────────────────────────────
+
+    @Test
+    void m6_awayPieceReturnsAfterRemap_landsOnLiveLine_noPlusOne_onlyTheExpectedAlert() throws Exception {
+        T t = tenant("m6");
+        Fx f = allshadesShape(t);
+        twinAtMain(t, 0, 0);
+        Set<String> alertsBefore = alertTypes(t);
+
+        assertThat(post(t, true).get("pairs").get(0).get("status").asText()).isEqualTo("applied");
+        Set<String> afterApply = alertTypes(t);
+        afterApply.removeAll(alertsBefore);
+        assertThat(afterApply).as("new alerts after the remap").containsExactly("transfer_stock_not_removed");
+
+        String barcode = owner.queryForObject("SELECT barcode FROM pieces WHERE id = ?", String.class, f.away());
+        TransferService.ScanBackResult back = TenantContext.runAs(t.tenant(), () -> {
+            transfers.beginReconcile(f.transfer(), t.user());
+            return transfers.reconcileScanBack(f.transfer(), barcode, "good", t.user());
+        });
+        assertThat(back.success()).as(String.valueOf(back)).isTrue();
+        // The return's Shopify decision is @Async: run it once more and wait, so "no +1" is decided, not raced.
+        inventory.onTransferReturn(t.tenant(), f.away(), f.transfer(), t.main()).get();
+
+        // On the live variant's line; the dead variant has no line on this transfer.
+        assertThat(owner.queryForMap("SELECT qty_out, qty_returned_good FROM transfer_lines WHERE transfer_id = ? AND variant_id = ?",
+            f.transfer(), t.live())).containsEntry("qty_out", 1).containsEntry("qty_returned_good", 1);
+        assertThat(count("SELECT count(*) FROM transfer_lines WHERE transfer_id = ? AND variant_id = ?", f.transfer(), t.dead())).isZero();
+        assertThat(owner.queryForMap("SELECT status::text AS s, variant_id, current_location_id FROM pieces WHERE id = ?", f.away()))
+            .containsEntry("s", "available").containsEntry("variant_id", t.live()).containsEntry("current_location_id", t.main());
+
+        // No Shopify +1: only the remap's own +4 ever went out.
+        assertThat(count("SELECT count(*) FROM shopify_inventory_adjustments WHERE tenant_id = ? AND trigger_type = 'transfer_return'",
+            t.tenant())).isZero();
+        verify(shopifyGateway, times(1)).adjustInventoryQuantities(any(), any(), any(), any(), anyInt(), any(), any());
+        verify(shopifyGateway, never()).pushPieceIncrement(any(), any(), any(), any(), anyInt(), any(), any(), any());
+
+        // No error, no alert beyond the expected one.
+        Set<String> afterReturn = alertTypes(t);
+        afterReturn.removeAll(alertsBefore);
+        assertThat(afterReturn).as("new alerts after the return").isSubsetOf(Set.of("transfer_stock_not_removed"));
+    }
+
+    private Set<String> alertTypes(T t) {
+        Set<String> out = new TreeSet<>();
+        for (Map<String, Object> e : TenantContext.runAs(t.tenant(), () -> exceptions.detectAllOpen())) {
+            out.add(String.valueOf(e.get("type")));
+        }
+        return out;
+    }
+
     // ── helpers ───────────────────────────────────────────────────────────────────
 
     private JsonNode post(T t, boolean apply) throws Exception {
@@ -372,14 +426,14 @@ class VariantRemapHttpAppUserTest {
             PieceShopifyRules.ARRIVAL_NOT_COUNTED);
 
         UUID transfer = UUID.randomUUID(), line = UUID.randomUUID();
-        owner.update("INSERT INTO transfers (id, tenant_id, transfer_type, destination_location_id, status, created_by, sent_at) " +
-            "VALUES (?, ?, 'showroom', ?, 'sent', ?, now() - interval '1 day')", transfer, t.tenant(), t.showroom(), t.user());
+        owner.update("INSERT INTO transfers (id, tenant_id, transfer_type, transfer_mode, shopify_sync_mode, destination_location_id, " +
+            "status, created_by, sent_at) VALUES (?, ?, 'showroom', 'round_trip', 'remove', ?, 'sent', ?, now() - interval '1 day')", transfer, t.tenant(), t.showroom(), t.user());
         owner.update("INSERT INTO transfer_lines (id, tenant_id, transfer_id, variant_id, qty_out) VALUES (?, ?, ?, ?, 1)",
             line, t.tenant(), transfer, t.dead());
         owner.update("INSERT INTO transfer_pieces (tenant_id, transfer_id, line_id, piece_id, from_location_id) VALUES (?, ?, ?, ?, ?)",
             t.tenant(), transfer, line, away, t.main());
-        owner.update("INSERT INTO transfer_shopify_syncs (tenant_id, transfer_id, status, reason, payload) " +
-            "VALUES (?, ?, 'skipped', 'arrival_not_counted', ?::jsonb)", t.tenant(), transfer,
+        owner.update("INSERT INTO transfer_shopify_syncs (tenant_id, transfer_id, location_id, status, pushed_at, payload) " +
+            "VALUES (?, ?, ?, 'pushed', now() - interval '1 day', ?::jsonb)", t.tenant(), transfer, t.main(),
             "{\"excluded\":[{\"piece_id\":\"" + away + "\",\"variant_id\":\"" + t.dead() + "\",\"reason\":\"arrival_not_counted\"}]}");
         return new Fx(receipt, deadClaim, available, away, sold, soldClaim, transfer);
     }
