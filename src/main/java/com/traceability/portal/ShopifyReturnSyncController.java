@@ -51,6 +51,19 @@ public class ShopifyReturnSyncController {
         return settings.set(body.enabled(), principal.userId());
     }
 
+    public record ExchangeHoldRequest(Boolean enabled, Integer releaseDays) {}
+
+    /** R4 — "Put exchange items aside in Shopify" + the auto-release setting (releaseDays null = keep held). */
+    @PutMapping("/tenant/shopify-returns-sync/exchange-hold")
+    @PreAuthorize("hasRole('OWNER')")
+    public Map<String, Object> putExchangeHold(@RequestBody(required = false) ExchangeHoldRequest body,
+                                               @AuthenticationPrincipal CustomUserDetails principal) {
+        if (body == null || body.enabled() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "enabled is required");
+        }
+        return settings.setExchangeHold(body.enabled(), body.releaseDays(), principal.userId());
+    }
+
     /**
      * "Try again" (failed — also after the automatic attempts ran out / not sure it was created / not synced): a fresh
      * cycle, enqueued right away. R2: on a created return whose close / cancel waits for a person, it re-reads the

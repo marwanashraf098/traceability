@@ -500,6 +500,14 @@ public class ShopifyInventoryService {
 
     private record DispatchRow(UUID variantId, UUID locationId) {}
 
+    /** R4c — optional (unit tests build this service without it). */
+    private com.traceability.portal.ShopifyExchangeHoldDispatch exchangeHoldDispatch;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setExchangeHoldDispatch(com.traceability.portal.ShopifyExchangeHoldDispatch d) {
+        this.exchangeHoldDispatch = d;
+    }
+
     /** {@code storedLocationId}: the re-push path passes the location of the original attempt. */
     private void processExchangeDispatch(String pieceId, UUID storedLocationId) {
         UUID tenantId = TenantContext.require();
@@ -526,6 +534,15 @@ public class ShopifyInventoryService {
             rs -> rs.next() ? new DispatchRow(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class)) : null,
             pieceId, tenantId));
         if (row == null) return;   // not an internal exchange replacement — nothing to do
+
+        // R4c: a held exchange's replacement left — its exchange line is fulfilled in Shopify (live path only).
+        if (storedLocationId == null && exchangeHoldDispatch != null) {
+            try {
+                exchangeHoldDispatch.onLeft(tenantId, pieceId);
+            } catch (RuntimeException e) {
+                log.warn("R4 exchange dispatch nudge failed piece={} cause={}", pieceId, e.getClass().getSimpleName());
+            }
+        }
 
         UUID locationId = storedLocationId != null ? storedLocationId : row.locationId();
         if (locationId == null || !isFulfillmentLocation(tenantId, locationId, "exchange_dispatch", pieceId)) {
@@ -615,6 +632,26 @@ public class ShopifyInventoryService {
     }
 
     /** R4: the exchange_dispatch claim of a held exchange line — skipped, same overwrite rule as the native skip. */
+    /**
+     * R4e — a held exchange whose hold was DROPPED before Shopify ever held its line (the store lost a scope / the
+     * switch went off before the create): an exchange_dispatch already recorded skipped {@code shopify_exchange_line}
+     * for its replacement is owed after all — the claim becomes 'failed' (a definite, never-sent state), so the existing
+     * re-push and the void_hold_sync_failed alert take it from there. Caller's transaction; never sends anything.
+     */
+    public static int reopenExchangeLineSkips(JdbcTemplate jdbc, UUID tenantId, UUID requestId) {
+        return jdbc.update(
+            "UPDATE shopify_inventory_adjustments a SET status = 'failed', skip_reason = NULL, " +
+            "    error = 'exchange hold dropped before Shopify held the line — the -1 is owed' " +
+            "WHERE a.tenant_id = ? AND a.trigger_type = 'exchange_dispatch' AND a.status = 'skipped' " +
+            "  AND a.skip_reason = ? AND a.trigger_id IN (SELECT al.piece_id FROM return_requests rr " +
+            "      JOIN order_items oi ON oi.tenant_id = rr.tenant_id AND oi.order_id = " +
+            "          COALESCE(rr.replacement_order_id, (SELECT x.outbound_order_id FROM exchanges x WHERE x.tenant_id = rr.tenant_id " +
+            "              AND x.return_request_id = rr.id AND x.outbound_order_id IS NOT NULL ORDER BY x.created_at DESC LIMIT 1)) " +
+            "      JOIN allocations al ON al.order_item_id = oi.id AND al.tenant_id = oi.tenant_id " +
+            "      WHERE rr.id = ? AND rr.tenant_id = ?)",
+            tenantId, com.traceability.portal.ShopifyExchangeHoldRules.SKIP_REASON, requestId, tenantId);
+    }
+
     private void recordExchangeLineSkip(UUID tenantId, UUID batchId, UUID variantId, UUID locationId, String pieceId,
                                         ObjectNode payload) {
         tx.execute(st -> jdbc.update(

@@ -2207,6 +2207,32 @@
             "not_found_in_shopify": "the return can't be found in Shopify",
             "ended_in_shopify": "the return was cancelled or declined in Shopify",
             "several_returns_found": "more than one Shopify return carries this request"
+          },
+          "exchangeHold": {
+            "title": "Exchange item in Shopify",
+            "steps": {
+              "put_aside": "Put aside in Shopify",
+              "released": "Released",
+              "shipped": "Shipped with tracking",
+              "shippedNoTracking": "Shipped",
+              "fulfilled_in_shopify": "Fulfilled in Shopify",
+              "undone": "Undone — Shopify no longer holds it"
+            },
+            "actions": {
+              "fulfil_in_shopify": "Fulfil this in Shopify — the item left with the courier but Traced couldn't mark it fulfilled.",
+              "undo_in_shopify": "Cancel the exchange item in Shopify — Traced couldn't release it.",
+              "hold_in_shopify": "Traced couldn't put the exchange item aside in Shopify — check the order there."
+            },
+            "warnings": {
+              "stale_balance": "Shopify may still show EGP {{amount}} owed; nothing is owed.",
+              "price_unmatched": "Shopify shows a refund of EGP {{amount}}; Traced owes 0.",
+              "processed_no_refund": "The returned item was processed in Shopify, but this request was closed with no refund — check the order in Shopify."
+            },
+            "notes": {
+              "released_not_approved": "Released after {{days}} days without approval — approving puts it aside again if it's in stock.",
+              "released_not_approved_keep": "Released — approving puts it aside again if it's in stock.",
+              "new_return_coming": "The items changed — Traced is replacing the return in Shopify and will put the exchange items aside again."
+            }
           }
         },
         "label": "Return request {{reference}}",
@@ -3659,6 +3685,20 @@
         "description": "Customers can send an item back for their money. Turned off, the portal offers exchanges only — requests already open aren't changed.",
         "needsExchanges": "Turn on exchanges first — customers need returns or exchanges.",
         "off": "Returns are off. Customers can only ask for an exchange."
+      },
+      "exchangeHold": {
+        "title": "Put exchange items aside in Shopify",
+        "body": "When a customer asks for an exchange, Traced adds the new item to the return in Shopify and keeps it on hold there, so it isn't sold twice. When the item leaves with the courier, Traced marks it fulfilled in Shopify with the tracking number. Fees are never added in Shopify.",
+        "toggle": "Put exchange items aside in Shopify",
+        "permissionMissing": "Approve Traced's new Shopify permissions first (Settings › Connections) — until then exchanges aren't put aside.",
+        "needsReturns": "Turn on \"Create returns in Shopify\" first.",
+        "releaseLabel": "If an exchange isn't approved",
+        "releaseAfter_one": "Release held exchange items if not approved within {{count}} day",
+        "releaseAfter_other": "Release held exchange items if not approved within {{count}} days",
+        "keep": "Keep them held until I act",
+        "turnedOn": "Exchange items will be put aside in Shopify.",
+        "turnedOff": "Exchange items won't be put aside in Shopify any more.",
+        "saved": "Saved."
       }
     },
     "pickPack": {

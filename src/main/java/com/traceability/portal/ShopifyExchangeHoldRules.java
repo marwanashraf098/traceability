@@ -109,12 +109,17 @@ public final class ShopifyExchangeHoldRules {
 
     /**
      * The order {@code o} (alias) is the internal replacement of an exchange request whose hold cycle is live: a hold
-     * row not undone. Named by the request (G4b / Lookup, {@code replacement_order_id}) or by its exchanges row (Bosta).
+     * row not undone — or (R4e) a held request whose Shopify return isn't created yet (a Lookup exchange handed to the
+     * courier in the transaction that created it; a portal create still failing at dispatch): its exchange line is
+     * created and fulfilled in Shopify later, so Step 5a's −1 must not go out now. Named by the request (G4b / Lookup,
+     * {@code replacement_order_id}) or by its exchanges row (Bosta).
      */
     public static String holdReplacementOrderSql(String o) {
         return "EXISTS (SELECT 1 FROM return_requests hrr " +
-               "  JOIN shopify_exchange_holds hrh ON hrh.request_id = hrr.id AND hrh.tenant_id = hrr.tenant_id " +
-               "  WHERE hrr.tenant_id = " + o + ".tenant_id AND hrr.type = 'exchange' AND hrh.state <> 'undone' " +
+               "  LEFT JOIN shopify_exchange_holds hrh ON hrh.request_id = hrr.id AND hrh.tenant_id = hrr.tenant_id " +
+               "  WHERE hrr.tenant_id = " + o + ".tenant_id AND hrr.type = 'exchange' " +
+               "    AND (hrh.state <> 'undone' OR (hrh.id IS NULL AND hrr.shopify_exchange_hold " +
+               "         AND hrr.shopify_hold_released_at IS NULL)) " +
                "    AND (hrr.replacement_order_id = " + o + ".id " +
                "         OR EXISTS (SELECT 1 FROM exchanges hre WHERE hre.outbound_order_id = " + o + ".id " +
                "                    AND hre.tenant_id = " + o + ".tenant_id AND hre.return_request_id = hrr.id)))";
@@ -140,5 +145,120 @@ public final class ShopifyExchangeHoldRules {
         return Boolean.TRUE.equals(jdbc.queryForObject(
             "SELECT EXISTS (SELECT 1 FROM shopify_exchange_holds WHERE tenant_id = ? AND request_id = ? " +
             "  AND state IN " + OPEN_STATES_SQL + ")", Boolean.class, tenantId, requestId));
+    }
+
+    /**
+     * R4 — the drawer's "Exchange item in Shopify" block for the request's latest cycle, or null when it has none.
+     * {@code steps} in order, each present once it happened: put_aside, released, shipped, fulfilled_in_shopify, undone;
+     * {@code action}: fulfil_in_shopify (fulfil_failed) | undo_in_shopify (undo_failed) | hold_in_shopify (hold_failed) —
+     * absent when nothing is asked of a person. {@code trackingNumber} once shipped.
+     */
+    public static java.util.Map<String, Object> drawer(JdbcTemplate jdbc, UUID tenantId, UUID requestId) {
+        List<java.util.Map<String, Object>> rows = jdbc.queryForList(
+            "SELECT state, held_at, fulfilled_at, undone_at, tracking_number FROM shopify_exchange_holds " +
+            "WHERE tenant_id = ? AND request_id = ? AND cycle = (SELECT MAX(cycle) FROM shopify_exchange_holds " +
+            "  WHERE tenant_id = ? AND request_id = ?) ORDER BY created_at, id",
+            tenantId, requestId, tenantId, requestId);
+        if (rows.isEmpty()) return null;
+        boolean released = Boolean.TRUE.equals(jdbc.queryForObject(
+            "SELECT EXISTS (SELECT 1 FROM return_request_events WHERE tenant_id = ? AND request_id = ? " +
+            "  AND event_type = 'shopify_exchange_released')", Boolean.class, tenantId, requestId));
+        java.util.LinkedHashSet<String> steps = new java.util.LinkedHashSet<>();
+        String action = null, tracking = null;
+        for (java.util.Map<String, Object> r : rows) {
+            String st = (String) r.get("state");
+            if (r.get("held_at") != null) steps.add("put_aside");
+            if (released && r.get("held_at") != null) steps.add("released");
+            if ("fulfilled".equals(st)) {
+                steps.add("shipped");
+                if (r.get("tracking_number") != null) tracking = (String) r.get("tracking_number");
+            }
+            if ("fulfilled_in_shopify".equals(st)) steps.add("fulfilled_in_shopify");
+            if ("undone".equals(st)) steps.add("undone");
+            if ("fulfil_failed".equals(st)) action = "fulfil_in_shopify";
+            else if ("undo_failed".equals(st) && action == null) action = "undo_in_shopify";
+            else if ("hold_failed".equals(st) && action == null) action = "hold_in_shopify";
+        }
+        java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("steps", List.copyOf(steps));
+        if (action != null) out.put("action", action);
+        // R4d — why the latest cycle isn't held any more while the request goes on: Traced released it (not approved
+        // in time) — approving puts it aside again if in stock — or a fresh return is on its way (merge / added item /
+        // approved after the release).
+        java.util.Map<String, Object> rq = jdbc.queryForMap(
+            "SELECT rr.status::text AS status, rr.shopify_hold_released_at AS released_at, " +
+            "  EXISTS (SELECT 1 FROM return_request_events e WHERE e.tenant_id = rr.tenant_id AND e.request_id = rr.id " +
+            "          AND e.event_type = 'shopify_exchange_rehold_wanted' AND e.occurred_at >= rr.shopify_hold_released_at) " +
+            "    AS rehold, t.shopify_exchange_hold_release_days AS days " +
+            "FROM return_requests rr JOIN tenants t ON t.id = rr.tenant_id WHERE rr.id = ? AND rr.tenant_id = ?",
+            requestId, tenantId);
+        if (rq.get("released_at") != null && List.of("requested", "approved", "pickup_booked", "received").contains(rq.get("status"))) {
+            if (Boolean.TRUE.equals(rq.get("rehold"))) {
+                out.put("note", "new_return_coming");
+            } else if ("requested".equals(rq.get("status"))) {
+                out.put("note", "released_not_approved");
+                if (rq.get("days") != null) out.put("releaseDays", rq.get("days"));
+            }
+        }
+        if (tracking != null) out.put("trackingNumber", tracking);
+        List<java.util.Map<String, Object>> warnings = warnings(jdbc, tenantId, requestId);
+        if (!warnings.isEmpty()) out.put("warnings", warnings);
+        return out;
+    }
+
+    /**
+     * R4e — what Shopify shows that Traced doesn't (dev store, R4 Step 0), each with the amount Shopify shows:
+     * <ul>
+     *   <li>{@code stale_balance} — the latest cycle was undone on a PAID order: Shopify keeps the cancelled exchange
+     *       line's price as outstanding and no API call clears it (amount = the undone lines' price);</li>
+     *   <li>{@code price_unmatched} — the replacement is cheaper than the price paid and Traced sent no discount (the
+     *       difference is floored at 0): Shopify shows the difference as a refund owed, Traced owes nothing;</li>
+     *   <li>{@code processed_no_refund} — the request was closed with no refund after its returned item was processed
+     *       in Shopify: Shopify still shows the line's value as a refund owed.</li>
+     * </ul>
+     * Display only — nothing is sent to Shopify.
+     */
+    static List<java.util.Map<String, Object>> warnings(JdbcTemplate jdbc, UUID tenantId, UUID requestId) {
+        List<java.util.Map<String, Object>> out = new java.util.ArrayList<>();
+        java.util.Map<String, Object> w = jdbc.queryForMap(
+            "WITH latest AS (SELECT * FROM shopify_exchange_holds WHERE tenant_id = ? AND request_id = ? " +
+            "        AND cycle = (SELECT MAX(cycle) FROM shopify_exchange_holds WHERE tenant_id = ? AND request_id = ?)) " +
+            "SELECT " +
+            "  (SELECT SUM(l.expected_unit_price) FROM latest l WHERE l.state = 'undone') AS undone_price, " +
+            "  (SELECT lower(COALESCE(o.raw->>'financial_status', o.raw->>'displayFinancialStatus')) " +
+            "     FROM return_requests rr JOIN merchant_orders o ON o.id = rr.order_id AND o.tenant_id = rr.tenant_id " +
+            "    WHERE rr.id = ? AND rr.tenant_id = ?) AS financial_status, " +
+            "  (SELECT SUM(GREATEST(order_line_paid_unit_price(oi) - l.expected_unit_price, 0)) FROM latest l " +
+            "     JOIN return_request_items i ON i.id = l.item_id AND i.tenant_id = l.tenant_id " +
+            "     JOIN return_requests rr ON rr.id = i.request_id AND rr.tenant_id = i.tenant_id " +
+            "     JOIN order_items oi ON oi.tenant_id = i.tenant_id AND oi.order_id = rr.order_id AND oi.id = COALESCE(i.order_item_id, " +
+            "          (SELECT a.order_item_id FROM allocations a JOIN order_items x ON x.id = a.order_item_id " +
+            "            WHERE a.piece_id = i.piece_id AND x.order_id = rr.order_id ORDER BY a.allocated_at DESC, a.id DESC LIMIT 1)) " +
+            "    WHERE l.price_status = 'unmatched') AS unmatched_amount, " +
+            "  EXISTS (SELECT 1 FROM latest l WHERE l.price_status = 'unmatched') AS unmatched, " +
+            "  EXISTS (SELECT 1 FROM return_requests rr WHERE rr.id = ? AND rr.tenant_id = ? AND rr.status::text = 'closed' " +
+            "          AND rr.close_reason = 'no_refund') " +
+            "  AND EXISTS (SELECT 1 FROM shopify_return_actions a WHERE a.tenant_id = ? AND a.request_id = ? " +
+            "          AND a.action = 'process' AND a.status = 'applied') AS processed_no_refund",
+            tenantId, requestId, tenantId, requestId, requestId, tenantId, requestId, tenantId, tenantId, requestId);
+        java.math.BigDecimal undone = (java.math.BigDecimal) w.get("undone_price");
+        String fin = (String) w.get("financial_status");
+        if (undone != null && undone.signum() > 0 && fin != null && java.util.Set.of("paid", "partially_paid",
+                "partially_refunded").contains(fin)) {
+            out.add(warning("stale_balance", undone));
+        }
+        java.math.BigDecimal unmatched = (java.math.BigDecimal) w.get("unmatched_amount");
+        if (Boolean.TRUE.equals(w.get("unmatched")) && unmatched != null && unmatched.signum() > 0) {
+            out.add(warning("price_unmatched", unmatched));
+        }
+        if (Boolean.TRUE.equals(w.get("processed_no_refund"))) out.add(warning("processed_no_refund", null));
+        return out;
+    }
+
+    private static java.util.Map<String, Object> warning(String code, java.math.BigDecimal amount) {
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("code", code);
+        if (amount != null) m.put("amount", amount.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString());
+        return m;
     }
 }

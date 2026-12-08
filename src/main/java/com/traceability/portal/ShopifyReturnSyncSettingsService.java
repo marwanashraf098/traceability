@@ -52,7 +52,52 @@ public class ShopifyReturnSyncSettingsService {
         out.put("since", since == null ? null : since.toInstant().toString());
         out.put("permissionGranted", !scopes.isEmpty() && scopes.stream().allMatch(s ->
             com.traceability.integrations.shopify.ShopifyGateway.isScopeGranted("write_returns", s)));
+        // R4 — "Put exchange items aside in Shopify" (default off) and when Traced releases them if not approved.
+        Map<String, Object> h = jdbc.queryForMap(
+            "SELECT shopify_exchange_hold_enabled, shopify_exchange_hold_since, shopify_exchange_hold_release_days " +
+            "FROM tenants WHERE id = ?", tenantId);
+        Map<String, Object> hold = new LinkedHashMap<>();
+        hold.put("enabled", Boolean.TRUE.equals(h.get("shopify_exchange_hold_enabled")));
+        Timestamp hs = (Timestamp) h.get("shopify_exchange_hold_since");
+        hold.put("since", hs == null ? null : hs.toInstant().toString());
+        hold.put("releaseDays", h.get("shopify_exchange_hold_release_days"));   // null = keep held until I act
+        hold.put("permissionGranted", !scopes.isEmpty()
+            && scopes.stream().allMatch(ShopifyExchangeHoldService::scopesGranted));
+        out.put("exchangeHold", hold);
         return out;
+    }
+
+    /**
+     * R4 — the owner's "Put exchange items aside in Shopify" switch + "Release held exchange items if not approved
+     * within N days" (1–30) / "Keep them held until I act" (releaseDays null). Switching it ON stamps
+     * {@code shopify_exchange_hold_since} — only exchanges submitted from then on are held. One audit row per real change.
+     */
+    @Transactional
+    public Map<String, Object> setExchangeHold(boolean enabled, Integer releaseDays, UUID actor) {
+        UUID tenantId = TenantContext.require();
+        if (!rollout.listed(tenantId)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        if (releaseDays != null && (releaseDays < 1 || releaseDays > 30)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "releaseDays must be 1–30 or null");
+        }
+        Map<String, Object> before = jdbc.queryForMap(
+            "SELECT shopify_exchange_hold_enabled, shopify_exchange_hold_release_days FROM tenants WHERE id = ?", tenantId);
+        boolean wasOn = Boolean.TRUE.equals(before.get("shopify_exchange_hold_enabled"));
+        Integer wasDays = (Integer) before.get("shopify_exchange_hold_release_days");
+        jdbc.update(
+            "UPDATE tenants SET shopify_exchange_hold_enabled = ?, shopify_exchange_hold_release_days = ?, " +
+            "    shopify_exchange_hold_since = CASE WHEN ? AND NOT shopify_exchange_hold_enabled THEN now() " +
+            "                                       ELSE shopify_exchange_hold_since END " +
+            "WHERE id = ?", enabled, releaseDays, enabled, tenantId);
+        if (wasOn != enabled) {
+            audit.record(actor, "shopify_exchange_hold_" + (enabled ? "on" : "off"), "tenant", tenantId.toString(), null);
+        }
+        if (!java.util.Objects.equals(wasDays, releaseDays)) {
+            Map<String, Object> meta = new LinkedHashMap<>();
+            meta.put("from", wasDays == null ? "keep" : wasDays);
+            meta.put("to", releaseDays == null ? "keep" : releaseDays);
+            audit.record(actor, "shopify_exchange_hold_release_days", "tenant", tenantId.toString(), meta);
+        }
+        return get();
     }
 
     @Transactional

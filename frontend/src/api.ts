@@ -4408,6 +4408,23 @@ export interface ShopifySyncState {
   canMarkRefundRecorded?: boolean
   /** R3 — a refund recorded in Shopify was voided in Traced afterwards (present only when true). */
   refundVoidedAfterRecorded?: boolean
+  /** R4 — the exchange item Traced put aside in Shopify (present only when the request has one). */
+  exchangeHold?: ShopifyExchangeHoldState
+}
+
+/** R4 — ShopifyExchangeHoldRules.drawer. */
+export interface ShopifyExchangeHoldState {
+  /** In order, each present once it happened. */
+  steps: Array<'put_aside' | 'released' | 'shipped' | 'fulfilled_in_shopify' | 'undone'>
+  /** What a person must do in Shopify (absent when nothing). */
+  action?: 'fulfil_in_shopify' | 'undo_in_shopify' | 'hold_in_shopify'
+  trackingNumber?: string
+  /** R4d — why the hold ended while the request goes on (absent otherwise). */
+  note?: 'released_not_approved' | 'new_return_coming'
+  /** With note released_not_approved: the store's release window (absent = keep held). */
+  releaseDays?: number
+  /** R4e — what Shopify shows that Traced doesn't (absent when nothing). */
+  warnings?: Array<{ code: 'stale_balance' | 'price_unmatched' | 'processed_no_refund', amount?: string }>
 }
 
 /** R3 — ShopifyReturnSyncService.refundStates. */
@@ -4485,6 +4502,8 @@ export interface ShopifyReturnsSyncSettings {
   enabled?: boolean
   since?: string | null
   permissionGranted?: boolean
+  /** R4 — "Put exchange items aside in Shopify" + auto-release (releaseDays null = keep held until I act). */
+  exchangeHold?: { enabled: boolean; since?: string | null; releaseDays: number | null; permissionGranted: boolean }
 }
 
 export function getShopifyReturnsSync() {
@@ -4494,6 +4513,12 @@ export function getShopifyReturnsSync() {
 export function setShopifyReturnsSync(enabled: boolean) {
   return transferCommandRequest<ShopifyReturnsSyncSettings>('/tenant/shopify-returns-sync',
     { method: 'PUT', body: JSON.stringify({ enabled }) })
+}
+
+/** R4 — the owner's exchange hold switch and release setting. */
+export function setShopifyExchangeHold(enabled: boolean, releaseDays: number | null) {
+  return transferCommandRequest<ShopifyReturnsSyncSettings>('/tenant/shopify-returns-sync/exchange-hold',
+    { method: 'PUT', body: JSON.stringify({ enabled, releaseDays }) })
 }
 
 /** 'failed' → book again. */

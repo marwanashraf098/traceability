@@ -20,12 +20,13 @@
 -- shopify_return_actions gets the R4 actions (same claim-before-call states as process / close):
 --   exchange_process  returnProcess of the return's exchange lines        unit_key 'x:<return gid>'
 --   fo_move           fulfillmentOrderMove to the Traced Main location     unit_key 'fo:<fo gid>'
---   fo_hold           fulfillmentOrderHold (OTHER, traced-exchange)        unit_key 'fo:<fo gid>[:re<n>]'
---   fo_release        fulfillmentOrderReleaseHold (ours + AWAITING_PAYMENT) unit_key 'fo:<fo gid>:<n>'
---   fulfil            fulfillmentCreate with the tracking number          unit_key 'h:<hold id>'
---   exchange_undo     refundCreate restockType CANCEL of the exchange line unit_key 'h:<hold id>'
---   and cancel / close of an UNDONE cycle's return use unit_key 'ret:<return gid>' (the request's final return
---   keeps 'return').
+--   fo_hold           fulfillmentOrderHold (OTHER, traced-exchange)        unit_key 'fo:<fo gid>'
+--   fo_release        fulfillmentOrderReleaseHold (ours + AWAITING_PAYMENT) unit_key 'fo:<fo gid>'
+--   fulfil            fulfillmentCreate with the tracking number          unit_key 'fo:<fo gid>'
+--   exchange_undo     refundCreate restockType CANCEL of the exchange line unit_key 'h:<hold row id>'
+--   retired           a settled earlier cycle's process / remove / cancel / close row, kept for the record when
+--                     a fresh Shopify return starts for the same request (re-approval after a release, merge,
+--                     add item): unit_key '<old action>:<old unit_key>@<old return id>'. Read by nothing.
 -- ============================================================
 
 ALTER TABLE tenants
@@ -42,7 +43,8 @@ ALTER TABLE return_requests
 ALTER TABLE shopify_return_actions DROP CONSTRAINT shopify_return_actions_action_check;
 ALTER TABLE shopify_return_actions ADD CONSTRAINT shopify_return_actions_action_check
     CHECK (action IN ('process', 'remove', 'cancel', 'close', 'refund',
-                      'exchange_process', 'fo_move', 'fo_hold', 'fo_release', 'fulfil', 'exchange_undo'));
+                      'exchange_process', 'fo_move', 'fo_hold', 'fo_release', 'fulfil', 'exchange_undo',
+                      'retired'));
 
 CREATE TABLE shopify_exchange_holds (
     id                  uuid          PRIMARY KEY DEFAULT gen_random_uuid(),

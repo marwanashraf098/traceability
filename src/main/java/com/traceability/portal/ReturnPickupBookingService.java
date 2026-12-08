@@ -783,7 +783,7 @@ public class ReturnPickupBookingService {
             if (c.replacementVariantId != null) {
                 // 2026-12-01: every replacement — in stock for as many units as the request sends of it, product active.
                 c.replacementInStock = ReturnRequestService.replacementsInStock(jdbc, c.exchangeItems.stream()
-                    .map(ExchangeItem::replacementVariantId).toList());
+                    .map(ExchangeItem::replacementVariantId).toList(), tenantId, requestId);
                 c.replacementActive = c.exchangeItems.stream().allMatch(it -> it.replacementVariantId() != null
                     && ReturnRequestService.replacementProductActive(jdbc, it.replacementVariantId(), tenantId));
             }

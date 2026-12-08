@@ -8,6 +8,7 @@ import com.traceability.integrations.shopify.ShopifyGateway;
 import com.traceability.integrations.shopify.ShopifyReturnsAccessDeniedException;
 import com.traceability.integrations.shopify.ShopifyReturnsGateway;
 import com.traceability.integrations.shopify.ShopifyReturnsWriteGateway;
+import com.traceability.integrations.shopify.ShopifyExchangeHoldGateway;
 import com.traceability.integrations.shopify.ShopifyStoreDisconnectedException;
 import com.traceability.integrations.shopify.ShopifyStoreNeedsReauthException;
 import com.traceability.integrations.shopify.ShopifyTokenProvider;
@@ -24,6 +25,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -78,16 +80,29 @@ public class ShopifyReturnSyncService {
     private final ShopifyReturnsGateway reads;
     private final ShopifyTokenProvider tokens;
     private final ShopifyReturnSyncRollout rollout;
+    /** R4 — null in the pre-R4 constructor (tests): no request is held then. */
+    private final ShopifyExchangeHoldService holds;
+    private final ShopifyExchangeHoldGateway holdWrites;
 
     public ShopifyReturnSyncService(JdbcTemplate jdbc, PlatformTransactionManager txm, ShopifyReturnsWriteGateway writes,
                                     ShopifyReturnsGateway reads, ShopifyTokenProvider tokens,
                                     ShopifyReturnSyncRollout rollout) {
+        this(jdbc, txm, writes, reads, tokens, rollout, null, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ShopifyReturnSyncService(JdbcTemplate jdbc, PlatformTransactionManager txm, ShopifyReturnsWriteGateway writes,
+                                    ShopifyReturnsGateway reads, ShopifyTokenProvider tokens,
+                                    ShopifyReturnSyncRollout rollout, ShopifyExchangeHoldService holds,
+                                    ShopifyExchangeHoldGateway holdWrites) {
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(txm);
         this.writes = writes;
         this.reads = reads;
         this.tokens = tokens;
         this.rollout = rollout;
+        this.holds = holds;
+        this.holdWrites = holdWrites;
     }
 
     // ── context ────────────────────────────────────────────────────────────────────────────────
@@ -96,7 +111,18 @@ public class ShopifyReturnSyncService {
                Instant createdAt, Instant decidedAt, boolean enabled, Instant since,
                String syncStatus, int attempts, Instant attemptedAt, Instant verifiedAt, String returnGid,
                String syncLines, String orderGid, UUID storeId, String shopDomain, String storeStatus, String scopes,
-               boolean merged) {}
+               boolean merged, boolean hold, Instant holdReleasedAt, boolean holdOn) {
+        /** Before R4 (no hold): every caller that doesn't know the hold columns. */
+        Ctx(UUID tenantId, UUID requestId, String reference, String status, String type, UUID orderId,
+            Instant createdAt, Instant decidedAt, boolean enabled, Instant since,
+            String syncStatus, int attempts, Instant attemptedAt, Instant verifiedAt, String returnGid,
+            String syncLines, String orderGid, UUID storeId, String shopDomain, String storeStatus, String scopes,
+            boolean merged) {
+            this(tenantId, requestId, reference, status, type, orderId, createdAt, decidedAt, enabled, since, syncStatus,
+                attempts, attemptedAt, verifiedAt, returnGid, syncLines, orderGid, storeId, shopDomain, storeStatus,
+                scopes, merged, false, null, false);
+        }
+    }
 
     record Item(UUID id, String itemStatus, boolean graded, String lineGid, String reason) {}
 
@@ -116,7 +142,9 @@ public class ShopifyReturnSyncService {
             "       rr.shopify_sync_status, rr.shopify_sync_attempts, rr.shopify_sync_attempted_at, " +
             "       rr.shopify_sync_verified_at, rr.shopify_return_gid, rr.shopify_sync_lines::text AS sync_lines, " +
             "       mo.external_id AS order_gid, mo.store_id, st.shop_domain, st.status::text AS store_status, " +
-            "       st.access_token_scopes, (rr.merged_into_request_id IS NOT NULL) AS merged " +
+            "       st.access_token_scopes, (rr.merged_into_request_id IS NOT NULL) AS merged, " +
+            "       rr.shopify_exchange_hold, rr.shopify_hold_released_at, " +
+            "       (t.shopify_exchange_hold_enabled AND t.shopify_exchange_hold_since IS NOT NULL) AS hold_on " +
             "FROM return_requests rr JOIN tenants t ON t.id = rr.tenant_id " +
             "LEFT JOIN merchant_orders mo ON mo.id = rr.order_id AND mo.tenant_id = rr.tenant_id " +
             "LEFT JOIN stores st ON st.id = mo.store_id AND st.tenant_id = rr.tenant_id " +
@@ -129,9 +157,16 @@ public class ShopifyReturnSyncService {
                 instant(rs.getTimestamp("shopify_sync_verified_at")), rs.getString("shopify_return_gid"),
                 rs.getString("sync_lines"), rs.getString("order_gid"), rs.getObject("store_id", UUID.class),
                 rs.getString("shop_domain"), rs.getString("store_status"), rs.getString("access_token_scopes"),
-                rs.getBoolean("merged")),
+                rs.getBoolean("merged"), rs.getBoolean("shopify_exchange_hold"),
+                instant(rs.getTimestamp("shopify_hold_released_at")), rs.getBoolean("hold_on")),
             requestId, tenantId);
         return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /** R4: the request still has a hold row Shopify holds a unit for (end blocker exchange_fo_open). */
+    private boolean openHold(Ctx c) {
+        return Boolean.TRUE.equals(inTenant(c.tenantId(),
+            () -> ShopifyExchangeHoldRules.hasOpenHold(jdbc, c.tenantId(), c.requestId())));
     }
 
     private List<Item> items(UUID tenantId, UUID requestId) {
@@ -162,12 +197,6 @@ public class ShopifyReturnSyncService {
     }
 
     /** R3 — one return_refunds 'refund' row of the request, and whether a 'void' row cancels it. */
-    /** R4: the request still has a hold row Shopify holds a unit for (end blocker exchange_fo_open). */
-    private boolean openHold(Ctx c) {
-        return Boolean.TRUE.equals(inTenant(c.tenantId(),
-            () -> ShopifyExchangeHoldRules.hasOpenHold(jdbc, c.tenantId(), c.requestId())));
-    }
-
     record RefundRow(UUID id, java.math.BigDecimal amount, String currency, boolean voided) {}
 
     static final String REFUND_ROWS_SQL =
@@ -226,6 +255,7 @@ public class ShopifyReturnSyncService {
 
     /** Is this request one the feature applies to at all (listed, switched on, decided after switch-on, a refund)? */
     static boolean applies(Ctx c) {
+        if (c != null && holdBeforeDecision(c)) return true;
         return c != null && c.enabled() && c.since() != null && c.decidedAt() != null
             && !c.decidedAt().isBefore(c.since()) && ShopifyReturnSyncRules.SYNCED_TYPES.contains(c.type())
             && !Set.of("requested", "rejected", "cancelled").contains(c.status())
@@ -235,12 +265,40 @@ public class ShopifyReturnSyncService {
     }
 
     /**
+     * R4 — a held exchange is synced from SUBMIT (its return + the exchange line are created while it is still
+     * 'requested'), as long as Traced hasn't released the hold (auto-release) and it was made after switch-on.
+     */
+    static boolean holdBeforeDecision(Ctx c) {
+        return c.hold() && c.holdReleasedAt() == null && "requested".equals(c.status()) && !c.merged()
+            && "exchange".equals(c.type()) && c.enabled() && c.since() != null && c.createdAt() != null
+            && !c.createdAt().isBefore(c.since());
+    }
+
+    /**
+     * R4 — the held exchange ended before its replacement left: closed (exchange_failed, rest_not_coming, …),
+     * rejected, cancelled, merged into another request, or released by Traced (auto-release while waiting for
+     * approval; a merge / an added item, which hold again with a fresh return once this one is ended). Its exchange
+     * units are undone in Shopify, then the return is cancelled / closed.
+     */
+    static boolean holdEnded(Ctx c) {
+        return c.hold() && (Set.of("closed", "rejected", "cancelled").contains(c.status()) || c.merged()
+            || c.holdReleasedAt() != null);
+    }
+
+    static String holdEndReason(Ctx c) {
+        if (c.merged()) return "merged";
+        if (c.holdReleasedAt() != null && !Set.of("closed", "rejected", "cancelled").contains(c.status())) return "released";
+        return c.status();
+    }
+
+    /**
      * R2 gap 3 — a request whose Shopify return Traced already created (it has a return GID), or may have created (a
      * create in flight / unconfirmed), is followed to its end whatever the switch or the rollout list says. Nothing
      * here ever creates a new return.
      */
     static boolean followsExisting(Ctx c) {
-        return c != null && !c.merged() && ShopifyReturnSyncRules.SYNCED_TYPES.contains(c.type())
+        // R4: a held request merged into another one is still followed — its hold is undone and its return ended.
+        return c != null && (!c.merged() || c.hold()) && ShopifyReturnSyncRules.SYNCED_TYPES.contains(c.type())
             && (c.returnGid() != null || "pending".equals(c.syncStatus()) || "failed_ambiguous".equals(c.syncStatus()));
     }
 
@@ -289,6 +347,15 @@ public class ShopifyReturnSyncService {
         }
         if (s == null || ("failed".equals(s) && c.attempts() < ShopifyReturnSyncRules.MAX_ATTEMPTS)) {
             if (mayCreate) create(c);
+            // R4: a held exchange takes its next steps (process → move → hold) in the same run as its create.
+            if (mayCreate && c.hold() && holds != null) {
+                Ctx again = inTenant(tenantId, () -> load(tenantId, requestId));
+                if (again != null && "created".equals(again.syncStatus()) && again.hold()) {
+                    if (again.verifiedAt() == null) verify(again);
+                    again = inTenant(tenantId, () -> load(tenantId, requestId));
+                    if (again != null && "created".equals(again.syncStatus()) && again.hold()) holdStep(again);
+                }
+            }
         } else if ("pending".equals(s)) {
             markStuckPending(tenantId, requestId);
         } else if ("failed_ambiguous".equals(s)) {
@@ -296,7 +363,26 @@ public class ShopifyReturnSyncService {
         } else if ("created".equals(s)) {
             if (c.verifiedAt() == null) verify(c);
             Ctx again = inTenant(tenantId, () -> load(tenantId, requestId));
+            boolean fresh = false;
+            if (again != null && "created".equals(again.syncStatus()) && again.hold() && holds != null) {
+                fresh = holdStep(again);
+                again = inTenant(tenantId, () -> load(tenantId, requestId));
+            }
             if (again != null && "created".equals(again.syncStatus())) act(again);
+            // R4d: the act above may just have ended a released hold's return — its fresh cycle can start now.
+            if (!fresh && holds != null && again != null && again.hold() && again.holdReleasedAt() != null) {
+                Ctx ended = inTenant(tenantId, () -> load(tenantId, requestId));
+                if (ended != null && "created".equals(ended.syncStatus())) fresh = freshCycle(ended);
+            }
+            // R4: a fresh cycle started (re-approval after a release, merge, add item) — create it in this run.
+            if (fresh && !reentered.get()) {
+                reentered.set(true);
+                try {
+                    sync(tenantId, requestId);
+                } finally {
+                    reentered.set(false);
+                }
+            }
         }
     }
 
@@ -379,6 +465,33 @@ public class ShopifyReturnSyncService {
             }
         }
 
+        // R4: a held exchange's return carries the replacement as its exchange line (priced by Traced's rule).
+        ShopifyExchangeHoldService.Plan holdPlan = null;
+        if (c.hold() && c.holdReleasedAt() == null && holds != null) {
+            if (!holdStillApplies(c)) {
+                dropHold(c, "not_held");
+            } else {
+                Map<UUID, String> returnedLineOf = new HashMap<>();
+                for (Item i : coming) returnedLineOf.put(i.id(), i.lineGid());
+                try {
+                    holdPlan = holds.plan(t, c.requestId(), c.reference(), c.shopDomain(), token, returnedLineOf);
+                } catch (RuntimeException e) {
+                    log.warn("Shopify return sync: exchange plan failed tenant={} request={} cause={}", t, c.requestId(),
+                        e.getClass().getSimpleName());
+                    String why = e instanceof ShopifyExchangeHoldService.PlanUnavailable ? e.getMessage()
+                        : e.getClass().getSimpleName();
+                    inTenant(t, () -> jdbc.update(
+                        "UPDATE return_requests SET shopify_sync_status = 'failed', shopify_sync_attempts = shopify_sync_attempts + 1, " +
+                        "    shopify_sync_attempted_at = now(), shopify_sync_error = ? " +
+                        "WHERE id = ? AND tenant_id = ? AND (shopify_sync_status IS NULL OR " +
+                        "      (shopify_sync_status = 'failed' AND shopify_sync_attempts < ?))",
+                        "exchange plan failed (" + why + ")", c.requestId(), t, ShopifyReturnSyncRules.MAX_ATTEMPTS));
+                    return;
+                }
+            }
+        }
+        ShopifyExchangeHoldService.Plan plan = holdPlan;
+
         // Claim before call — committed before Shopify is called; only one sender wins.
         Integer claimed = inTenant(t, () -> jdbc.update(
             "UPDATE return_requests SET shopify_sync_status = 'pending', shopify_sync_attempts = shopify_sync_attempts + 1, " +
@@ -391,7 +504,9 @@ public class ShopifyReturnSyncService {
 
         ReturnsWriteResponse r;
         try {
-            r = writes.returnCreate(c.shopDomain(), token, c.orderGid(), c.createdAt(), lines);
+            r = plan != null
+                ? holdWrites.returnCreateWithExchange(c.shopDomain(), token, c.orderGid(), c.createdAt(), lines, plan.lines())
+                : writes.returnCreate(c.shopDomain(), token, c.orderGid(), c.createdAt(), lines);
         } catch (IllegalArgumentException e) {
             r = new ReturnsWriteResponse(ReturnsWriteResponse.Kind.DEFINITE, null, null, "refused before sending", List.of());
         } catch (RuntimeException e) {
@@ -412,6 +527,7 @@ public class ShopifyReturnSyncService {
                     eventMeta("return_name", name));
                 return null;
             });
+            if (plan != null) holds.recordCycle(t, c.requestId(), gid, plan, res.payload());
             Ctx now = inTenant(t, () -> load(t, c.requestId()));
             if (now != null) verify(now);
         } else if (res.denied()) {
@@ -421,6 +537,110 @@ public class ShopifyReturnSyncService {
         } else {
             finishCreate(c, "failed_ambiguous", null, null, res.reason());
         }
+    }
+
+    // ── R4: the hold steps ─────────────────────────────────────────────────────────────────────
+
+    /** The R4 switch is still on and the token still has the three write scopes. */
+    private static boolean holdStillApplies(Ctx c) {
+        return c.holdOn() && "exchange".equals(c.type()) && ShopifyExchangeHoldService.scopesGranted(c.scopes());
+    }
+
+    /** The request was marked held at submit but can't be held now: it syncs exactly as before R4 (return only). */
+    private void dropHold(Ctx c, String reason) {
+        inTenant(c.tenantId(), () -> {
+            int n = jdbc.update("UPDATE return_requests SET shopify_exchange_hold = false WHERE id = ? AND tenant_id = ? " +
+                "AND shopify_exchange_hold AND NOT EXISTS (SELECT 1 FROM shopify_exchange_holds h WHERE h.tenant_id = ? " +
+                "AND h.request_id = ?)", c.requestId(), c.tenantId(), c.tenantId(), c.requestId());
+            if (n == 1) {
+                new ReturnRequestLifecycle(jdbc).event(c.tenantId(), c.requestId(), "shopify_exchange_not_held", null,
+                    eventMeta("reason", reason));
+                // R4e: a replacement already sent while the hold was still planned owes its Step 5a −1 after all.
+                com.traceability.inventory.ShopifyInventoryService.reopenExchangeLineSkips(jdbc, c.tenantId(), c.requestId());
+            }
+            return null;
+        });
+    }
+
+    /** Guards the one in-run re-entry of {@link #sync} after {@link #freshCycle} started a new cycle. */
+    private static final ThreadLocal<Boolean> reentered = ThreadLocal.withInitial(() -> false);
+
+    /**
+     * After the return exists: adopt the cycle when the create's answer was lost (settled by the marker read), then
+     * either undo the hold (the request ended before dispatch) or take the cycle's next steps (process → read back →
+     * move → hold). A price Shopify shows differently from Traced's → needs_review; the hold is kept. True when a fresh
+     * cycle was started (the caller creates the new return in the same run).
+     */
+    private boolean holdStep(Ctx c) {
+        UUID t = c.tenantId();
+        boolean hasCycle = Boolean.TRUE.equals(inTenant(t, () -> jdbc.queryForObject(
+            "SELECT EXISTS (SELECT 1 FROM shopify_exchange_holds WHERE tenant_id = ? AND request_id = ? AND return_gid = ?)",
+            Boolean.class, t, c.requestId(), c.returnGid())));
+        if (!hasCycle) {
+            if (holdEnded(c)) return freshCycle(c);   // nothing of ours in Shopify to undo — the normal end follows
+            Map<UUID, String> returnedLineOf = new HashMap<>();
+            for (Item i : inTenant(t, () -> items(t, c.requestId()))) returnedLineOf.put(i.id(), i.lineGid());
+            if (!holds.adopt(t, c.requestId(), c.returnGid(), returnedLineOf)) return false;
+        }
+        if (holdEnded(c) && holds.undoable(t, c.requestId())) {
+            holds.undo(t, c.requestId(), holdEndReason(c));
+            return false;
+        }
+        if (holds.replacementLeft(t, c.requestId())) {   // R4c: dispatched — fulfil the exchange line in Shopify
+            // R4e: a Lookup exchange can leave in the same transaction that created it — its exchange line is
+            // processed (and moved to Main) first, so there is a fulfillment order to fulfil.
+            if (holds.awaitingProcess(t, c.requestId()) && holds.advance(t, c.requestId())) review(c, "exchange_price_mismatch");
+            holds.fulfil(t, c.requestId());
+            return false;
+        }
+        if (holdEnded(c)) return freshCycle(c);
+        if (holds.advance(t, c.requestId())) review(c, "exchange_price_mismatch");
+        return false;
+    }
+
+    /**
+     * R4d — a released hold whose request still wants one (re-approval after an auto-release, merge, add item: a
+     * {@code shopify_exchange_rehold_wanted} event after the release) starts a FRESH Shopify return once the old one is
+     * fully settled: every hold row undone, the return ended (cancel / close recorded) and no S5 step left unsettled.
+     * The old cycle's process / remove / cancel / close rows become {@code retired} (read by nothing), the request's
+     * sync columns are cleared and the release is lifted — the next pass creates the return with every line of the
+     * request, then process → move → hold. Nothing is sent here. True when the fresh cycle started.
+     */
+    private boolean freshCycle(Ctx c) {
+        UUID t = c.tenantId();
+        if (c.holdReleasedAt() == null || c.merged() || c.returnGid() == null) return false;
+        if (!Set.of("requested", "approved", "pickup_booked", "received").contains(c.status())) return false;
+        if (!holdStillApplies(c)) return false;
+        return Boolean.TRUE.equals(inTenant(t, () -> {
+            boolean wanted = Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM return_request_events e WHERE e.tenant_id = ? AND e.request_id = ? " +
+                "  AND e.event_type = 'shopify_exchange_rehold_wanted' AND e.occurred_at >= ?)",
+                Boolean.class, t, c.requestId(), java.sql.Timestamp.from(c.holdReleasedAt())));
+            if (!wanted) return false;
+            boolean settled = Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT NOT EXISTS (SELECT 1 FROM shopify_exchange_holds h WHERE h.tenant_id = ? AND h.request_id = ? " +
+                "         AND h.state NOT IN ('undone')) " +
+                "   AND EXISTS (SELECT 1 FROM shopify_return_actions a WHERE a.tenant_id = ? AND a.request_id = ? " +
+                "         AND a.action IN ('cancel', 'close') AND a.status IN ('applied', 'skipped', 'resolved')) " +
+                "   AND NOT EXISTS (SELECT 1 FROM shopify_return_actions a WHERE a.tenant_id = ? AND a.request_id = ? " +
+                "         AND a.action <> 'refund' AND a.status NOT IN ('applied', 'skipped', 'resolved'))",
+                Boolean.class, t, c.requestId(), t, c.requestId(), t, c.requestId()));
+            if (!settled) return false;
+            String old = c.returnGid().substring(c.returnGid().lastIndexOf('/') + 1);
+            jdbc.update("UPDATE shopify_return_actions SET action = 'retired', unit_key = action || ':' || unit_key || '@' || ? " +
+                "WHERE tenant_id = ? AND request_id = ? AND action IN ('process', 'remove', 'cancel', 'close')",
+                old, t, c.requestId());
+            int n = jdbc.update("UPDATE return_requests SET shopify_sync_status = NULL, shopify_sync_reason = NULL, " +
+                "    shopify_sync_error = NULL, shopify_sync_attempts = 0, shopify_sync_attempted_at = NULL, " +
+                "    shopify_sync_verified_at = NULL, shopify_return_gid = NULL, shopify_return_name = NULL, " +
+                "    shopify_sync_lines = NULL, shopify_hold_released_at = NULL " +
+                "WHERE id = ? AND tenant_id = ? AND shopify_return_gid = ? AND shopify_hold_released_at IS NOT NULL",
+                c.requestId(), t, c.returnGid());
+            if (n != 1) throw new IllegalStateException("fresh cycle: request changed meanwhile");
+            new ReturnRequestLifecycle(jdbc).event(t, c.requestId(), "shopify_exchange_new_cycle", null,
+                eventMeta("old_return_gid", c.returnGid()));
+            return true;
+        }));
     }
 
     private void finishCreate(Ctx c, String status, String gid, String name, String error) {
@@ -532,7 +752,12 @@ public class ShopifyReturnSyncService {
         }
         String marker = ShopifyReturnSyncRules.marker(c.reference());
         List<JsonNode> found = new ArrayList<>();
+        // R4d: a return an earlier cycle of this request created and ended is never this create's return.
+        Set<String> retired = new HashSet<>(inTenant(c.tenantId(), () -> jdbc.queryForList(
+            "SELECT metadata->>'old_return_gid' FROM return_request_events WHERE tenant_id = ? AND request_id = ? " +
+            "AND event_type = 'shopify_exchange_new_cycle'", String.class, c.tenantId(), c.requestId())));
         for (JsonNode ret : order.path("returns").path("nodes")) {
+            if (retired.contains(ret.path("id").asText())) continue;
             for (JsonNode l : ret.path("returnLineItems").path("nodes")) {
                 if (l.path("returnReasonNote").asText("").contains(marker)) { found.add(ret); break; }
             }
@@ -633,7 +858,11 @@ public class ShopifyReturnSyncService {
         UUID t = c.tenantId();
         List<Item> items = inTenant(t, () -> items(t, c.requestId()));
         Map<String, Action> done = inTenant(t, () -> actions(t, c.requestId()));
-        boolean terminal = ShopifyReturnSyncRules.TERMINAL.contains(c.status());
+        boolean terminal = ShopifyReturnSyncRules.TERMINAL.contains(c.status()) || holdEnded(c);
+        // R4: a released hold — the items are still awaited in Traced, but this Shopify return ends now (a later
+        // approval, a merge or an added item holds again with a fresh return); nothing graded holds the end.
+        List<Item> blockItems = c.hold() && c.holdReleasedAt() != null && !c.merged()
+            && items.stream().noneMatch(Item::graded) ? List.of() : null;
         List<Item> toProcess = new ArrayList<>();
         for (Item i : items) {
             if (!i.graded()) continue;
@@ -655,7 +884,7 @@ public class ShopifyReturnSyncService {
         // this guards any out-of-order arrival of the end before the grading.
         // The checks that need no Shopify read (ret = null) — while one blocks and nothing is to process, no call.
         if (toProcess.isEmpty() && !refundWork
-                && !ShopifyReturnSyncRules.endBlockers(c, items, null,
+                && !ShopifyReturnSyncRules.endBlockers(c, blockItems != null ? blockItems : items, null,
                     refundClaims(c.type(), c.status(), refunds, done),
                     openHold(c)).isEmpty()) {
             return;
@@ -705,7 +934,7 @@ public class ShopifyReturnSyncService {
         // After the read: every end blocker, including the ones that need Shopify's answer (R4 plugs in there).
         Map<String, Action> now = inTenant(t, () -> actions(t, c.requestId()));
         List<RefundRow> refundsNow = inTenant(t, () -> refundRows(jdbc, t, c.requestId()));
-        if (!terminal || !ShopifyReturnSyncRules.endBlockers(c, items, ret,
+        if (!terminal || !ShopifyReturnSyncRules.endBlockers(c, blockItems != null ? blockItems : items, ret,
                 refundClaims(c.type(), c.status(), refundsNow, now), openHold(c)).isEmpty()) return;
         // Every graded unit must be settled before the return is ended in Shopify.
         for (Item i : items) {
@@ -1047,7 +1276,7 @@ public class ShopifyReturnSyncService {
     /** Requests of one tenant with something due (cheap DB reads; Shopify is only called by {@link #sync}). */
     public int sweepTenant(UUID tenantId) {
         boolean listed = rollout.listed(tenantId);
-        List<UUID> due = inTenant(tenantId, () -> {
+        List<UUID> due = new ArrayList<>(inTenant(tenantId, () -> {
             jdbc.update(
                 "UPDATE shopify_return_actions SET status = 'failed_ambiguous', error = 'no answer recorded (pending too long)', " +
                 "    updated_at = now() WHERE tenant_id = ? AND status = 'pending' " +
@@ -1062,6 +1291,13 @@ public class ShopifyReturnSyncService {
                 "        AND rr.status::text NOT IN ('requested', 'rejected', 'cancelled') " +
                 "        AND (rr.shopify_sync_status IS NULL " +
                 "             OR (rr.shopify_sync_status = 'failed' AND rr.shopify_sync_attempts < ?))) " +
+                // R4: a held exchange is created from submit (still 'requested'), while Traced hasn't released it.
+                "       OR (? AND t.shopify_returns_sync_enabled AND t.shopify_returns_sync_since IS NOT NULL " +
+                "        AND rr.shopify_exchange_hold AND rr.shopify_hold_released_at IS NULL " +
+                "        AND rr.status::text = 'requested' AND rr.merged_into_request_id IS NULL " +
+                "        AND rr.created_at >= t.shopify_returns_sync_since " +
+                "        AND (rr.shopify_sync_status IS NULL " +
+                "             OR (rr.shopify_sync_status = 'failed' AND rr.shopify_sync_attempts < ?))) " +
                 // R2 gap 3 — returns Traced created (or may have): followed whatever the switch / list says.
                 "       OR rr.shopify_sync_status IN ('pending', 'failed_ambiguous') " +
                 "       OR (rr.shopify_sync_status = 'resolved' AND rr.shopify_return_gid IS NOT NULL) " +
@@ -1074,8 +1310,24 @@ public class ShopifyReturnSyncService {
                 "ORDER BY EXISTS (SELECT 1 FROM shopify_return_actions sa WHERE sa.tenant_id = rr.tenant_id " +
                 "           AND sa.request_id = rr.id AND " + ShopifyReturnSyncRules.endStuckSql("sa") + "), " +
                 "         rr.decided_at, rr.id LIMIT 50",
-                UUID.class, tenantId, listed, ShopifyReturnSyncRules.MAX_ATTEMPTS);
-        });
+                UUID.class, tenantId, listed, ShopifyReturnSyncRules.MAX_ATTEMPTS, listed, ShopifyReturnSyncRules.MAX_ATTEMPTS);
+        }));
+        // R4: held requests the selection above leaves out — merged into another request (their hold is undone and
+        // their return ended), and released holds waiting for their fresh cycle (re-approval, merge, add item).
+        List<UUID> held = inTenant(tenantId, () -> jdbc.queryForList(
+            "SELECT rr.id FROM return_requests rr WHERE rr.tenant_id = ? AND rr.shopify_exchange_hold " +
+            "  AND rr.shopify_return_gid IS NOT NULL AND rr.shopify_sync_status = 'created' AND ( " +
+            "    (rr.merged_into_request_id IS NOT NULL AND (" +
+            "        EXISTS (SELECT 1 FROM shopify_exchange_holds h WHERE h.tenant_id = rr.tenant_id AND h.request_id = rr.id " +
+            "                AND h.state IN " + ShopifyExchangeHoldRules.OPEN_STATES_SQL + ") " +
+            "     OR NOT EXISTS (SELECT 1 FROM shopify_return_actions a WHERE a.tenant_id = rr.tenant_id AND a.request_id = rr.id " +
+            "                AND a.action IN ('close', 'cancel') AND a.status IN ('applied', 'skipped', 'resolved')))) " +
+            "    OR (rr.merged_into_request_id IS NULL AND rr.shopify_hold_released_at IS NOT NULL " +
+            "        AND rr.status::text IN ('requested', 'approved', 'pickup_booked', 'received') " +
+            "        AND EXISTS (SELECT 1 FROM return_request_events e WHERE e.tenant_id = rr.tenant_id AND e.request_id = rr.id " +
+            "                AND e.event_type = 'shopify_exchange_rehold_wanted' AND e.occurred_at >= rr.shopify_hold_released_at))) " +
+            "ORDER BY rr.created_at, rr.id LIMIT 50", UUID.class, tenantId));
+        for (UUID id : held) if (!due.contains(id)) due.add(id);
         int n = 0;
         for (UUID id : due) {
             try {
@@ -1426,6 +1678,9 @@ public class ShopifyReturnSyncService {
                     }
                 }
             }
+            // R4: the exchange item Traced put aside in Shopify — its steps (present only when the request has a cycle).
+            Map<String, Object> hold = ShopifyExchangeHoldRules.drawer(jdbc, tenantId, requestId);
+            if (hold != null) out.put("exchangeHold", hold);
         }
         return out;
     }

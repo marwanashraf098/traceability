@@ -1129,7 +1129,14 @@ public class ExceptionService {
         return jdbc.queryForList(
             "SELECT 'shopify_return_sync_check' AS type, 'LOW' AS severity, 'return_request' AS subject_type, " +
             "       rr.id AS request_id, rr.reference, rr.order_id, mo.number AS order_number, rr.shopify_return_name AS return_name, " +
-            "       CASE WHEN rr.shopify_sync_status = 'failed_ambiguous' THEN 'create_unconfirmed' " +
+            // R4: a held exchange's step in Shopify needs a person (fulfil at dispatch / hold / undo).
+            "       CASE WHEN EXISTS (SELECT 1 FROM shopify_exchange_holds xh WHERE xh.tenant_id = rr.tenant_id " +
+            "                  AND xh.request_id = rr.id AND xh.state = 'fulfil_failed') THEN 'exchange_fulfil_failed' " +
+            "            WHEN EXISTS (SELECT 1 FROM shopify_exchange_holds xh WHERE xh.tenant_id = rr.tenant_id " +
+            "                  AND xh.request_id = rr.id AND xh.state = 'undo_failed') THEN 'exchange_undo_failed' " +
+            "            WHEN EXISTS (SELECT 1 FROM shopify_exchange_holds xh WHERE xh.tenant_id = rr.tenant_id " +
+            "                  AND xh.request_id = rr.id AND xh.state = 'hold_failed') THEN 'exchange_hold_failed' " +
+            "            WHEN rr.shopify_sync_status = 'failed_ambiguous' THEN 'create_unconfirmed' " +
             "            WHEN rr.shopify_sync_status = 'failed' THEN 'create_failed' " +
             "            WHEN rr.shopify_sync_status = 'needs_review' THEN 'needs_review' " +
             "            WHEN EXISTS (SELECT 1 FROM shopify_return_actions a JOIN return_request_items i ON i.id = a.request_item_id " +
@@ -1146,6 +1153,8 @@ public class ExceptionService {
             "LEFT JOIN merchant_orders mo ON mo.id = rr.order_id AND mo.tenant_id = rr.tenant_id " +
             "WHERE rr.tenant_id = ? AND rr.shopify_sync_status IS NOT NULL " +
             "  AND (rr.shopify_sync_status IN ('failed_ambiguous', 'needs_review') " +
+            "       OR EXISTS (SELECT 1 FROM shopify_exchange_holds xh WHERE xh.tenant_id = rr.tenant_id " +
+            "              AND xh.request_id = rr.id AND xh.state IN ('fulfil_failed', 'undo_failed', 'hold_failed')) " +
             "       OR (rr.shopify_sync_status = 'failed' AND rr.shopify_sync_attempts >= ?) " +
             "       OR EXISTS (SELECT 1 FROM shopify_return_actions a WHERE a.tenant_id = rr.tenant_id AND a.request_id = rr.id " +
             "              AND (a.status IN ('failed_ambiguous', 'needs_review') OR (a.status = 'failed' AND a.attempts >= ?))) " +
@@ -3282,6 +3291,9 @@ public class ExceptionService {
                     case "needs_review" -> "The return in Shopify doesn't match the request, or was ended in Shopify.";
                     case "out_of_step" -> "An item's arrival was undone after Shopify had already recorded it as returned.";
                     case "refund_voided" -> "This refund was voided in Traced but is still recorded in Shopify — fix it in Shopify.";
+                    case "exchange_fulfil_failed" -> "The exchange item left with the courier, but Traced couldn't mark it fulfilled in Shopify — fulfil it in Shopify.";
+                    case "exchange_undo_failed" -> "The request ended, but Traced couldn't release the exchange item Shopify is holding — cancel it in Shopify.";
+                    case "exchange_hold_failed" -> "Traced couldn't put the exchange item aside in Shopify — check the order in Shopify.";
                     default -> "A step on the Shopify return wasn't confirmed by Shopify.";
                 };
                 String ar = switch (why) {
@@ -3290,6 +3302,9 @@ public class ExceptionService {
                     case "needs_review" -> "المرتجع في شوبيفاي لا يطابق الطلب، أو تم إنهاؤه في شوبيفاي.";
                     case "out_of_step" -> "تم التراجع عن وصول قطعة بعد أن سجّلها شوبيفاي كمرتجعة.";
                     case "refund_voided" -> "تم إلغاء هذا الاسترداد في Traced لكنه ما زال مسجلاً في شوبيفاي — صحّحه في شوبيفاي.";
+                    case "exchange_fulfil_failed" -> "خرجت قطعة الاستبدال مع شركة الشحن، لكن تعذّر على Traced تسجيلها كمُنفّذة في شوبيفاي — نفّذها في شوبيفاي.";
+                    case "exchange_undo_failed" -> "انتهى الطلب، لكن تعذّر على Traced إلغاء حجز قطعة الاستبدال في شوبيفاي — ألغِها في شوبيفاي.";
+                    case "exchange_hold_failed" -> "تعذّر على Traced حجز قطعة الاستبدال في شوبيفاي — راجِع الطلب في شوبيفاي.";
                     default -> "لم يؤكد شوبيفاي خطوة على المرتجع.";
                 };
                 item.put("descriptionEn", "Check the Shopify return for request " + ref + ". " + en
