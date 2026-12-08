@@ -46,7 +46,10 @@ public final class ShopifyNativeExchange {
                "              WHERE mo.id = e.matched_order_id AND mo.tenant_id = e.tenant_id " +
                "                AND mo.external_id LIKE 'gid://shopify/Order/%' " +
                "                AND moi.variant_id = " + variantExpr +
-               "                AND moi.quantity = 0 AND COALESCE(moi.current_qty, 0) > 0)))";
+               "                AND moi.quantity = 0 AND COALESCE(moi.current_qty, 0) > 0 " +
+               // R4: the exchange line of a return TRACED created is Traced's own replacement, never a native one
+               "                AND NOT " + com.traceability.portal.ShopifyExchangeHoldRules.tracedExchangeLineSql(
+                   "moi.external_id", "moi.tenant_id") + ")))";
     }
 
     /**

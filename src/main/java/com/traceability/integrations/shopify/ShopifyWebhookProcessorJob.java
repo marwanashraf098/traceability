@@ -498,6 +498,12 @@ public class ShopifyWebhookProcessorJob {
             String lineGid = line.has("admin_graphql_api_id")
                 ? line.path("admin_graphql_api_id").asText()
                 : "gid://shopify/LineItem/" + line.path("id").asLong();
+            // R4: the exchange line of a return Traced created is the replacement's, never an edit of this order
+            // (stored at quantity 0 by the ingest, so it reads 0 on both sides).
+            if (com.traceability.portal.ShopifyExchangeHoldRules.isTracedExchangeLine(jdbc, tenantId, lineGid)) {
+                incomingQty.put(lineGid, 0);
+                continue;
+            }
             // Shopify's CURRENT quantity — an edit keeps a removed line with current_quantity 0 and its
             // original quantity unchanged, so reading quantity never saw a removal (2026-10-21).
             incomingQty.put(lineGid, ShopifySyncService.restLineQuantity(line));

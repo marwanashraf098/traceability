@@ -53,9 +53,15 @@ describe('drawer — ending the Shopify return (R2)', () => {
   })
 
   test('e3 an unknown blocker code is not shown; no keys → nothing new', async () => {
-    render({ status: 'created', endBlockers: ['exchange_fo_open'] })
+    render({ status: 'created', endBlockers: ['some_future_blocker'] })
     expect(screen.queryByTestId(/shopify-sync-end-blocker/)).toBeNull()
     expect(screen.queryByTestId('shopify-sync-end-stuck')).toBeNull()
+  })
+
+  test('e3b R4 exchange_fo_open → its reason (EN)', async () => {
+    render({ status: 'created', endBlockers: ['exchange_fo_open'] })
+    expect(screen.getByTestId('shopify-sync-end-blocker-exchange_fo_open'))
+      .toHaveTextContent('Waiting for the exchange item to be shipped or released in Shopify before closing.')
   })
 
   test('e4 canRetryEnd → explanation + Try again → POST …/retry, refreshed', async () => {

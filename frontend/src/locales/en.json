@@ -2173,7 +2173,8 @@
           "markChecked": "I checked it in Shopify",
           "endBlockers": {
             "item_pending": "Waiting for items to be graded before closing in Shopify.",
-            "refund_not_recorded": "Waiting for the refund to be recorded before closing in Shopify."
+            "refund_not_recorded": "Waiting for the refund to be recorded before closing in Shopify.",
+            "exchange_fo_open": "Waiting for the exchange item to be shipped or released in Shopify before closing."
           },
           "endStuck": "Closing the return in Shopify wasn't confirmed. Try again — Traced checks Shopify first and never sends it twice.",
           "refundRecorded": "Refund recorded in Shopify (EGP {{amount}})",

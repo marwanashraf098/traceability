@@ -1450,6 +1450,8 @@ public class ExceptionService {
             "                        AND (sx_s.tracking_number = ft.tracking_number " +
             "                             OR sx_s.shopify_fulfillment_id = ft.shopify_fulfillment_id)) " +
             "      AND NOT " + ShopifyShadowOrders.exchangeFulfillmentSql("ft") + " " +
+            // R4: the fulfillment Traced created for a Traced exchange line — the replacement's own parcel
+            "      AND NOT " + com.traceability.portal.ShopifyExchangeHoldRules.tracedExchangeFulfillmentSql("ft") + " " +
             // … nor a replacement Traced refused to follow (that has its own tracking-change alert)
             "      AND NOT EXISTS (SELECT 1 FROM shipment_tracking_changes c WHERE c.shipment_id = s.id " +
             "                        AND c.tenant_id = s.tenant_id AND c.outcome = 'refused' " +

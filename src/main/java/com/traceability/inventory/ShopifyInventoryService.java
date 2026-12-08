@@ -556,6 +556,15 @@ public class ShopifyInventoryService {
             return;
         }
 
+        // R4 (approved 2026-12-08): the replacement of an exchange whose unit Shopify holds on the return's exchange
+        // line at Main — Traced fulfils that line in Shopify (the eleventh named stock write), which takes the unit out;
+        // a −1 here would take it out twice. Recorded 'skipped', never sent, live path and re-push alike.
+        if (Boolean.TRUE.equals(tx.execute(st -> com.traceability.portal.ShopifyExchangeHoldRules.isHoldReplacementPiece(
+                jdbc, tenantId, pieceId, storedLocationId != null)))) {
+            recordExchangeLineSkip(tenantId, batchId, row.variantId(), locationId, pieceId, initialPayload);
+            return;
+        }
+
         // Drift fix (2026-10-30): the same arrival rule as every piece departure — a replacement whose receiving +N
         // has not reached Shopify is not counted there, so a −1 now would push Shopify below the true count. Skipped
         // as arrival_unconfirmed / arrival_not_counted; ArrivalRevisit flips it to 'queued' once that +N applies.
@@ -605,6 +614,24 @@ public class ShopifyInventoryService {
         sendExchangeDispatch(tenantId, pieceId, row.variantId(), locationId);
     }
 
+    /** R4: the exchange_dispatch claim of a held exchange line — skipped, same overwrite rule as the native skip. */
+    private void recordExchangeLineSkip(UUID tenantId, UUID batchId, UUID variantId, UUID locationId, String pieceId,
+                                        ObjectNode payload) {
+        tx.execute(st -> jdbc.update(
+            "INSERT INTO shopify_inventory_adjustments " +
+            "(tenant_id, batch_id, variant_id, location_id, delta, trigger_type, trigger_id, payload, status, skip_reason) " +
+            "VALUES (?, ?, ?, ?, -1, 'exchange_dispatch', ?, ?::jsonb, 'skipped', ?) " +
+            "ON CONFLICT (trigger_type, trigger_id, variant_id, location_id) DO UPDATE " +
+            "  SET status = 'skipped', skip_reason = EXCLUDED.skip_reason " +
+            "  WHERE shopify_inventory_adjustments.status IN ('queued', 'failed') " +
+            "     OR (shopify_inventory_adjustments.status = 'skipped' " +
+            "         AND shopify_inventory_adjustments.skip_reason IN " + ArrivalRevisit.REVISIT_REASONS_SQL + ")",
+            tenantId, batchId, variantId, locationId, pieceId, payload.toString(),
+            com.traceability.portal.ShopifyExchangeHoldRules.SKIP_REASON));
+        log.info("Shopify inventory: exchange_dispatch skipped ({}) piece={}",
+                 com.traceability.portal.ShopifyExchangeHoldRules.SKIP_REASON, pieceId);
+    }
+
     /**
      * Sends exchange_dispatch claims held while the store needed a reconnect ('queued'), once it is connected again:
      * each goes queued → pending through a conditional UPDATE (the one-sender guard — a claim is sent exactly once,
@@ -641,6 +668,18 @@ public class ShopifyInventoryService {
                 ShopifyNativeExchange.SKIP_REASON, tenantId, pieceId, variantId, locationId));
             log.info("Shopify inventory: exchange_dispatch skipped before send ({}) piece={}",
                      ShopifyNativeExchange.SKIP_REASON, pieceId);
+            return;
+        }
+        // R4 backstop: a claim queued / flipped before the hold row existed is never sent for a held exchange line.
+        if (Boolean.TRUE.equals(tx.execute(st -> com.traceability.portal.ShopifyExchangeHoldRules.isHoldReplacementPiece(
+                jdbc, tenantId, pieceId, true)))) {
+            tx.execute(st -> jdbc.update(
+                "UPDATE shopify_inventory_adjustments SET status = 'skipped', skip_reason = ? " +
+                "WHERE tenant_id = ? AND trigger_type = 'exchange_dispatch' AND trigger_id = ? " +
+                "  AND variant_id = ? AND location_id = ? AND status = 'pending'",
+                com.traceability.portal.ShopifyExchangeHoldRules.SKIP_REASON, tenantId, pieceId, variantId, locationId));
+            log.info("Shopify inventory: exchange_dispatch skipped before send ({}) piece={}",
+                     com.traceability.portal.ShopifyExchangeHoldRules.SKIP_REASON, pieceId);
             return;
         }
         Preconditions p = resolvePreconditions(tenantId, variantId, locationId, "exchange_dispatch", pieceId);

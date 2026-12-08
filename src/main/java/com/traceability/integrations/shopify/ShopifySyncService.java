@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.traceability.inventory.BlocklistService;
 import com.traceability.inventory.OrderLineFreeze;
+import com.traceability.portal.ShopifyExchangeHoldRules;
 import com.traceability.security.EncryptionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -247,7 +248,9 @@ public class ShopifySyncService {
         return jdbc.update(
             "UPDATE order_items SET quantity = (raw->>'current_quantity')::int " +
             "WHERE tenant_id = ? AND order_id = ? AND quantity = 0 " +
-            "  AND raw->>'current_quantity' ~ '^[0-9]+$' AND (raw->>'current_quantity')::int > 0",
+            "  AND raw->>'current_quantity' ~ '^[0-9]+$' AND (raw->>'current_quantity')::int > 0 " +
+            // R4: a Traced exchange line stays 0 — it is the replacement's, never this order's
+            "  AND NOT " + ShopifyExchangeHoldRules.tracedExchangeLineSql("order_items.external_id", "order_items.tenant_id"),
             tenantId, orderId);
     }
 
@@ -484,7 +487,10 @@ public class ShopifySyncService {
                 String lineGid = line.has("admin_graphql_api_id")
                     ? line.path("admin_graphql_api_id").asText()
                     : "gid://shopify/LineItem/" + line.path("id").asLong();
-                jdbc.update(upsertItem, tenantId, orderId, variantId, frozen ? 0 : qty, lineGid, toJson(line));
+                // R4: the exchange line of a return Traced created is the replacement's — never a unit of this order
+                boolean tracedExchange = ShopifyExchangeHoldRules.isTracedExchangeLine(jdbc, tenantId, lineGid);
+                jdbc.update(upsertItem, tenantId, orderId, variantId, frozen || tracedExchange ? 0 : qty, lineGid,
+                    toJson(line));
             }
             if (needsHold) jdbc.update(FLAG_ORDER_UNMAPPED, orderId);
 
@@ -699,8 +705,11 @@ public class ShopifySyncService {
                     needsHold = true;
                     continue;
                 }
+                // R4: the exchange line of a return Traced created is the replacement's — never a unit of this order
+                boolean tracedExchange = ShopifyExchangeHoldRules.isTracedExchangeLine(jdbc, tenantId, line.gid());
                 jdbc.update(upsertItem,
-                        tenantId, orderId, variantId, frozen ? 0 : line.storedQuantity(), line.gid(), toJson(line));
+                        tenantId, orderId, variantId, frozen || tracedExchange ? 0 : line.storedQuantity(), line.gid(),
+                        toJson(line));
             }
 
             if (needsHold) {

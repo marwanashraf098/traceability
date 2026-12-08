@@ -162,6 +162,12 @@ public class ShopifyReturnSyncService {
     }
 
     /** R3 — one return_refunds 'refund' row of the request, and whether a 'void' row cancels it. */
+    /** R4: the request still has a hold row Shopify holds a unit for (end blocker exchange_fo_open). */
+    private boolean openHold(Ctx c) {
+        return Boolean.TRUE.equals(inTenant(c.tenantId(),
+            () -> ShopifyExchangeHoldRules.hasOpenHold(jdbc, c.tenantId(), c.requestId())));
+    }
+
     record RefundRow(UUID id, java.math.BigDecimal amount, String currency, boolean voided) {}
 
     static final String REFUND_ROWS_SQL =
@@ -302,7 +308,7 @@ public class ShopifyReturnSyncService {
         List<Item> coming = items.stream().filter(i -> !"not_coming".equals(i.itemStatus())).toList();
         // Ended with nothing back and nothing that would hold its end: no Shopify return is needed at all.
         if (ShopifyReturnSyncRules.TERMINAL.contains(c.status()) && items.stream().noneMatch(Item::graded)
-                && ShopifyReturnSyncRules.endBlockers(c, items, null).isEmpty()) {
+                && ShopifyReturnSyncRules.endBlockers(c, items, null, null, openHold(c)).isEmpty()) {
             skip(c, "request_ended");
             return;
         }
@@ -649,7 +655,9 @@ public class ShopifyReturnSyncService {
         // this guards any out-of-order arrival of the end before the grading.
         // The checks that need no Shopify read (ret = null) — while one blocks and nothing is to process, no call.
         if (toProcess.isEmpty() && !refundWork
-                && !ShopifyReturnSyncRules.endBlockers(c, items, null, refundClaims(c.type(), c.status(), refunds, done)).isEmpty()) {
+                && !ShopifyReturnSyncRules.endBlockers(c, items, null,
+                    refundClaims(c.type(), c.status(), refunds, done),
+                    openHold(c)).isEmpty()) {
             return;
         }
 
@@ -698,7 +706,7 @@ public class ShopifyReturnSyncService {
         Map<String, Action> now = inTenant(t, () -> actions(t, c.requestId()));
         List<RefundRow> refundsNow = inTenant(t, () -> refundRows(jdbc, t, c.requestId()));
         if (!terminal || !ShopifyReturnSyncRules.endBlockers(c, items, ret,
-                refundClaims(c.type(), c.status(), refundsNow, now)).isEmpty()) return;
+                refundClaims(c.type(), c.status(), refundsNow, now), openHold(c)).isEmpty()) return;
         // Every graded unit must be settled before the return is ended in Shopify.
         for (Item i : items) {
             if (!i.graded()) continue;
@@ -1402,7 +1410,8 @@ public class ShopifyReturnSyncService {
                     requestId, tenantId);
                 Map<String, Action> refundActs = refundActions(jdbc, tenantId, requestId);
                 List<String> blockers = ShopifyReturnSyncRules.endBlockers(null, items, null,
-                    refundClaims((String) r.get("type"), (String) r.get("status"), refundRows(jdbc, tenantId, requestId), refundActs));
+                    refundClaims((String) r.get("type"), (String) r.get("status"), refundRows(jdbc, tenantId, requestId), refundActs),
+                    ShopifyExchangeHoldRules.hasOpenHold(jdbc, tenantId, requestId));
                 if (!blockers.isEmpty()) out.put("endBlockers", blockers);
                 if (Boolean.TRUE.equals(r.get("end_stuck"))) out.put("canRetryEnd", true);
             }

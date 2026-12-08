@@ -7,7 +7,7 @@ import {
 import { Button, useToast } from '../../components/ui'
 
 /** R2 — end blockers the drawer has copy for (ShopifyReturnSyncRules.endBlockers). */
-const END_BLOCKERS = new Set(['item_pending', 'refund_not_recorded'])
+const END_BLOCKERS = new Set(['item_pending', 'refund_not_recorded', 'exchange_fo_open'])
 
 /** R3 — the refund record's states and their copy keys. */
 const REFUND_COPY: Record<string, { key: string, tone: string }> = {

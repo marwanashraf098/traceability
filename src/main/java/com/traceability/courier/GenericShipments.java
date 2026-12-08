@@ -97,7 +97,14 @@ public final class GenericShipments {
         // Split off before anything else; the rest of the order's fulfillments go on exactly as before.
         Map<UUID, com.fasterxml.jackson.databind.node.ArrayNode> toShadow = new LinkedHashMap<>();
         com.fasterxml.jackson.databind.node.ArrayNode own = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+        int dropped = 0;
         for (JsonNode f : fulfillments) {
+            // R4: a fulfillment of Traced exchange lines only (Traced created it at the replacement's dispatch) is the
+            // replacement order's parcel, never the original's — no leg, no cancel, no tracking edit on the original.
+            if (com.traceability.portal.ShopifyExchangeHoldRules.isTracedExchangeFulfillment(jdbc, tenantId, f)) {
+                dropped++;
+                continue;
+            }
             List<String> gids = com.traceability.inventory.ShopifyShadowOrders.lineItemGids(f);
             UUID shadow = gids.isEmpty() ? null
                 : com.traceability.inventory.ShopifyShadowOrders.shadowForLineItems(jdbc, tenantId, orderId, gids, false);
@@ -108,7 +115,7 @@ public final class GenericShipments {
         for (Map.Entry<UUID, com.fasterxml.jackson.databind.node.ArrayNode> e : toShadow.entrySet()) {
             onShadowFulfillments(jdbc, tenantId, e.getKey(), e.getValue(), classOf, trackingNumbersOf);
         }
-        if (!toShadow.isEmpty()) {
+        if (!toShadow.isEmpty() || dropped > 0) {
             if (own.isEmpty()) return null;
             fulfillments = own;
         }

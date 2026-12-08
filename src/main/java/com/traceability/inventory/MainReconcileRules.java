@@ -241,7 +241,10 @@ public final class MainReconcileRules {
                "  - COALESCE((SELECT SUM((li->>'quantity')::int) " +
                "              FROM jsonb_array_elements(" + fulfillmentsSql(o) + ") f, jsonb_array_elements(" + lineItemsSql("f") + ") li " +
                "              WHERE " + restShapeSql("f") + " AND lower(f->>'status') = 'success' " +
-               "                AND " + lineMatchesVariantSql("li", vv) + " AND li->>'quantity' ~ '^[0-9]+$'), 0))";
+               "                AND " + lineMatchesVariantSql("li", vv) + " AND li->>'quantity' ~ '^[0-9]+$' " +
+               // R4: a Traced exchange line is the replacement's, never one of this order's lines (stored quantity 0)
+               "                AND NOT " + com.traceability.portal.ShopifyExchangeHoldRules.tracedExchangeLineSql(
+                   "('gid://shopify/LineItem/' || (li->>'id'))", o + ".tenant_id") + "), 0))";
     }
 
     /** The order has a fulfillment Traced can't read and Shopify doesn't say the order is fulfilled. */
@@ -606,6 +609,24 @@ public final class MainReconcileRules {
         "  SELECT variant_id, SUM(LEAST(out_s, live)) AS shipped_unfulfilled, " +
         "         SUM(GREATEST(0, f_main - out_s)) AS fulfilled_unshipped, bool_or(unreadable) AS unreadable " +
         "  FROM sx_o GROUP BY variant_id " +
+        // R4 (approved 2026-12-08): a Traced exchange's replacement is the EXCHANGE LINE of the return Traced created in
+        // Shopify, held at Main; Step 5a's −1 is skipped and Shopify's on_hand drops when Traced fulfils that line.
+        // While the replacement piece has left Traced custody and its hold row isn't fulfilled (or undone), Shopify
+        // still counts the unit at Main — added back (into unfulfilled_shipped, same committed-at-Main cap).
+        "), xh_o AS ( " +
+        "  SELECT xh.variant_id, xo.order_id, COUNT(*) AS open_n " +
+        "  FROM shopify_exchange_holds xh JOIN v ON v.variant_id = xh.variant_id " +
+        "  JOIN return_requests xr ON xr.id = xh.request_id AND xr.tenant_id = xh.tenant_id " +
+        "  CROSS JOIN LATERAL (SELECT xr.replacement_order_id AS order_id " +
+        "                      UNION SELECT xe.outbound_order_id FROM exchanges xe " +
+        "                      WHERE xe.return_request_id = xr.id AND xe.tenant_id = xr.tenant_id) xo " +
+        "  WHERE xh.tenant_id = :t AND xh.state IN " + com.traceability.portal.ShopifyExchangeHoldRules.OPEN_STATES_SQL +
+        "    AND xo.order_id IS NOT NULL " +
+        "  GROUP BY xh.variant_id, xo.order_id " +
+        "), xh_s AS ( " +
+        "  SELECT xh_o.variant_id, SUM(LEAST(xh_o.open_n, lo.out_n)) AS shipped_unfulfilled " +
+        "  FROM xh_o JOIN lo ON lo.variant_id = xh_o.variant_id AND lo.order_id = xh_o.order_id " +
+        "  GROUP BY xh_o.variant_id " +
         "), ar AS ( " +
         "  SELECT DISTINCT p.variant_id " +
         "  FROM shopify_inventory_adjustments sia " +
@@ -624,7 +645,8 @@ public final class MainReconcileRules {
         "       COALESCE(away.away_counted, 0) AS away_counted, COALESCE(fsum.fulfilled_from_main, 0) AS fulfilled_from_main, " +
         "       COALESCE(fu.fulfilled_unpicked, 0) + COALESCE(sx.fulfilled_unshipped, 0) AS fulfilled_unpicked, " +
         "       COALESCE(p1.owed, 0) AS part1_owed, " +
-        "       COALESCE(uf.unfulfilled_shipped, 0) + COALESCE(sx.shipped_unfulfilled, 0) AS unfulfilled_shipped_raw, " +
+        "       COALESCE(uf.unfulfilled_shipped, 0) + COALESCE(sx.shipped_unfulfilled, 0) " +
+        "         + COALESCE(xh_s.shipped_unfulfilled, 0) AS unfulfilled_shipped_raw, " +
         "       COALESCE(p1.in_flight, false) AS part1_in_flight, " +
         "       COALESCE(rw.in_flight, false) AS reconcile_write_in_flight, " +
         "       p1.settle_part1, cl.settle_claims, rw.settle_writes, " +
@@ -661,6 +683,7 @@ public final class MainReconcileRules {
         "LEFT JOIN rw ON rw.variant_id = v.variant_id " +
         "LEFT JOIN uf ON uf.variant_id = v.variant_id " +
         "LEFT JOIN sx ON sx.variant_id = v.variant_id " +
+        "LEFT JOIN xh_s ON xh_s.variant_id = v.variant_id " +
         "LEFT JOIN ar ON ar.variant_id = v.variant_id" +
         (fe ? " LEFT JOIN fe_v ON fe_v.variant_id = v.variant_id" : "");
     }
