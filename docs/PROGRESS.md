@@ -92,7 +92,8 @@ Main / PastDue / Trial / Scheduled / Mobile / PaymentMethod / Shell / Bars bar 2
   "Card check stuck"; a card check is never a charge in tiles / MRR / failed counts (approved 2026-12-07).
 - Flake (2nd sighting, accepted 2026-12-07): frontend `printJobs.test.tsx` "progress 'Preparing waybills… 98 of
   245'" — fails under the full run, green alone.
-R3 merged 2026-12-08 (4795743a): refunds recorded in Shopify for COD/manual orders. Deploy + live check pending.
+R3 deployed 2026-12-08 (V286) and live-checked on marwan-nnrumxdy #1036 (RR-8AX38W): 1015.00 recorded in Shopify, order Partially refunded (10.00 kept), no 'refund owed' banner, return closed.
+Test orders #1031–#1035 tagged R3-TEST are archived on marwan-nnrumxdy.
 
 **Returns → Shopify R3 — BUILT (2026-12-08; branch `r3-shopify-refund-record`, merged to main, NOT deployed;
 migration V286).** A refund recorded in Traced is recorded in Shopify too — a RECORD only, no money moves.
