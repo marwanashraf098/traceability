@@ -623,6 +623,7 @@ class ShadowOrderLeakTest {
         reg("POST /api/v1/ops/billing/attempts/{id}/chargeback/resolve", skip(R_OPS));
         reg("POST /api/v1/ops/billing/tenants/{tenantId}/close", skip(R_OPS));
         reg("POST /api/v1/ops/shopify-shadows/backfill",  skip(R_OPS));   // S3b one-off, per tenant, under that tenant
+        reg("POST /api/v1/ops/variant-remap",            skip(R_OPS));   // Part A one-off, per tenant, under that tenant
         reg("POST /api/v1/admin/incidents/2212102474-pick-error/reverse", skip("one fixed incident order by number — reads merchant_orders"));
         reg("GET /api/v1/test/probe",                    skip("test-only probe controller (src/test/java)"));
         // Bazar POS B1 — events, their linked transfer and per-event prices; no order is read or written.

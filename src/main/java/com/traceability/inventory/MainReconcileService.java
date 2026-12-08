@@ -846,7 +846,7 @@ public class MainReconcileService {
                     int elsewhereN = num(r, "fulfilled_elsewhere_unshipped");
                     feUntraced += num(r, "elsewhere_untraced_lines");
                     fePartly   += num(r, "elsewhere_partly_lines");
-                    int rawTarget = custody + away - fulfilled - unpicked - elsewhereN + owed + unfulfilled;
+                    int rawTarget = rawTarget(r, unfulfilled);
                     int target    = Math.max(0, rawTarget);
                     if (rawTarget < 0) {
                         note = note == null ? MainReconcileRules.NOTE_TARGET_FLOORED
@@ -1125,6 +1125,61 @@ public class MainReconcileService {
     }
 
     private static boolean flag(Map<String, Object> r, String k) { return Boolean.TRUE.equals(r.get(k)); }
+
+    /** THE target formula of one evaluated row (before the floor at 0): {@code unfulfilled} is the shipped-but-unfulfilled
+     *  term already capped at Shopify's committed at Main. Used by the run and by {@link #targetsFor}. */
+    static int rawTarget(Map<String, Object> r, int unfulfilled) {
+        return num(r, "custody_at_main") + num(r, "away_counted") - num(r, "fulfilled_from_main")
+            - num(r, "fulfilled_unpicked") - num(r, "fulfilled_elsewhere_unshipped") + num(r, "part1_owed") + unfulfilled;
+    }
+
+    /** One variant's Main target as a run would compute it, and the in-flight flag that would skip it (null = none). */
+    public record TargetRow(int target, String inFlight) {}
+
+    /**
+     * Variant remap guard (Part A, 2026-12-08) — READ ONLY. Traced's target at the Traced Main location for these
+     * variants: the same EVALUATE query (the store's elsewhere opt-in included) and {@link #rawTarget} formula as a run,
+     * with {@code :settle} off; nothing written, no run row, no queue touched. {@code committedByVariant}: Shopify's
+     * committed at Main from the caller's fresh read (caps the unfulfilled term, as a run does). Caller: TenantContext
+     * set to {@code tenantId}; no transaction open (each chunk reads in its own short one).
+     */
+    public Map<UUID, TargetRow> targetsFor(UUID tenantId, String shopDomain, UUID mainLocationId, String mainGid,
+                                           Collection<UUID> variantIds, Map<UUID, Integer> committedByVariant) {
+        requireTenant(tenantId);
+        Main main = new Main(mainLocationId, mainGid, "linked");
+        List<ElsewhereLocation> fe = elsewhereFor(shopDomain);
+        List<UUID> ids = new ArrayList<>(variantIds);
+        ids.sort(VARIANT_ORDER);
+        Map<UUID, TargetRow> out = new LinkedHashMap<>();
+        for (List<UUID> chunk : chunks(ids)) {
+            MapSqlParameterSource params = new MapSqlParameterSource("t", tenantId).addValue("main", main.id())
+                .addValue("mainGid", main.gid()).addValue("mainNum", main.numeric()).addValue("ids", uuidArray(chunk))
+                .addValue("cancelWindowMinutes", cancelledFulfillmentWindowMinutes)
+                .addValue("settle", false).addValue("holdMinutes", ambiguousHoldMinutes);
+            if (!fe.isEmpty()) {
+                params.addValue("feLocs", textArray(fe.stream().map(ElsewhereLocation::locationNum).toList()))
+                    .addValue("feSince", textArray(fe.stream().map(e -> e.since().toString()).toList()))
+                    .addValue("feMinSince", Timestamp.from(fe.stream().map(ElsewhereLocation::since)
+                        .min(Comparator.naturalOrder()).orElseThrow()));
+            }
+            String sql = fe.isEmpty() ? MainReconcileRules.EVALUATE_SQL : MainReconcileRules.EVALUATE_ELSEWHERE_SQL;
+            List<Map<String, Object>> rows = tx.execute(st -> named.queryForList(sql, params));
+            for (Map<String, Object> r : rows) {
+                UUID variantId = (UUID) r.get("variant_id");
+                Integer committed = committedByVariant.get(variantId);
+                int unfulfilledRaw = num(r, "unfulfilled_shipped_raw");
+                int unfulfilled = committed == null ? unfulfilledRaw : Math.min(unfulfilledRaw, Math.max(0, committed));
+                String inFlight = null;
+                for (String k : List.of("reconcile_write_in_flight", "part1_in_flight", "arrival_revisit_pending",
+                        "claim_in_flight", "claim_ambiguous", "stock_take_sync_in_flight", "transfer_sync_in_flight",
+                        "plan_hold_sync_in_flight", "fulfillment_unreadable", "fulfillment_pending", "fulfillment_cancelled")) {
+                    if (flag(r, k)) { inFlight = k; break; }
+                }
+                out.put(variantId, new TargetRow(Math.max(0, rawTarget(r, unfulfilled)), inFlight));
+            }
+        }
+        return out;
+    }
 
     private static List<List<UUID>> chunks(List<UUID> ids) {
         List<List<UUID>> out = new ArrayList<>();
