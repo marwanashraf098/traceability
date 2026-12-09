@@ -4,6 +4,35 @@
 
 ## Current state
 
+**Deleted Shopify variants — Part A, the one-off remap runner (2026-12-08/09; NO migration; branch
+`feat/variant-remap-part-a`, PR open, NOT merged / deployed).** Approved 2026-12-08. Allshades (a0105714…) received stock
+onto 6 variants Shopify had deleted and replaced with live twins (same product / title / options, new ids); every +N
+failed "…because the product was deleted" (failed never_sent, 5 attempts, no retry left). Expected Allshades net push:
++174 (Crimson 40, White Cream 40, Grizzly 33, American Black 30, Polar White 25, Wide-Leg 6).
+- `InventoryLedger.remapVariant` = the THIRD piece_events writer (CLAUDE.md updated), variant remaps only.
+- `VariantRemapService` + `POST /api/v1/ops/variant-remap {tenantId, pairs:[{deadVariantId, liveVariantId}], apply}`
+  (X-Ops-Secret, dry run unless apply=true, runAs → app_user + RLS, the tenant advisory lock for apply, re-planned under
+  it). Moves only `available` / `out_on_transfer` pieces; refuses a pair on any other in-custody status (reserved,
+  packed, damaged, on_hold, … and any status it doesn't know), an open stock take on either variant, a moving piece with
+  an open Shopify claim (incl. skipped arrival_*), an away piece whose transfer push removed it, a receipt whose dead
+  claim isn't failed never_sent, an existing twin claim, and the TWIN GUARD: a fresh Shopify read of the twin at Main
+  (on_hand − damaged) ≠ `MainReconcileService.targetsFor` (read-only extraction of the run's EVALUATE + target formula;
+  the run's math unchanged — `rawTarget` shared). Dead claims → `superseded_by_repair` (+ superseded_at, next_attempt_at
+  NULL); one new `receiving_session` claim per (receipt, live, Main) written failed never_sent in the remap transaction
+  (Main reconcile's claim_in_flight skips the twin meanwhile — no double write), sent once after commit by
+  `ShopifyInventoryService.sendRemapArrival` (existing attemptIncrement: activate first, positive only; a crash leaves it
+  to the increment retry job). Away pieces: their transfer row moves to the live variant's line (scan-back bumps the line
+  by the piece's variant). One `audit_log` `variant_remap` row per pair.
+- **Expected after apply:** `transfer_stock_not_removed` (HIGH) fires for transfer 7da4263f (its 8 moved away pieces'
+  arrival now counted while the transfer left them out of its −N) — approved to report, not suppress.
+- Test: `VariantRemapHttpAppUserTest` m0–m5 (whole app on app_user, real HTTP). Revert checks all red: no twin guard
+  (m3), sold movable (m2 — refused by the open-claim check, a second layer), no transfer-line move (m2), no supersede
+  (m2), reserved movable (m4). Registry entries added (pre-approved kind): PortalOrderLeakTest + ShadowOrderLeakTest
+  `POST /api/v1/ops/variant-remap` skip(R_OPS).
+- **Next:** merge + deploy → Allshades dry run (6 pairs) → Marawan applies → check transfer_stock_not_removed for
+  7da4263f → hs-sparkle dry run (3 pairs, NOT applied without approval) → Part B (V287, products/delete, deleted-variant
+  mark, 409 VARIANT_DELETED_IN_SHOPIFY, alert).
+
 R1 merged 2026-12-07 (513e482d), quiet release: SHOPIFY_NEW_SCOPES_NOTICE stays off until R3/R4 ship. Release order: `shopify app deploy --version traced-27` FIRST, then the server deploy straight after (main now carries the new scopes in application.yml — a server deploy before traced-27 asks Shopify for scopes the live app version lacks).
 
 Released 2026-12-07: traced-27 live in Shopify, server deployed from 4fc52a1b, SHOPIFY_NEW_SCOPES_NOTICE=false on prod. Test store marwan-nnrumxdy approved (write_orders + write_merchant_managed_fulfillment_orders granted). Turn the notice on when R3/R4 ship. Next: R3 Step 0.

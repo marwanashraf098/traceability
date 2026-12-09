@@ -1016,6 +1016,65 @@ public class ShopifyInventoryService {
         }
     }
 
+    // ── Variant remap (Part A, approved 2026-12-08) ─────────────────────────────────────────────────────────
+
+    /** The first error of a remap arrival claim, before its single send (never shown as a Shopify answer). */
+    static final String REMAP_NOT_SENT_YET = "variant_remap: queued, not sent yet";
+
+    /**
+     * Variant remap — CLAIM, in the caller's transaction (the one that moves the pieces): the receipt's arrival on the
+     * LIVE variant, as a {@code receiving_session} claim keyed (receipt, live variant, Main) — the key
+     * {@link PieceShopifyRules} and {@link ArrivalRevisit} already read, so the moved pieces' later departures behave as
+     * for any receipt. Written {@code failed} / never_sent, due a little later: the after-commit
+     * {@link #sendRemapArrival} reclaims it (failed → pending, the one-sender guard) and sends it once; if that never
+     * runs (a crash after commit), the increment retry job sends it through the same claim. Positive only. Returns
+     * false when a claim with that key already exists (nothing written — the caller refuses the pair).
+     */
+    @org.springframework.transaction.annotation.Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public boolean claimRemapArrival(UUID receiptId, UUID liveVariantId, UUID mainLocationId, int delta,
+                                     UUID fromVariantId) {
+        UUID tenantId = TenantContext.require();
+        if (delta <= 0) throw new IllegalArgumentException("remap arrival delta must be positive: " + delta);
+        ObjectNode payload = mapper.createObjectNode().put("reason", "received").put("delta", delta);
+        payload.putObject("variant_remap").put("from_variant", fromVariantId.toString())
+            .put("to_variant", liveVariantId.toString());
+        return jdbc.update(
+            "INSERT INTO shopify_inventory_adjustments " +
+            "(tenant_id, batch_id, variant_id, location_id, delta, trigger_type, trigger_id, payload, status, " +
+            " failure_class, error, next_attempt_at) " +
+            "VALUES (?, ?, ?, ?, ?, 'receiving_session', ?, ?::jsonb, 'failed', 'never_sent', ?, now() + interval '2 minutes') " +
+            "ON CONFLICT (trigger_type, trigger_id, variant_id, location_id) DO NOTHING",
+            tenantId, UUID.randomUUID(), liveVariantId, mainLocationId, delta, receiptId.toString(),
+            payload.toString(), REMAP_NOT_SENT_YET) == 1;
+    }
+
+    /**
+     * Variant remap — SEND, after the remap transaction committed (no transaction open): reclaims the claim made by
+     * {@link #claimRemapArrival} only while it was never attempted (failed → pending; the retry job reclaims the same
+     * way, so only one of them sends) and makes ONE increment attempt through the existing path (activate first,
+     * positive adjust, fresh baseline, outcome + ArrivalRevisit recorded by markIncrementResult). Returns the claim's
+     * status afterwards ('applied', 'failed', or the status someone else left it in).
+     */
+    public String sendRemapArrival(UUID receiptId, UUID liveVariantId, UUID mainLocationId) {
+        UUID tenantId = TenantContext.require();
+        String triggerId = receiptId.toString();
+        Integer delta = tx.execute(st -> jdbc.query(
+            "UPDATE shopify_inventory_adjustments SET status = 'pending' " +
+            "WHERE tenant_id = ? AND trigger_type = 'receiving_session' AND trigger_id = ? AND variant_id = ? " +
+            "  AND location_id = ? AND status = 'failed' AND attempt_count = 0 AND error = ? RETURNING delta",
+            rs -> rs.next() ? rs.getInt(1) : null,
+            tenantId, triggerId, liveVariantId, mainLocationId, REMAP_NOT_SENT_YET));
+        if (delta != null) {
+            attemptIncrement(tenantId, liveVariantId, mainLocationId, delta, "receiving_session", triggerId, "received",
+                ShopifyGateway.idempotencyKey(tenantId, "receiving_session", triggerId, liveVariantId, mainLocationId),
+                null, false);
+        }
+        return tx.execute(st -> jdbc.query(
+            "SELECT status FROM shopify_inventory_adjustments WHERE tenant_id = ? AND trigger_type = 'receiving_session' " +
+            "  AND trigger_id = ? AND variant_id = ? AND location_id = ?",
+            rs -> rs.next() ? rs.getString(1) : null, tenantId, triggerId, liveVariantId, mainLocationId));
+    }
+
     /**
      * S1b (V212) — the Receiving guard for a returned unit (a Receiving line linked to the return it brings back).
      * Decided in the finalize transaction, under the same per (order, variant) restock lock as the piece guards: of the

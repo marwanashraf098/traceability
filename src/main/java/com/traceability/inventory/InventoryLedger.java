@@ -558,6 +558,70 @@ public class InventoryLedger {
     }
 
     /**
+     * Variant remap (approved by Marawan 2026-12-08, Part A) — the ONLY writer of {@code pieces.variant_id} after a
+     * piece exists, for variant remaps ONLY: a Shopify variant was deleted and replaced by a live twin, and the piece is
+     * moved onto the twin. Status, location, bin and order are unchanged — this is NOT a status write and never goes
+     * through {@link #transition}. Guarded UPDATE (the piece still on {@code fromVariantId} with the status read under
+     * the row lock), then one {@code variant_remapped} event (from = to = the piece's status; metadata
+     * {from_variant, to_variant, reason}) in the same transaction. Both variants must be visible in the caller's tenant
+     * and share a product.
+     *
+     * @throws PieceNotFoundException      the piece is not visible in the current tenant
+     * @throws VariantRemapConflictException the piece is not on {@code fromVariantId} any more, or the variants don't
+     *                                     belong together
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void remapVariant(String pieceId, UUID fromVariantId, UUID toVariantId, String reason, UUID actorUserId) {
+        if (fromVariantId == null || toVariantId == null || fromVariantId.equals(toVariantId)) {
+            throw new VariantRemapConflictException("from and to variants must be two different variants");
+        }
+        if (reason == null || reason.isBlank()) throw new IllegalArgumentException("reason is required");
+        Boolean sameProduct = jdbc.queryForObject(
+            "SELECT count(*) = 2 AND count(DISTINCT product_id) = 1 FROM variants " +
+            "WHERE id IN (?, ?) AND tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid",
+            Boolean.class, fromVariantId, toVariantId);
+        if (!Boolean.TRUE.equals(sameProduct)) {
+            throw new VariantRemapConflictException("variants are not two variants of one product in this tenant");
+        }
+        java.util.Map<String, Object> row = jdbc.query(
+            "SELECT status::text AS status, variant_id, current_location_id FROM pieces WHERE id = ? FOR UPDATE",
+            rs -> rs.next() ? java.util.Map.<String, Object>of(
+                "status", rs.getString("status"), "variant_id", rs.getObject("variant_id", UUID.class),
+                "loc", java.util.Optional.ofNullable(rs.getObject("current_location_id", UUID.class))) : null,
+            pieceId);
+        if (row == null) throw new PieceNotFoundException(pieceId);
+        if (!fromVariantId.equals(row.get("variant_id"))) {
+            throw new VariantRemapConflictException("piece " + pieceId + " is not on variant " + fromVariantId);
+        }
+        String status = (String) row.get("status");
+        int moved = jdbc.update(
+            "UPDATE pieces SET variant_id = ?, last_event_at = now(), last_user_id = ? " +
+            "WHERE id = ? AND variant_id = ? AND status = ?::piece_status",
+            toVariantId, actorUserId, pieceId, fromVariantId, status);
+        if (moved != 1) throw new VariantRemapConflictException("piece " + pieceId + " changed while being remapped");
+        String metadata = "{\"from_variant\":\"" + fromVariantId + "\",\"to_variant\":\"" + toVariantId +
+            "\",\"reason\":" + jsonString(reason) + "}";
+        @SuppressWarnings("unchecked")
+        UUID loc = ((java.util.Optional<UUID>) row.get("loc")).orElse(null);
+        jdbc.update(INSERT_EVENT,
+                pieceId, "variant_remapped", actorUserId,
+                null, null, loc,
+                status, status, metadata, null);
+    }
+
+    private static String jsonString(String s) {
+        StringBuilder b = new StringBuilder("\"");
+        for (char c : s.toCharArray()) {
+            switch (c) {
+                case '"' -> b.append("\\\"");
+                case '\\' -> b.append("\\\\");
+                default -> { if (c < 0x20) b.append(String.format("\\u%04x", (int) c)); else b.append(c); }
+            }
+        }
+        return b.append('"').toString();
+    }
+
+    /**
      * Records a label_reprinted event without changing piece status (4th write path).
      *
      * Writes a piece_events row with from_status = to_status = current piece status.
