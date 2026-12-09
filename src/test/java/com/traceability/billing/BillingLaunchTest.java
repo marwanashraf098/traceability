@@ -53,9 +53,11 @@ class BillingLaunchTest {
     @Test
     void bar_dismissAndReturnDays() {
         LocalDate date = d("2026-12-10");
-        // never dismissed → shown up to and including the date, never after
+        // never dismissed → shown up to the day BEFORE the date; never on the date itself (paid-start day,
+        // 2026-12-09: PaidStartDay's bar takes over) nor after
         assertThat(PaidPlansAnnouncement.showBar(date, d("2026-12-02"), null)).isTrue();
-        assertThat(PaidPlansAnnouncement.showBar(date, d("2026-12-10"), null)).isTrue();
+        assertThat(PaidPlansAnnouncement.showBar(date, d("2026-12-09"), null)).isTrue();
+        assertThat(PaidPlansAnnouncement.showBar(date, d("2026-12-10"), null)).isFalse();
         assertThat(PaidPlansAnnouncement.showBar(date, d("2026-12-11"), null)).isFalse();
         // dismissed 2 Dec → hidden until 7 Dec (3 days before)
         assertThat(PaidPlansAnnouncement.showBar(date, d("2026-12-02"), d("2026-12-02"))).isFalse();

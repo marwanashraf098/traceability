@@ -72,6 +72,14 @@ public class UserService {
         this.paidPlansAnnouncement = paidPlansAnnouncement;
     }
 
+    /** Paid-start day (2026-12-09) — /me's {@code paidStartDay} key. Optional like billingRollout. */
+    private com.traceability.billing.PaidStartDay paidStartDay;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setPaidStartDay(com.traceability.billing.PaidStartDay paidStartDay) {
+        this.paidStartDay = paidStartDay;
+    }
+
     /** Kashier S8 — /me's {@code billingTrial} key. Optional like billingRollout. */
     private com.traceability.billing.trial.BillingTrials billingTrials;
 
@@ -220,6 +228,13 @@ public class UserService {
         if (paidPlansAnnouncement != null && !trialBar) {
             Map<String, Object> ann = paidPlansAnnouncement.forMe(tenantId, userId, (String) self.get("role"));
             if (ann != null) self.put(com.traceability.billing.PaidPlansAnnouncement.ME_KEY, ann);
+        }
+        // Paid-start day — {paidStartDate, deadline, deadlineText {en, ar}, canChoosePlan, showPopup} for the owner / a
+        // manager of a row-less, billing-on tenant during its paid start day (until 03:00 Cairo the next day); absent
+        // otherwise (switch off, subscribed / trialing / Free, demo / review). PaidStartDay is the one rule.
+        if (paidStartDay != null) {
+            Map<String, Object> day = paidStartDay.forMe(tenantId, userId, (String) self.get("role"));
+            if (day != null) self.put(com.traceability.billing.PaidStartDay.ME_KEY, day);
         }
         return self;
     }

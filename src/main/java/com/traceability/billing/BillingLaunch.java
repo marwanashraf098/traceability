@@ -6,6 +6,7 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.UUID;
@@ -54,6 +55,40 @@ public final class BillingLaunch {
     public static Instant trialEndsAt(JdbcTemplate jdbc, UUID tenantId) {
         LocalDate date = paidStartDate(jdbc, tenantId);
         return date == null ? null : date.atStartOfDay(CAIRO).toInstant();
+    }
+
+    /**
+     * The time of day (Africa/Cairo) Traced moves a store to Free: the paid-start-day deadline below and the past-due
+     * downgrade (BillingDowngrade) both use it. Egypt changes its clocks at local midnight, so 03:00 exists exactly once
+     * every day.
+     */
+    public static final LocalTime FREE_MOVE_TIME = LocalTime.of(3, 0);
+
+    /** THE "03:00 Cairo on this calendar date" instant — the one helper for every move-to-Free time. */
+    public static Instant freeMoveAt(LocalDate cairoDate) {
+        return cairoDate.atTime(FREE_MOVE_TIME).atZone(CAIRO).toInstant();
+    }
+
+    /**
+     * Paid-start day (approved 2026-12-09) — THE moment a tenant with NO subscription row stops being unlimited and is
+     * moved to Free: 03:00 Cairo on the day AFTER its {@link #paidStartDate}, so the whole paid start day is left to
+     * subscribe (10 Dec cohort: Friday 11 Dec 2026 03:00 Cairo = 01:00 UTC). Entitlements' rule 5, the trial-end
+     * job's {@code moved_to_free_at_paid_start} and /me's {@code paidStartDay} all use this. Trials are NOT affected
+     * ({@link #trialEndsAt} stays 00:00 of the paid start date).
+     */
+    public static Instant paidStartDeadline(Instant signedUpAt) {
+        return paidStartDeadline(paidStartDate(signedUpAt));
+    }
+
+    /** {@link #paidStartDeadline} for a known paid start date. */
+    public static Instant paidStartDeadline(LocalDate paidStartDate) {
+        return freeMoveAt(paidStartDate.plusDays(1));
+    }
+
+    /** {@link #paidStartDeadline} from the tenant's own row (caller's transaction + tenant context); null when not visible. */
+    public static Instant paidStartDeadline(JdbcTemplate jdbc, UUID tenantId) {
+        LocalDate date = paidStartDate(jdbc, tenantId);
+        return date == null ? null : paidStartDeadline(date);
     }
 
     /** Today's calendar date in Cairo, whatever zone the clock carries. */

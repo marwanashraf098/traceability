@@ -1363,6 +1363,9 @@ export interface Me {
   hasEverScannedReturn?: boolean
   /** Paid plans announcement — absent when off, for demo / review tenants, or once the date has passed. */
   paidPlansAnnouncement?: PaidPlansAnnouncement
+  /** Paid-start day — owner / manager of a store with no plan, from its paid start date 00:00 until 03:00 Cairo the
+   *  next day (TRACED_BILLING_PAID_START_DAY_ENABLED); absent otherwise. */
+  paidStartDay?: PaidStartDay
   /** Kashier S6a — the owner's "renewal failed" bar; absent unless the subscription is past_due (and Pay now is on). */
   billingNotice?: BillingNotice
   /** Kashier S6b — present only while plan limits are enforced and the plan lacks a feature (hidden nav). */
@@ -1439,6 +1442,24 @@ export interface PaidPlansAnnouncement {
   showPopup: boolean
   /** TRACED_SUPPORT_CONTACT — only while the popup shows, only when set. */
   supportContact?: string
+}
+
+/** Paid-start day (2026-12-09): the store moves to Free at `deadline` (03:00 Cairo the day after the paid start date). */
+export interface PaidStartDay {
+  paidStartDate: string
+  /** ISO instant. */
+  deadline: string
+  /** "3:00 AM (Cairo time) on Friday 11 December" / "tonight at 3:00 AM (Cairo time)" — fits after "before". */
+  deadlineText: { en: string; ar: string }
+  /** The owner (Subscribe now / Choose a plan); a manager is told to ask the owner. */
+  canChoosePlan: boolean
+  /** Once per user per Cairo day, recorded on the server. */
+  showPopup: boolean
+}
+
+/** Paid-start day: the signed-in user closed today's popup. Returns the fresh value. */
+export function recordPaidStartDayPopupSeen() {
+  return request<PaidStartDay>('/me/paid-start-day', { method: 'POST', body: JSON.stringify({ action: 'popup_seen' }) })
 }
 
 /** Paid plans announcement: the signed-in user's own popup seen / bar dismissed. Returns the fresh value. */

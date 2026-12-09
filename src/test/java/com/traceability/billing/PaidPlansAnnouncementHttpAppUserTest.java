@@ -46,7 +46,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *   p2  popup once per USER: recorded → gone on a new token (another session / device) for that user; still shown to
  *       the tenant's other owner / manager
  *   p3  excluded tenants: demo (is_demo), simulated-courier review → key absent, POST → 404
- *   p4  the date: signup 1 Dec → 2026-12-15; shown through 15 Dec (Cairo), absent on 16 Dec; POST → 404 after it
+ *   p4  the date: signup 1 Dec → 2026-12-15; shown through 14 Dec (Cairo), absent from 15 Dec (the paid start day —
+ *       PaidStartDay's, 2026-12-09); POST → 404 from it
  *   p5  bar dismiss per user + the two return days (3 days before, the day before); another user's bar unaffected
  *   p6  bad bodies → 400, nothing written
  *   p7  flag off (a bean built with enabled=false) → nothing; the shipped default is off
@@ -197,15 +198,15 @@ class PaidPlansAnnouncementHttpAppUserTest {
         String tok = token(t.id(), t.owner(), "owner");
         today("2026-12-10");
         assertThat(ann(tok)).containsEntry("paidStartDate", "2026-12-15").containsEntry("showBar", true);
-        today("2026-12-15");
+        today("2026-12-14");
         assertThat(ann(tok)).containsEntry("paidStartDate", "2026-12-15").containsEntry("showPopup", true);
-        today("2026-12-16");
+        today("2026-12-15");
         assertThat(me(tok)).doesNotContainKey(PaidPlansAnnouncement.ME_KEY);
         assertThat(post(tok, Map.of("action", "popup_seen")).statusCode()).isEqualTo(404);
 
-        // a launch-day tenant on 11 Dec: gone
+        // a launch-day tenant on 10 Dec (the paid start day itself): gone
         Tenant early = tenant("p4e", "2026-10-01T10:00:00Z");
-        today("2026-12-11");
+        today("2026-12-10");
         assertThat(me(token(early.id(), early.owner(), "owner"))).doesNotContainKey(PaidPlansAnnouncement.ME_KEY);
     }
 
@@ -233,8 +234,8 @@ class PaidPlansAnnouncementHttpAppUserTest {
         assertThat(ann(w)).containsEntry("showBar", true);                 // the day before
         post(w, Map.of("action", "bar_dismissed"));
         assertThat(ann(w)).containsEntry("showBar", false);
-        today("2026-12-10");
-        assertThat(ann(w)).containsEntry("showBar", false);
+        today("2026-12-10");                                               // the paid start day: no key at all
+        assertThat(me(w)).doesNotContainKey(PaidPlansAnnouncement.ME_KEY);
     }
 
     // ── p6 bad bodies ────────────────────────────────────────────────────────

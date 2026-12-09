@@ -39,6 +39,14 @@ public class MeController {
     /** Kashier S8 — the trial bar's dismiss. Optional (a hand-built controller / slice test has none → 404). */
     private com.traceability.billing.trial.BillingTrials billingTrials;
 
+    /** Paid-start day (2026-12-09). Optional like billingTrials. */
+    private com.traceability.billing.PaidStartDay paidStartDay;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setPaidStartDay(com.traceability.billing.PaidStartDay paidStartDay) {
+        this.paidStartDay = paidStartDay;
+    }
+
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setBillingTrials(com.traceability.billing.trial.BillingTrials billingTrials) {
         this.billingTrials = billingTrials;
@@ -91,5 +99,18 @@ public class MeController {
                                                   @AuthenticationPrincipal CustomUserDetails principal) {
         if (billingTrials == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         return billingTrials.recordBarDismissed(principal.userId(), principal.role(), body);
+    }
+
+    /**
+     * POST /api/v1/me/paid-start-day {action: popup_seen} — the caller closed today's paid-start-day popup (user id from
+     * the JWT; once per user per Cairo day). 404 outside the tenant's paid start day; 403 for a worker. Returns the fresh
+     * /me value ({@code paidStartDay}).
+     */
+    @PostMapping("/paid-start-day")
+    @PreAuthorize("isAuthenticated()")
+    public Map<String, Object> recordPaidStartDay(@RequestBody(required = false) Map<String, Object> body,
+                                                  @AuthenticationPrincipal CustomUserDetails principal) {
+        if (paidStartDay == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        return paidStartDay.record(principal.userId(), principal.role(), body);
     }
 }

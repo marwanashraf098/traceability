@@ -20,6 +20,7 @@ import { PaidPlansBar, PaidPlansPopup, hidesPaidPlansAnnouncement } from './Paid
 import BillingPastDueBar from './BillingPastDueBar'
 import PlanLimitBar from './PlanLimitBar'
 import BillingTrialBar, { billingBarFor } from './BillingTrialBar'
+import { PaidStartDayBar, PaidStartDayPopup } from './PaidStartDay'
 import { stationDeviceId } from '../phone/PhoneScanProvider'
 
 // In-shell screens that run a live scan loop (useScanner): the app-wide upgrade notice stays off them.
@@ -158,6 +159,8 @@ export default function Layout({ children }: { children: ReactNode }) {
     setMe(m => (m ? { ...m, paidPlansAnnouncement: next } : m))
   const onBillingTrialUpdate = (next: NonNullable<Me['billingTrial']>) =>
     setMe(m => (m ? { ...m, billingTrial: next } : m))
+  const onPaidStartDayUpdate = (next: NonNullable<Me['paidStartDay']>) =>
+    setMe(m => (m ? { ...m, paidStartDay: next } : m))
   const billingBar = billingBarFor(me)
 
   const notOpened = ownerOrManager && setupShown && me?.uiState
@@ -285,8 +288,10 @@ export default function Layout({ children }: { children: ReactNode }) {
 
         {/* Paid plans announcement bar — right below the top bar on a phone; lifted above it on desktop (CSS order). */}
         {/* Kashier S6a — the owner's renewal-failed bar (same routes as the paid plans bar). */}
-        {/* Kashier S8 — ONE billing bar at a time: failed payment > plan limit > trial > announcement (billingBarFor). */}
+        {/* Kashier S8 — ONE billing bar at a time: failed payment > paid-start day > plan limit > trial > announcement (billingBarFor). */}
         {paidPlansHere && billingBar === 'pastDue' && <BillingPastDueBar me={me} />}
+        {/* Paid-start day — the store has no plan and paid plans start today (owner / manager, not dismissible). */}
+        {paidPlansHere && billingBar === 'paidStartDay' && <PaidStartDayBar me={me} />}
         {/* Kashier S6b — the owner's plan-limit bar (restricted / 80 % / 100 %), same routes. */}
         {paidPlansHere && billingBar === 'planLimit' && <PlanLimitBar me={me} />}
         {/* Kashier S8 — the free trial bar (owner with "Choose a plan", managers without). */}
@@ -309,6 +314,8 @@ export default function Layout({ children }: { children: ReactNode }) {
         </main>
         {/* Paid plans login popup — owner / manager, once per user (server-side record). */}
         {paidPlansHere && <PaidPlansPopup me={me} onUpdate={onPaidPlansUpdate} />}
+        {/* Paid-start day popup — owner / manager, once per user per Cairo day (server-side record). */}
+        {paidPlansHere && <PaidStartDayPopup me={me} onUpdate={onPaidStartDayUpdate} />}
         {/* Bazar U1b — phone: back to the sell screen left earlier in this tab (session storage only, no fetch). */}
         <BackToSellingBar />
       </div>

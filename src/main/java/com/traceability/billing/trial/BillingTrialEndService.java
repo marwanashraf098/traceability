@@ -34,8 +34,9 @@ import java.util.UUID;
  *       scheduled 7 days after the end (trigger {@code trial_end}, behind the existing keep switches), and — only while
  *       billing is on for the tenant — the owners' "trial ended — you're on Free now" email. Moved even when billing is
  *       off for the tenant (decision 12: limits stay unlimited there anyway);</li>
- *   <li>a real merchant with NO subscription row whose {@link BillingLaunch#trialEndsAt} (its paid start date, 00:00
- *       Cairo) has passed → a {@code free} row ({@link BillingSubscriptionWriter#startFreeAtPaidStart}), ledger
+ *   <li>a real merchant with NO subscription row whose {@link BillingLaunch#paidStartDeadline} (03:00 Cairo the day after
+ *       its paid start date — the whole paid start day is left to subscribe, approved 2026-12-09) has passed → a
+ *       {@code free} row ({@link BillingSubscriptionWriter#startFreeAtPaidStart}), ledger
  *       {@code moved_to_free_at_paid_start} and the same keep step (decision 5). No email.</li>
  * </ol>
  * The limits already flip at the end itself (Entitlements: a trial past its end is Free; a row-less tenant past its
@@ -108,7 +109,7 @@ public class BillingTrialEndService {
                  ORDER BY t.created_at, t.id
                 """, DemoSeeder.DEMO_TENANT_ID);
         for (Map<String, Object> r : noRow) {
-            Instant end = BillingLaunch.trialEndsAt(BillingTrials.instant(r.get("created_at")));
+            Instant end = BillingLaunch.paidStartDeadline(BillingTrials.instant(r.get("created_at")));
             if (now.isBefore(end)) continue;
             candidates++;
             UUID tenantId = (UUID) r.get("id");
@@ -185,18 +186,19 @@ public class BillingTrialEndService {
                 Integer.class, tenantId);
             if (rows == null || rows > 0) return Outcome.NOTHING;
             if (!BillingRollout.includedTenant(jdbc, tenantId)) return Outcome.EXCLUDED;
-            Instant end = BillingLaunch.trialEndsAt(jdbc, tenantId);
+            java.time.LocalDate paidStart = BillingLaunch.paidStartDate(jdbc, tenantId);
+            Instant end = paidStart == null ? null : BillingLaunch.paidStartDeadline(paidStart);
             if (end == null || now.isBefore(end)) return Outcome.NOTHING;
             if (dryRun) {
                 log.info("trial end WOULD MOVE tenant={} (no subscription, paid start {}) to Free source={}", tenantId,
-                    end.atZone(BillingLaunch.CAIRO).toLocalDate(), source);
+                    paidStart, source);
                 return Outcome.DRY_RUN;
             }
             UUID id = new BillingSubscriptionWriter(jdbc).startFreeAtPaidStart(tenantId);
             if (id == null) return Outcome.NOTHING;
             if (keepHook != null) keepHook.trialEnded(tenantId, end);
             ObjectNode det = JSON.createObjectNode();
-            det.put("paid_start_date", end.atZone(BillingLaunch.CAIRO).toLocalDate().toString());
+            det.put("paid_start_date", paidStart.toString());
             det.put("billing_on", rollout.on(tenantId));
             det.put("source", source);
             jdbc.update("INSERT INTO billing_events (tenant_id, subscription_id, type, actor_type, details) "

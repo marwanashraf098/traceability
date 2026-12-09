@@ -5,7 +5,6 @@ import com.traceability.billing.BillingLaunch;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalTime;
-import java.time.ZonedDateTime;
 
 /**
  * Kashier S6a — THE downgrade time (approved 2026-12-03): a {@code past_due} subscription moves to Free at the FIRST
@@ -16,17 +15,14 @@ import java.time.ZonedDateTime;
  */
 public final class BillingDowngrade {
 
-    public static final LocalTime AT = LocalTime.of(3, 0);
+    public static final LocalTime AT = BillingLaunch.FREE_MOVE_TIME;
 
     private BillingDowngrade() {}
 
     public static Instant downgradeAt(Instant pastDueSince, Duration minGrace) {
         Instant earliest = pastDueSince.plus(minGrace);
-        ZonedDateTime local = earliest.atZone(BillingLaunch.CAIRO);
-        ZonedDateTime candidate = local.toLocalDate().atTime(AT).atZone(BillingLaunch.CAIRO);
-        if (candidate.toInstant().isBefore(earliest)) {
-            candidate = local.toLocalDate().plusDays(1).atTime(AT).atZone(BillingLaunch.CAIRO);
-        }
-        return candidate.toInstant();
+        java.time.LocalDate day = earliest.atZone(BillingLaunch.CAIRO).toLocalDate();
+        Instant candidate = BillingLaunch.freeMoveAt(day);
+        return candidate.isBefore(earliest) ? BillingLaunch.freeMoveAt(day.plusDays(1)) : candidate;
     }
 }

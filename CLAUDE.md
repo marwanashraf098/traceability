@@ -787,7 +787,7 @@ logged — never another alert. Kashier non-2xx: one WARN with `KashierClient.re
 action=… dimension=… counted=… adding=… limit=…`, refuses nothing), `TRACED_ENTITLEMENTS_NOTICES_ENABLED` (false).
 - **`Entitlements.effective(tenant)` is THE plan answer** (rules in order: not `BillingRollout.includedTenant` →
   unlimited; BillingRollout off → unlimited; active / past_due → that subscription's (plan_code, interval,
-  plan_version) row; trialing → max; Cairo today < `BillingLaunch.paidStartDate` → unlimited; else free). It runs in a
+  plan_version) row; trialing → max; no row and now < `BillingLaunch.paidStartDeadline` → unlimited; else free). It runs in a
   NESTED transaction (savepoint) and FAILS OPEN (unlimited). It is the ONLY reader of `billing_plans.limits / features`
   (`Entitlements.catalog` for GET /billing's plan list) — `EntitlementsGuardTest.g1`.
 - **Counted:** pieces = `PieceStatus.COUNTS_TOWARD_LIMIT` (available, reserved, packed, awaiting_pickup,
@@ -913,7 +913,8 @@ locations=…`), `TRACED_BILLING_PLAN_HOLD_SHOPIFY_ENABLED` (false → the hold'
 - **End (`BillingTrialEndService`, hourly :05 UTC):** trialing past its end → Free (`BillingSubscriptionWriter.endTrial`,
   guarded on that end), ledger `trial_ended`, keep step due end + 7 days (`billing_keep_runs` trigger `trial_end`, the
   existing keep switches decide), the owners' "trial ended" email only while BillingRollout is on (moved even when
-  off). A real merchant with NO row past its paid start → a `free` row (`startFreeAtPaidStart`), ledger
+  off). A real merchant with NO row past its `BillingLaunch.paidStartDeadline` (03:00 Cairo the day after its paid
+  start date) → a `free` row (`startFreeAtPaidStart`), ledger
   `moved_to_free_at_paid_start`, the same keep step, no email. Demo / review never moved. Writer history columns:
   `trial_started_at / trial_ended_at / trial_end_reason` (expired | paid | shop_already_claimed | closed).
 - **Reminders (`BillingTrialReminderService`, 10:00 Cairo):** the smallest of 7 / 3 / 1 ≥ days left (never a late
@@ -922,12 +923,26 @@ locations=…`), `TRACED_BILLING_PLAN_HOLD_SHOPIFY_ENABLED` (false → the hold'
   has a bar trial `paidPlansAnnouncement` is left out of /me for EVERY role. Dismiss: `POST /me/billing-trial
   {action: bar_dismissed}` (`paid_plans_announcement_state.trial_bar_dismissed_at`, still written only by
   PaidPlansAnnouncement); back 7 / 3 / 1 days before the date. Frontend: ONE billing bar (`billingBarFor`): failed
-  payment > plan limit > trial > announcement.
+  payment > paid-start day > plan limit > trial > announcement.
 - **GET /billing** adds `trial` / `trialEnded` / `noTrial` / `beforePaidStart` only while the switch is on.
 - **Backfill (decision 3):** `POST /api/v1/ops/billing/trial-backfill {apply}` (X-Ops-Secret, dry run by default):
   real merchants with no row, paid start after 10 Dec (signed up on/after 27 Nov Cairo) and still ahead → a trial ending
   at their own `trialEndsAt`. Earlier tenants: nothing (unlimited until 10 Dec, then the job's Free row).
 - Tests: BillingTrialHttpAppUserTest, BillingTrialDatesTest, frontend billingS8Trial.test.tsx.
+
+**Paid-start day (2026-12-09, no migration) — a store with NO subscription row gets the whole of its paid start date D
+to subscribe.** `BillingLaunch.paidStartDeadline` = `freeMoveAt(D + 1)` = 03:00 Africa/Cairo on D + 1 (10 Dec cohort:
+Friday 11 Dec 2026 03:00 = 01:00 UTC) is THE moment: Entitlements rule 5 (unlimited before it), the trial-end job's
+`moved_to_free_at_paid_start` (ledger `paid_start_date` stays D) and /me `paidStartDay`. `BillingLaunch.freeMoveAt` is
+the ONE "03:00 Cairo on a date" helper (`BillingDowngrade.downgradeAt` uses it too). Trials are unchanged
+(`trialEndsAt` = D 00:00). The announcement (`PaidPlansAnnouncement`) stops at D 00:00 (absent on D).
+`PaidStartDay` → /me `paidStartDay` {paidStartDate, deadline, deadlineText {en, ar}, canChoosePlan, showPopup}: owner /
+manager, `TRACED_BILLING_PAID_START_DAY_ENABLED` (default false — gates ONLY the key, never the 03:00 move), billing on
+(includedTenant + BillingRollout), no subscription row, now in [D 00:00, deadline). Popup once per user per Cairo day,
+recorded server-side in `paid_plans_announcement_state.popup_seen_at` (still written only by PaidPlansAnnouncement — the
+announcement popup reads it only before D, this one only on D, so the two never overlap); `POST /me/paid-start-day
+{action: popup_seen}`. Frontend bar priority: failed payment > paid-start day > plan limit > trial > announcement.
+Tests: PaidStartDayTest, PaidStartDayHttpAppUserTest, frontend paidStartDay.test.tsx.
 
 **Change card (V285, 2026-12-07; `TRACED_BILLING_CARD_UPDATE_ENABLED`, default false):** a card change is an EGP 1
 `card_verify` hosted session, KEPT (no VOID / refund), with a `card_check` receipt, settled only by
