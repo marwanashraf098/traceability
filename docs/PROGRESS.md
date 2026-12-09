@@ -4,6 +4,26 @@
 
 ## Current state
 
+**Paid-start day (2026-12-09; NO migration; branch `feat/paid-start-day`, NOT merged — stop before merge; must be
+deployed by 10 Dec ~10:00 Cairo).** Approved rule: a store with NO subscription row gets the whole paid start date D to
+subscribe; it moves to Free at 03:00 Cairo on D + 1 (10 Dec cohort: **Friday** 11 Dec 03:00 = 01:00 UTC — the brief
+said "Thursday"; 11 Dec 2026 is a Friday, the code derives the weekday). Trials unchanged.
+- `BillingLaunch.freeMoveAt` / `paidStartDeadline` — the one 03:00 helper (BillingDowngrade now uses it). Entitlements
+  rule 5 + `forPlan`, and the trial-end job's no-row branch use the deadline (ledger `paid_start_date` stays D).
+- Announcement stops at D 00:00 (`activeDate` / `showBar`: `!today.isBefore(date)`).
+- `PaidStartDay` → /me `paidStartDay` + `POST /me/paid-start-day {action: popup_seen}` behind
+  `TRACED_BILLING_PAID_START_DAY_ENABLED` (default false). Popup "seen" reuses `paid_plans_announcement_state
+  .popup_seen_at` (per Cairo day) — no migration.
+- Frontend: `components/PaidStartDay.tsx` (bar, non-dismissible; popup), `billingBarFor` priority past-due >
+  paid-start day > plan limit > trial > announcement; EN + AR (formal).
+- Existing tests changed (rule change): BillingLaunchTest (showBar on D → false), PaidPlansAnnouncementHttpAppUserTest
+  p4 / p5 (absent on D), BillingTrialHttpAppUserTest en3 (unlimited all of D, Free D+1 03:00) / j6 (job at D+1 03:00);
+  registry rows in PortalOrderLeakTest / ShadowOrderLeakTest (`POST /api/v1/me/paid-start-day` skip(R_CONFIG)).
+- **Gotcha:** the no-row → Free move in the job runs only while `TRACED_BILLING_TRIAL_ENABLED=true` and
+  `TRACED_BILLING_TRIAL_END_DRY_RUN=false`; Entitlements flips at 03:00 regardless (the job only writes the row).
+- **Next:** Marawan reviews → merge → deploy with `TRACED_BILLING_PAID_START_DAY_ENABLED=true` before 10 Dec 00:00
+  Cairo ideally (the bar starts at 00:00) and certainly by ~10:00.
+
 **Deleted Shopify variants — Part A, the one-off remap runner (2026-12-08/09; NO migration; branch
 `feat/variant-remap-part-a`, PR #18 MERGED 2026-12-09 (main 4659044c), NOT deployed — deploy is Marawan's).** Approved 2026-12-08. Allshades (a0105714…) received stock
 onto 6 variants Shopify had deleted and replaced with live twins (same product / title / options, new ids); every +N

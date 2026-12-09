@@ -139,6 +139,9 @@ traced:
     # Paid plans announcement (PaidPlansAnnouncement): the top bar + once-per-user login popup announcing the paid
     # start date (BillingLaunch.paidStartDate). Off by default; independent of enabled / tenants above.
     announcement-enabled: ${TRACED_BILLING_ANNOUNCEMENT_ENABLED:false}
+    # Paid-start day (PaidStartDay, 2026-12-09): /me's paidStartDay bar + once-per-day popup on a row-less tenant's paid
+    # start day (until 03:00 Cairo the next day). Only the /me key — the 03:00 move itself is the rule, not switched.
+    paid-start-day-enabled: ${TRACED_BILLING_PAID_START_DAY_ENABLED:false}
     # Kashier (S2, KashierConfig). Checked at startup ONLY while billing can be on (enabled=true or a tenant listed):
     # mode test | live (hosts come from the mode, never configured); live only with TRACED_ENVIRONMENT=production;
     # test in production only with KASHIER_ALLOW_TEST_IN_PRODUCTION=true; only the current mode's three keys are read;

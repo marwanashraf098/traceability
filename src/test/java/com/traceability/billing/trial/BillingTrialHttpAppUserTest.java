@@ -296,7 +296,10 @@ class BillingTrialHttpAppUserTest {
         T t = tenant(null);   // created 2026-11-01 → paid start 2026-12-10
         entitlements.setClock(Clock.fixed(Instant.parse("2026-12-09T12:00:00Z"), BillingLaunch.CAIRO));
         assertThat(effective(t).source()).isEqualTo("before_paid_start");
+        // paid-start day (2026-12-09): the whole of 10 Dec stays unlimited; Free from 11 Dec 03:00 Cairo (01:00 UTC)
         entitlements.setClock(Clock.fixed(Instant.parse("2026-12-10T12:00:00Z"), BillingLaunch.CAIRO));
+        assertThat(effective(t).source()).isEqualTo("before_paid_start");
+        entitlements.setClock(Clock.fixed(Instant.parse("2026-12-11T01:00:00Z"), BillingLaunch.CAIRO));
         assertThat(effective(t).source()).isEqualTo("free");
     }
 
@@ -382,8 +385,8 @@ class BillingTrialHttpAppUserTest {
 
     @Test
     void j6_rowlessTenant_pastItsPaidStart_getsAFreeRow_keepStep_noEmail() {
-        T t = tenant(null);   // created 2026-11-01 → paid start 2026-12-10 00:00 Cairo
-        endService.runAt(Instant.parse("2026-12-10T01:00:00Z"), "test");
+        T t = tenant(null);   // created 2026-11-01 → paid start 2026-12-10 → moved at 11 Dec 03:00 Cairo (paid-start day)
+        endService.runAt(Instant.parse("2026-12-11T01:00:00Z"), "test");
         Map<String, Object> sub = pg.queryForMap("SELECT state, plan_code, trial_end_reason FROM billing_subscriptions "
             + "WHERE tenant_id = ?", t.tenant());
         assertThat(sub.get("state")).isEqualTo("free");

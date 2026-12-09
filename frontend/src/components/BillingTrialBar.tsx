@@ -52,14 +52,16 @@ export default function BillingTrialBar({ me, onUpdate }: { me: Me | null; onUpd
 }
 
 /**
- * Kashier S8 — ONE bar at a time (approved priority): failed payment > plan limit > trial > paid plans announcement.
- * Each bar still decides for itself whether it has anything to show; this only says which one may try.
+ * Kashier S8 — ONE bar at a time (approved priority): failed payment > paid-start day (2026-12-09) > plan limit > trial >
+ * paid plans announcement. Each bar still decides for itself whether it has anything to show; this only says which one
+ * may try.
  */
-export type BillingBarKind = 'pastDue' | 'planLimit' | 'trial' | 'announcement' | null
+export type BillingBarKind = 'pastDue' | 'paidStartDay' | 'planLimit' | 'trial' | 'announcement' | null
 
 export function billingBarFor(me: Me | null): BillingBarKind {
   if (!me) return null
   if (me.billingNotice && me.role === 'owner') return 'pastDue'
+  if (me.paidStartDay && (me.role === 'owner' || me.role === 'manager')) return 'paidStartDay'
   if (me.planLimitNotice && me.role === 'owner') return 'planLimit'
   if (me.billingTrial && me.billingTrial.showBar && (me.role === 'owner' || me.role === 'manager')) return 'trial'
   if (me.paidPlansAnnouncement && me.paidPlansAnnouncement.showBar) return 'announcement'

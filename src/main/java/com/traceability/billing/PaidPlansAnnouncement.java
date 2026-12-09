@@ -24,7 +24,8 @@ import java.util.UUID;
  *
  * <p>Off unless {@code traced.billing.announcement-enabled} ({@code TRACED_BILLING_ANNOUNCEMENT_ENABLED}, default
  * false). Never for an excluded tenant — {@link BillingRollout#includedTenant} (demo, simulated-courier review, not
- * visible). Shown while today (Cairo) is on or before {@link BillingLaunch#paidStartDate}; after it the key is absent.
+ * visible). Shown while today (Cairo) is BEFORE {@link BillingLaunch#paidStartDate}; from that day on the key is absent
+ * (2026-12-09: on the paid start day itself the paid-start-day bar / popup — PaidStartDay — take over).
  *
  * <p>Top bar: shown until dismissed (×, per user); it comes back ONCE on the day 3 days before the date and ONCE on
  * the day before — i.e. it shows when it was never dismissed, or dismissed (Cairo date) before the latest of those two
@@ -94,7 +95,7 @@ public class PaidPlansAnnouncement {
 
     /** The bar rule: never dismissed, or dismissed before the latest return day that has begun. */
     static boolean showBar(LocalDate date, LocalDate today, LocalDate dismissedOn) {
-        if (today.isAfter(date)) return false;
+        if (!today.isBefore(date)) return false;   // never on the paid start day itself (PaidStartDay's)
         if (dismissedOn == null) return true;
         LocalDate latestReturn = null;
         for (int d : RETURN_DAYS_BEFORE) {
@@ -147,6 +148,27 @@ public class PaidPlansAnnouncement {
             tenantId, userId, Timestamp.from(at));
     }
 
+    // ── Paid-start day (2026-12-09) — its popup's "seen" (this class stays the one writer of the table) ────────────
+    // It reuses popup_seen_at: the announcement popup only runs BEFORE the paid start date and the paid-start-day popup
+    // only ON it (until 03:00 the next day), so the two never read the column at the same time; the paid-start-day
+    // popup counts it as seen only when it was set on today's Cairo date.
+
+    /** When this user last closed the paid-plans popup; null = never. Caller's transaction + tenant context. */
+    public java.time.Instant popupSeenAt(UUID tenantId, UUID userId) {
+        List<Timestamp> rows = jdbc.queryForList(
+            "SELECT popup_seen_at FROM paid_plans_announcement_state WHERE tenant_id = ? AND user_id = ?",
+            Timestamp.class, tenantId, userId);
+        return rows.isEmpty() || rows.get(0) == null ? null : rows.get(0).toInstant();
+    }
+
+    /** Records the paid-start-day popup as seen now for this user (the caller decided it may — PaidStartDay). */
+    public void recordPaidStartDayPopupSeen(UUID tenantId, UUID userId, java.time.Instant at) {
+        jdbc.update(
+            "INSERT INTO paid_plans_announcement_state (tenant_id, user_id, popup_seen_at) VALUES (?, ?, ?) " +
+            "ON CONFLICT (tenant_id, user_id) DO UPDATE SET popup_seen_at = EXCLUDED.popup_seen_at, updated_at = now()",
+            tenantId, userId, Timestamp.from(at));
+    }
+
     /**
      * The tenant's date while the announcement is on for it today; null otherwise. Never for a tenant that already has
      * a subscription in state active / past_due / free (2026-12-05: paying tenants saw "paid plans start … no card
@@ -157,7 +179,7 @@ public class PaidPlansAnnouncement {
         if (!enabled || !BillingRollout.includedTenant(jdbc, tenantId)) return null;
         if (hasPlan(tenantId)) return null;
         LocalDate date = BillingLaunch.paidStartDate(jdbc, tenantId);
-        if (date == null || BillingLaunch.today(clock).isAfter(date)) return null;
+        if (date == null || !BillingLaunch.today(clock).isBefore(date)) return null;   // gone from the paid start day
         return date;
     }
 

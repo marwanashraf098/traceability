@@ -13,7 +13,6 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
-import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -31,7 +30,8 @@ import java.util.UUID;
  *   <li>{@code trialing} AND the database's now() before {@code trial_ends_at} → the latest active {@code max}
  *       ({@code trial}) — a trial past its end is Free at once, even before the trial-end job moved the row (Kashier
  *       S8; the same clock as BillingSubscriptionWriter.endTrial's guard);</li>
- *   <li>NO subscription row AND Cairo today before {@link BillingLaunch#paidStartDate} → unlimited
+ *   <li>NO subscription row AND now before {@link BillingLaunch#paidStartDeadline} (03:00 Cairo the day after the
+ *       paid start date — the whole paid start day is left to subscribe, approved 2026-12-09) → unlimited
  *       ({@code before_paid_start}) — the legacy promise only (S8 decision 2): since S8 every new tenant has a row
  *       from signup (trialing, or Free when its shop already had a trial), so a row never gets it;</li>
  *   <li>otherwise (state {@code free}, a trial past its end, or no row after the date) → the latest active
@@ -142,9 +142,9 @@ public class Entitlements {
                 if (!BillingRollout.includedTenant(jdbc, tenantId)) return Effective.unlimited(SOURCE_EXEMPT);
                 if (!rollout.on(tenantId)) return Effective.unlimited(SOURCE_BILLING_OFF);
                 if ("free".equals(code) && !hasSubscription(tenantId)) {   // S8: the legacy promise only
-                    LocalDate start = BillingLaunch.paidStartDate(jdbc, tenantId);
-                    if (start == null) return Effective.unlimited(SOURCE_ERROR);
-                    if (BillingLaunch.today(clock).isBefore(start)) return Effective.unlimited(SOURCE_BEFORE_PAID_START);
+                    java.time.Instant deadline = BillingLaunch.paidStartDeadline(jdbc, tenantId);
+                    if (deadline == null) return Effective.unlimited(SOURCE_ERROR);
+                    if (clock.instant().isBefore(deadline)) return Effective.unlimited(SOURCE_BEFORE_PAID_START);
                 }
                 String source = "free".equals(code) ? SOURCE_FREE : SOURCE_SUBSCRIPTION;
                 if (version == null) {
@@ -187,9 +187,9 @@ public class Entitlements {
                     """);
         }
         if (!subs.isEmpty()) return freePlan();   // S8: a row never gets the before-paid-start promise
-        LocalDate start = BillingLaunch.paidStartDate(jdbc, tenantId);
-        if (start == null) return Effective.unlimited(SOURCE_ERROR);
-        if (BillingLaunch.today(clock).isBefore(start)) return Effective.unlimited(SOURCE_BEFORE_PAID_START);
+        java.time.Instant deadline = BillingLaunch.paidStartDeadline(jdbc, tenantId);
+        if (deadline == null) return Effective.unlimited(SOURCE_ERROR);
+        if (clock.instant().isBefore(deadline)) return Effective.unlimited(SOURCE_BEFORE_PAID_START);
         return plan(SOURCE_FREE, """
                 SELECT code, limits::text AS limits, features::text AS features FROM billing_plans
                  WHERE code = 'free' AND active ORDER BY version DESC, interval LIMIT 1
