@@ -38,6 +38,12 @@ failed "…because the product was deleted" (failed never_sent, 5 attempts, no r
   7da4263f → hs-sparkle dry run (3 pairs, NOT applied without approval) → Part B (V287, products/delete, deleted-variant
   mark, 409 VARIANT_DELETED_IN_SHOPIFY, alert).
 
+**Migration V287 is taken (2026-12-09, ClickUp 123ru7v4jbe; branch `fix/v287-ssh-shipment-tenant-state-idx`, NOT
+merged).** `V287__shipment_status_history_shipment_tenant_state_idx` (CONCURRENTLY, `.conf`) is the repo catch-up of
+the index hotfixed on prod 2026-12-09 20:46 Cairo (Dolt.eg guided_unpack 70–108 s → ~74 ms); a no-op on prod.
+**Part B (deleted variants) moves to V288+**, and `origin/r4-shopify-exchange`'s `V287__shopify_exchange_hold.sql`
+must be renamed to the next free number before it merges.
+
 R1 merged 2026-12-07 (513e482d), quiet release: SHOPIFY_NEW_SCOPES_NOTICE stays off until R3/R4 ship. Release order: `shopify app deploy --version traced-27` FIRST, then the server deploy straight after (main now carries the new scopes in application.yml — a server deploy before traced-27 asks Shopify for scopes the live app version lacks).
 
 Released 2026-12-07: traced-27 live in Shopify, server deployed from 4fc52a1b, SHOPIFY_NEW_SCOPES_NOTICE=false on prod. Test store marwan-nnrumxdy approved (write_orders + write_merchant_managed_fulfillment_orders granted). Turn the notice on when R3/R4 ship. Next: R3 Step 0.
