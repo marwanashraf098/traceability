@@ -5,7 +5,7 @@
 ## Current state
 
 **Deleted Shopify variants — Part A, the one-off remap runner (2026-12-08/09; NO migration; branch
-`feat/variant-remap-part-a`, PR open, NOT merged / deployed).** Approved 2026-12-08. Allshades (a0105714…) received stock
+`feat/variant-remap-part-a`, PR #18 MERGED 2026-12-09 (main 4659044c), NOT deployed — deploy is Marawan's).** Approved 2026-12-08. Allshades (a0105714…) received stock
 onto 6 variants Shopify had deleted and replaced with live twins (same product / title / options, new ids); every +N
 failed "…because the product was deleted" (failed never_sent, 5 attempts, no retry left). Expected Allshades net push:
 +174 (Crimson 40, White Cream 40, Grizzly 33, American Black 30, Polar White 25, Wide-Leg 6).
@@ -29,7 +29,12 @@ failed "…because the product was deleted" (failed never_sent, 5 attempts, no r
   (m3), sold movable (m2 — refused by the open-claim check, a second layer), no transfer-line move (m2), no supersede
   (m2), reserved movable (m4). Registry entries added (pre-approved kind): PortalOrderLeakTest + ShadowOrderLeakTest
   `POST /api/v1/ops/variant-remap` skip(R_OPS).
-- **Next:** merge + deploy → Allshades dry run (6 pairs) → Marawan applies → check transfer_stock_not_removed for
+- Review follow-ups (2026-12-09): m6 — after the remap an away piece scanned back good lands on the live line, no
+  transfer_return +1, only transfer_stock_not_removed (revert-checked: no line move → red; return always +1 → red).
+  z1_golden re-confirmed red on clean main d02e80db (CLAUDE.md). Prod pre-apply check 2026-12-09: moving 40 / 40 /
+  33 / 30 / 25 / 6, sold Wide-Leg stays; 7da4263f's sync row pushed, location = Main, 8 excluded → the alert should
+  name 8 pieces. TRACED_OPS_SECRET on prod NOT verified from here (no SSH key) — Marawan checks before the dry run.
+- **Next:** deploy → Allshades dry run (6 pairs) → Marawan applies → check transfer_stock_not_removed for
   7da4263f → hs-sparkle dry run (3 pairs, NOT applied without approval) → Part B (V287, products/delete, deleted-variant
   mark, 409 VARIANT_DELETED_IN_SHOPIFY, alert).
 
