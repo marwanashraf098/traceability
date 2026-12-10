@@ -134,6 +134,8 @@ public class BillingScheduledChangeJob {
     }
 
     private boolean end(UUID tenantId, UUID subId) {
+        // Exempt: the subscription row is left untouched (no Free move).
+        if (com.traceability.billing.BillingRollout.exempt(tenantId)) return false;
         return Boolean.TRUE.equals(TenantContext.runAs(tenantId, () -> tx.execute(s -> {
             jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", tenantId + ":billing-checkout");
             List<Map<String, Object>> rows = jdbc.queryForList("""

@@ -151,6 +151,12 @@ public class PlanKeep {
      * scheduled the change (null → the oldest active owner). Any OTHER pending run of the tenant is cancelled.
      */
     public Outcome settle(UUID tenantId, String trigger, String boundaryKey, UUID protectedOwner) {
+        // Exempt (TRACED_BILLING_EXEMPT_TENANTS): nothing held or released, no Shopify write; a due run is closed.
+        if (com.traceability.billing.BillingRollout.exempt(tenantId)) {
+            log.info("plan keep skipped (billing exempt) tenant={} trigger={}", tenantId, trigger);
+            closePending(tenantId, boundaryKey);
+            return Outcome.NOTHING;
+        }
         lock(tenantId);
         cancelOtherPending(tenantId, boundaryKey);
         Entitlements.Effective target = entitlements.effective(tenantId);

@@ -3138,6 +3138,10 @@
         "trialing": "Free trial",
         "free": "Free",
         "from": "{{plan}} from {{date}}"
+      },
+      "complimentary": {
+        "title": "Your plan: complimentary",
+        "body": "No payment needed."
       }
     },
     "sections": {

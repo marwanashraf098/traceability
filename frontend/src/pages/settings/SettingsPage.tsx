@@ -13,6 +13,7 @@ import LabelsTab from './LabelsTab'
 import PlacesTab from './PlacesTab'
 import { useCapabilities } from '../../capabilities'
 import BillingTab from './BillingTab'
+import { ComplimentaryBillingCard } from './billingUi'
 
 type TabKey = SettingsTabKey
 const ALL_TABS: TabKey[] = ['business', 'connections', 'users', 'locations', 'pickpack', 'couriers', 'portal']
@@ -60,14 +61,14 @@ export default function SettingsPage() {
   const role = getRoleFromToken()
   const isOwner = role === 'owner'
   const isWorker = role === 'worker'
-  const { flexibleLabeling, billing } = useCapabilities()
+  const { flexibleLabeling, billing, billingExempt } = useCapabilities()
 
   const base: TabKey[] = ALL_TABS.flatMap(k =>
     k === 'pickpack' && flexibleLabeling ? ['pickpack', 'labels'] as TabKey[]
       : k === 'locations' ? ['locations', 'places'] as TabKey[]
       : [k])
   // Kashier S4: "Billing" — owner only, and only while billing is on for the store (/me's billing key).
-  const visibleTabs: TabKey[] = isWorker ? [] : isOwner ? [...base, 'privacy', ...(billing ? ['billing' as TabKey] : [])] : base
+  const visibleTabs: TabKey[] = isWorker ? [] : isOwner ? [...base, 'privacy', ...(billing || billingExempt ? ['billing' as TabKey] : [])] : base
 
   const [searchParams, setSearchParams] = useSearchParams()
 
@@ -97,7 +98,7 @@ export default function SettingsPage() {
         {activeTab === 'couriers' && <CouriersTab isOwner={isOwner} />}
         {activeTab === 'portal' && <ReturnsPortalTab />}
         {activeTab === 'privacy' && <PrivacyTab />}
-        {activeTab === 'billing' && <BillingTab />}
+        {activeTab === 'billing' && (billingExempt ? <ComplimentaryBillingCard /> : <BillingTab />)}
       </div>
     </div>
   )
