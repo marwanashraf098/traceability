@@ -93,6 +93,8 @@ import static org.mockito.Mockito.when;
  *   y2  pay now after hide time: everything restored, +1 for every pushed hold
  *   r1  remind the owner: once an hour per tenant (429), owner 403, one owner_reminder notice; again after an hour
  *   a1  Settings picker on Free re-applies holds now (before hide time: no Shopify; after: claimed at once)
+ *   i1  isolation: tenant B's owner on GET /free-gate, /free-gate/held, /billing/keep/pieces sees nothing of A
+ *       (even with ?tenantId=A); A's own views are the positive control
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Testcontainers
@@ -633,6 +635,42 @@ class FreeGateHttpAppUserTest {
         awaitSync(t, "pushed");
         verify(shopify, times(1)).pushPlanHold(any(), any(), anyList(), any(), any(), any());
         assertThat(me(t, t.owner(), "owner").path(FreeGates.ME_KEY).isMissingNode()).isTrue();
+    }
+
+    // ── i: tenant isolation of the three GETs (RlsCoverageTest COVERED) ─────────
+
+    @Test
+    void i1_threeGets_otherTenantSeesNothingOfA() throws Exception {
+        T a = linkedTenant();
+        List<String> ap = pieces(a, a.variant(), 153, "available");
+        T b = tenant(null);
+        List<String> aIds = List.of(a.tenant().toString(), a.owner().toString(), a.manager().toString(),
+            a.worker().toString(), a.main().toString(), a.variant().toString());
+        String leak = "?tenantId=" + a.tenant();   // a client-sent tenant the server must ignore
+
+        // Positive control: A's own owner sees A's users, locations and pieces.
+        String aGate = send(a, a.owner(), "owner", HttpMethod.GET, "/api/v1/free-gate", null).getBody();
+        assertThat(json(aGate).path("state").asText()).isEqualTo("setup");
+        assertThat(aGate).contains(a.owner().toString(), a.main().toString());
+        assertThat(send(a, a.owner(), "owner", HttpMethod.GET, "/api/v1/billing/keep/pieces", null).getBody())
+            .contains(a.variant().toString());
+        for (int i = 0; i < 3; i++) scan(a, code(ap.get(i)), "aside");
+        assertThat(confirm(a, true).getStatusCode().value()).isEqualTo(200);
+        JsonNode aHeld = json(send(a, a.owner(), "owner", HttpMethod.GET, "/api/v1/free-gate/held", null).getBody());
+        assertThat(aHeld.path("heldPieces").asLong()).isEqualTo(3);
+        assertThat(aHeld.toString()).contains(a.variant().toString());
+
+        // Tenant B's owner (B is gated too, so it gets the full views) sees none of A — even naming A's tenant.
+        for (String path : List.of("/api/v1/free-gate", "/api/v1/billing/keep/pieces", "/api/v1/free-gate/held")) {
+            ResponseEntity<String> r = send(b, b.owner(), "owner", HttpMethod.GET, path + leak, null);
+            assertThat(r.getStatusCode().value()).as(path).isEqualTo(200);
+            assertThat(r.getBody()).as(path).doesNotContain(aIds.toArray(new String[0]));
+        }
+        JsonNode bHeld = json(send(b, b.owner(), "owner", HttpMethod.GET, "/api/v1/free-gate/held" + leak, null).getBody());
+        assertThat(bHeld.path("heldPieces").asLong()).isZero();
+        assertThat(bHeld.path("variants").size()).isZero();
+        assertThat(json(send(b, b.owner(), "owner", HttpMethod.GET, "/api/v1/free-gate" + leak, null).getBody())
+            .path("state").asText()).isEqualTo("setup");
     }
 
     // ── e: the embedded Shopify app ─────────────────────────────────────────────

@@ -341,7 +341,15 @@ class RlsCoverageTest {
             // billing_keep_selections, billing_subscriptions); the whole app as app_user in
             // PlanKeepHttpAppUserTest.k11 (tenant B's owner never sees A's users / locations / pieces, app_user with no
             // tenant reads 0 rows) and k10 (A's own view, the positive control).
-            "/api/v1/billing/keep"
+            "/api/v1/billing/keep",
+            // Free plan gate (V289) — the gate view, the held pieces and the keep-pieces picker: TenantContext + RLS
+            // (billing_free_gates, users, locations, pieces, variants, billing_keep_piece_choices,
+            // billing_keep_choice_variants / _scans); the whole app as app_user in FreeGateHttpAppUserTest.i1 (tenant
+            // B's owner — even sending ?tenantId=A — never sees A's tenant, users, locations or variants; A's own
+            // views are the positive control).
+            "/api/v1/free-gate",
+            "/api/v1/free-gate/held",
+            "/api/v1/billing/keep/pieces"
     );
 
     // ── Patterns consciously excluded, with reasons ────────────────────────────
