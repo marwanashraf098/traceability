@@ -1455,13 +1455,8 @@ export interface PaidStartDay {
   deadlineText: { en: string; ar: string }
   /** The owner (Subscribe now / Choose a plan); a manager is told to ask the owner. */
   canChoosePlan: boolean
-  /** Once per user per Cairo day, recorded on the server. */
+  /** Always true on the day (2026-12-10: the popup shows on every page load; closing it is remembered in memory only). */
   showPopup: boolean
-}
-
-/** Paid-start day: the signed-in user closed today's popup. Returns the fresh value. */
-export function recordPaidStartDayPopupSeen() {
-  return request<PaidStartDay>('/me/paid-start-day', { method: 'POST', body: JSON.stringify({ action: 'popup_seen' }) })
 }
 
 /** Paid plans announcement: the signed-in user's own popup seen / bar dismissed. Returns the fresh value. */

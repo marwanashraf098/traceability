@@ -149,27 +149,6 @@ public class PaidPlansAnnouncement {
             tenantId, userId, Timestamp.from(at));
     }
 
-    // ── Paid-start day (2026-12-09) — its popup's "seen" (this class stays the one writer of the table) ────────────
-    // It reuses popup_seen_at: the announcement popup only runs BEFORE the paid start date and the paid-start-day popup
-    // only ON it (until 03:00 the next day), so the two never read the column at the same time; the paid-start-day
-    // popup counts it as seen only when it was set on today's Cairo date.
-
-    /** When this user last closed the paid-plans popup; null = never. Caller's transaction + tenant context. */
-    public java.time.Instant popupSeenAt(UUID tenantId, UUID userId) {
-        List<Timestamp> rows = jdbc.queryForList(
-            "SELECT popup_seen_at FROM paid_plans_announcement_state WHERE tenant_id = ? AND user_id = ?",
-            Timestamp.class, tenantId, userId);
-        return rows.isEmpty() || rows.get(0) == null ? null : rows.get(0).toInstant();
-    }
-
-    /** Records the paid-start-day popup as seen now for this user (the caller decided it may — PaidStartDay). */
-    public void recordPaidStartDayPopupSeen(UUID tenantId, UUID userId, java.time.Instant at) {
-        jdbc.update(
-            "INSERT INTO paid_plans_announcement_state (tenant_id, user_id, popup_seen_at) VALUES (?, ?, ?) " +
-            "ON CONFLICT (tenant_id, user_id) DO UPDATE SET popup_seen_at = EXCLUDED.popup_seen_at, updated_at = now()",
-            tenantId, userId, Timestamp.from(at));
-    }
-
     /**
      * The tenant's date while the announcement is on for it today; null otherwise. Never for a tenant that already has
      * a subscription in state active / past_due / free (2026-12-05: paying tenants saw "paid plans start … no card

@@ -8502,8 +8502,8 @@
   "paidStartDay": {
     "bar": {
       "lead": "Paid plans start today.",
-      "ownerRest": "Choose your plan and subscribe before {{deadline}}, or your account moves to the Free plan (150 pieces, 1 user, 1 location). Nothing is deleted.",
-      "managerRest": "Ask your store owner to choose a plan before {{deadline}}, or your account moves to the Free plan (150 pieces, 1 user, 1 location). Nothing is deleted.",
+      "ownerRest": "Choose your plan and subscribe before {{deadline}}, or your account moves to the Free plan (150 pieces, 1 user, 1 location). Stock above 150 pieces is hidden from your Shopify store until you subscribe — nothing is deleted.",
+      "managerRest": "Ask your store owner to choose a plan before {{deadline}}, or your account moves to the Free plan (150 pieces, 1 user, 1 location). Stock above 150 pieces is hidden from your Shopify store until you subscribe — nothing is deleted.",
       "subscribe": "Subscribe now"
     },
     "popup": {
@@ -8511,7 +8511,7 @@
       "plans": "Free · Plus EGP 999 · Pro EGP 1,199 · Max EGP 2,499 / month, prices incl. VAT.",
       "ownerDeadline": "Choose your plan and subscribe before {{deadline}}, or your account moves to the Free plan (150 pieces, 1 user, 1 location).",
       "managerDeadline": "Ask your store owner to choose a plan before {{deadline}}, or your account moves to the Free plan (150 pieces, 1 user, 1 location).",
-      "nothingDeleted": "Nothing in your account is deleted.",
+      "nothingDeleted": "Stock above 150 pieces is hidden from your Shopify store until you subscribe — nothing is deleted.",
       "choose": "Choose a plan",
       "later": "Later",
       "ok": "OK"

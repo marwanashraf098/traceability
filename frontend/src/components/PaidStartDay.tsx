@@ -2,18 +2,25 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useNavigate } from 'react-router-dom'
 import { CalendarClock } from 'lucide-react'
-import { recordPaidStartDayPopupSeen, type Me, type PaidStartDay } from '../api'
+import type { Me, PaidStartDay } from '../api'
 import { cn } from './ui'
 
 // Paid-start day (2026-12-09) — /me's paidStartDay: the store has no plan and paid plans start TODAY; it moves to Free
 // at 03:00 Cairo tomorrow (the server sends deadline + deadlineText) unless the owner subscribes. A bar (not
-// dismissible; billingBarFor: below past-due, above plan limit / trial / announcement) and a popup once per user per
-// Cairo day (recorded on the server). Owner: Subscribe now / Choose a plan → Settings › Billing #plans. Manager: "ask
+// dismissible; billingBarFor: below past-due, above plan limit / trial / announcement) and a popup on EVERY full page
+// load (2026-12-10): Later / OK / Esc close it until the next page load — kept in memory only, so in-app navigation
+// (each page mounts its own Layout) never reopens it; nothing is recorded on the server. Owner: Subscribe now / Choose a plan → Settings › Billing #plans. Manager: "ask
 // your store owner", no button. Rendered by Layout on the same routes as the other billing bars.
 
 export const PLANS_LINK = '/settings?tab=billing#plans'
 
-type OnUpdate = (next: PaidStartDay) => void
+/** Closed during this page load — module memory, reset only by a full page load (never storage, never the server). */
+let closedThisLoad = false
+
+/** Tests only: simulate a full page load. */
+export function resetPaidStartDayPopupForTest() {
+  closedThisLoad = false
+}
 
 function deadlineFor(day: PaidStartDay, lang: string): string {
   return lang === 'ar' ? day.deadlineText.ar : day.deadlineText.en
@@ -49,10 +56,10 @@ export function PaidStartDayBar({ me }: { me: Me | null }) {
 
 // ── Popup ────────────────────────────────────────────────────────────────────
 
-export function PaidStartDayPopup({ me, onUpdate }: { me: Me | null; onUpdate: OnUpdate }) {
+export function PaidStartDayPopup({ me }: { me: Me | null }) {
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
-  const [closed, setClosed] = useState(false)
+  const [closed, setClosed] = useState(closedThisLoad)
   const dialogRef = useRef<HTMLDivElement>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const titleId = useId()
@@ -62,8 +69,8 @@ export function PaidStartDayPopup({ me, onUpdate }: { me: Me | null; onUpdate: O
   const owner = !!day?.canChoosePlan && me?.role === 'owner'
 
   function close() {
+    closedThisLoad = true
     setClosed(true)
-    recordPaidStartDayPopupSeen().then(onUpdate).catch(() => { /* it may show again next load */ })
   }
   const closeRef = useRef(close)
   closeRef.current = close
@@ -73,7 +80,7 @@ export function PaidStartDayPopup({ me, onUpdate }: { me: Me | null; onUpdate: O
     navigate(PLANS_LINK)
   }
 
-  // Focus the main button on open; Esc closes (and records); Tab / Shift+Tab stay inside; focus goes back on close.
+  // Focus the main button on open; Esc closes (until the next page load); Tab / Shift+Tab stay inside; focus goes back on close.
   useEffect(() => {
     if (!open) return
     const before = document.activeElement as HTMLElement | null

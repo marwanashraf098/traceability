@@ -66,7 +66,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   m3  absent before D (D−1 23:59) and from the deadline on (D+1 03:00); present D 00:00 and D+1 02:59
  *   m4  switch off → absent (and the shipped default is off) — the 03:00 move itself is NOT switched (e1 runs with it off)
  *   m5  the old announcement is absent on D (it stops at D 00:00), shown on D−1
- *   p1  the popup: once per user per Cairo day (server-side); another user unaffected; back the next Cairo day
+ *   p1  the popup: on every page load (2026-12-10) — a popup_seen POST is accepted and records nothing
  *   p2  POST: worker 403, bad body 400, outside the day 404
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -309,10 +309,11 @@ class PaidStartDayHttpAppUserTest {
         assertThat(onD.has(PaidStartDay.ME_KEY)).isTrue();
     }
 
-    // ── p: the popup ────────────────────────────────────────────────────────────
+    // ── p: the popup (every page load since 2026-12-10) ────────────────────────────────────────────────────────────
 
     @Test
-    void p1_popup_oncePerUserPerCairoDay() {
+    void p1_popup_everyPageLoad_closingRecordsNothing() {
+        // 2026-12-10: the popup shows on every page load (the frontend keeps "closed" in memory until a reload).
         T t = tenant("2026-11-01T10:00:00Z");
         // the announcement popup was closed before D — that must not hide the paid-start-day popup
         now(Instant.parse("2026-12-05T10:00:00Z"));
@@ -320,15 +321,22 @@ class PaidStartDayHttpAppUserTest {
             "{\"action\":\"popup_seen\"}").getStatusCode().value()).isEqualTo(200);
         now(D_1200);
         assertThat(popup(t, t.owner(), "owner")).isTrue();
+        String seenBefore = pg.queryForObject("SELECT popup_seen_at::text FROM paid_plans_announcement_state "
+            + "WHERE tenant_id = ? AND user_id = ?", String.class, t.tenant(), t.owner());
+        // An old frontend still POSTs popup_seen: accepted, records nothing, the popup stays on.
         ResponseEntity<String> r = post(t.tenant(), t.owner(), "owner", "{\"action\":\"popup_seen\"}");
         assertThat(r.getStatusCode().value()).as(r.getBody()).isEqualTo(200);
-        assertThat(json(r).path("showPopup").asBoolean()).isFalse();
-        assertThat(popup(t, t.owner(), "owner")).as("a new token / device, same user").isFalse();
+        assertThat(json(r).path("showPopup").asBoolean()).isTrue();
+        assertThat(pg.queryForObject("SELECT popup_seen_at::text FROM paid_plans_announcement_state "
+            + "WHERE tenant_id = ? AND user_id = ?", String.class, t.tenant(), t.owner())).isEqualTo(seenBefore);
+        assertThat(popup(t, t.owner(), "owner")).as("next page load").isTrue();
+        assertThat(popup(t, t.manager(), "manager")).isTrue();
         now(D_2359);
-        assertThat(popup(t, t.owner(), "owner")).as("same Cairo day").isFalse();
-        assertThat(popup(t, t.manager(), "manager")).as("another user").isTrue();
+        assertThat(popup(t, t.owner(), "owner")).isTrue();
         now(D1_0030);
-        assertThat(popup(t, t.owner(), "owner")).as("next Cairo day, still before the deadline").isTrue();
+        assertThat(popup(t, t.owner(), "owner")).as("still before the 03:00 deadline").isTrue();
+        assertThat(pg.queryForObject("SELECT count(*) FROM paid_plans_announcement_state WHERE tenant_id = ? "
+            + "AND user_id = ?", Integer.class, t.tenant(), t.manager())).isZero();
     }
 
     @Test
