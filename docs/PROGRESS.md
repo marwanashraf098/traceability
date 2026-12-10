@@ -4,6 +4,20 @@
 
 ## Current state
 
+**Deleted Shopify variants — 2026-12-10 status (handoff: `docs/handoff/deleted-variants-part-b.md`).**
+- **Part A deployed and applied** (PR #18, main 4659044c): applied on Allshades 2026-12-09 08:01. 174 pieces remapped
+  dead → live (Crimson 40, White Cream 40, Grizzly 33, American Black 30, Polar White 25, Wide-Leg 6); every dead
+  receiving claim → `superseded_by_repair`; one applied `receiving_session` claim per (receipt, live variant, Main); the
+  1 sold Wide-Leg piece stays on the dead variant (its skipped −1 stays skipped).
+- **Step 0 (2026-12-10) — Shopify-fulfilled-but-unpacked orders:** committed stock, the packing queue and Main reconcile
+  already handle them correctly (Allshades reconcile 14:20: 297 variants in sync). No change needed.
+- **The 8 showroom pieces on transfer 7da4263f:** decision **C2** — no Shopify change; it settles when the pieces come
+  back from the showroom. **C1 rejected.** The `transfer_stock_not_removed` alert for 7da4263f is still open — resolving
+  it is part of the C2 small PR.
+- **Next, in order:** (1) C2 small PR — resolve the 7da4263f alert, alert wording for write-mode reconcile stores,
+  optional Committed tooltip; (2) hs-sparkle dry run for its 3 twin pairs, apply only after approval; (3) build Part B.
+  Merchant decisions pending: Floe Wear (whole product deleted, ~298 pieces), Tirenti (no twin).
+
 **Free plan gate + 3-method keep picker (2026-12-10; V289; branch `feat/free-gate`, merged into main
 2026-12-10, NOT deployed; the switch is off by default).** `TRACED_BILLING_FREE_GATE_ENABLED` (default false), `TRACED_BILLING_FREE_HIDE_DELAY_DAYS` (7). A store
 moved to Free and over a Free limit is gated (423 `FREE_PLAN_SETUP_REQUIRED` for every role — and for the embedded
@@ -125,7 +139,7 @@ said "Thursday"; 11 Dec 2026 is a Friday, the code derives the weekday). Trials 
   Cairo ideally (the bar starts at 00:00) and certainly by ~10:00.
 
 **Deleted Shopify variants — Part A, the one-off remap runner (2026-12-08/09; NO migration; branch
-`feat/variant-remap-part-a`, PR #18 MERGED 2026-12-09 (main 4659044c), NOT deployed — deploy is Marawan's).** Approved 2026-12-08. Allshades (a0105714…) received stock
+`feat/variant-remap-part-a`, PR #18 MERGED 2026-12-09 (main 4659044c), deployed + applied on Allshades 2026-12-09 08:01).** Approved 2026-12-08. Allshades (a0105714…) received stock
 onto 6 variants Shopify had deleted and replaced with live twins (same product / title / options, new ids); every +N
 failed "…because the product was deleted" (failed never_sent, 5 attempts, no retry left). Expected Allshades net push:
 +174 (Crimson 40, White Cream 40, Grizzly 33, American Black 30, Polar White 25, Wide-Leg 6).
