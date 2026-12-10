@@ -27,7 +27,13 @@ not a few lines). PR #19 merged 2026-12-10. The 7da4263f alert stays open (optio
 - **The 8 showroom pieces on transfer 7da4263f:** decision **C2** — no Shopify change; it settles when the pieces come
   back from the showroom. **C1 rejected.** The `transfer_stock_not_removed` alert for 7da4263f stays open until PR #19 is
   deployed, then it is resolved from the Alerts screen.
-- **Next, in order:** (1) C2 small PR — DONE (PR #19); (2) hs-sparkle dry run for its 3 twin pairs, apply only after approval; (3) build Part B.
+- **Next, in order:** (1) C2 small PR — DONE (PR #19); (2) hs-sparkle dry run — CHECKED 2026-12-10, BLOCKED: all 3 pairs refuse before any Shopify read. Rove dark brown →
+  `not_same_title_or_options` (live twin stored from GraphQL, option1 NULL; dead row REST, option1 'dark brown' — same
+  title). Burgundy/XL and Navy/XL → `open_stock_take` (stock take da67ad17, scope 'all', Main, opened by the owner
+  2026-10-29, 31 scans, last 2026-10-30 — the merchant must finish or cancel it). After that Burgundy/XL still refuses
+  `receipt_d52e6a3c…_dead_claim_not_never_sent` (1 of its 3 available pieces came from a receipt whose +2 APPLIED on the
+  dead item 2026-11-19, before the deletion); Navy/XL (1 piece, receipt 34ec977c, claim 9291 never_sent) would plan
+  cleanly. Decisions pending with Marawan; no apply. (3) build Part B.
   Merchant decisions pending: Floe Wear (whole product deleted, ~298 pieces), Tirenti (no twin).
 
 **Free plan gate + 3-method keep picker (2026-12-10; V289; branch `feat/free-gate`, merged into main
