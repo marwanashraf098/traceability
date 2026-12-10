@@ -4,6 +4,23 @@
 
 ## Current state
 
+**Live first checkout fix (2026-12-10; V288; branch `fix/live-first-checkout`, merged 2026-12-10).** Prod
+2026-12-09 23:58 Cairo, first LIVE checkout (tenant 9051048a, Plus monthly) → HTTP 500 "Incorrect result size: expected
+1, actual 0", a live first attempt left pending with no session. Root cause: `CustomerReferences.forTenant` is the same
+reference in both modes, V251 made `billing_customers.customer_reference` unique ACROSS modes; the tenant's test row held
+it, so the live INSERT (`BillingCheckoutService.java:140`, `ON CONFLICT DO NOTHING`) silently did nothing and the read
+at `:169` (`queryForObject`) found no live row. Fix: V288 (unique (mode, customer_reference)); the three inserts
+(checkout, recovery, Change card) now say `ON CONFLICT (tenant_id, mode)` so any other conflict fails the claim
+transaction (no stranded attempt); `ApiExceptionHandler` logs unexpected DataAccessException WITH the stack trace.
+Tests: `BillingLiveFirstCheckoutHttpAppUserTest` l1–l5 (running mode really LIVE via a KashierProvider spy; first live
+receipt opens `live-<year>`; prod's stuck attempt cleared by the sweep then a retry works), `ApiExceptionHandlerDataAccessLogTest`.
+Counts: MigrationSmokeTest 287, NotTracedBackfillTest 232. The stuck attempt clears itself: sweep */5 min UTC picks
+pending first attempts > 10 min old, the activation job fails a sessionless one after 5 min (`session_not_created`).
+**POST-LAUNCH (decided 2026-12-10 by Marawan, left as is for go-live):** the in-flight first-attempt rule (`inFlight`, index
+`billing_charge_attempts_one_first_in_flight`) and `billing_subscriptions` are mode-blind — a tenant with a TEST first
+attempt still pending / failed_ambiguous / needs_review, or an active TEST subscription, is blocked from a live checkout
+(the settle never touches another mode's attempt, so it never clears by itself). Tenant 9051048a is not affected.
+
 **Paid-start day (2026-12-09; NO migration; branch `feat/paid-start-day`, NOT merged — stop before merge; must be
 deployed by 10 Dec ~10:00 Cairo).** Approved rule: a store with NO subscription row gets the whole paid start date D to
 subscribe; it moves to Free at 03:00 Cairo on D + 1 (10 Dec cohort: **Friday** 11 Dec 03:00 = 01:00 UTC — the brief

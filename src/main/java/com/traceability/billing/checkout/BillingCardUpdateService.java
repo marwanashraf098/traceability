@@ -125,7 +125,7 @@ public class BillingCardUpdateService {
             if (today != null && today >= settings.dailyCap()) throw new BillingException(BillingException.Code.CARD_UPDATE_LIMIT);
 
             jdbc.update("INSERT INTO billing_customers (tenant_id, mode, customer_reference) VALUES (?, ?, ?) "
-                    + "ON CONFLICT DO NOTHING", tenantId, mode, CustomerReferences.forTenant(tenantId));
+                    + "ON CONFLICT (tenant_id, mode) DO NOTHING", tenantId, mode, CustomerReferences.forTenant(tenantId));
             UUID attemptId = UUID.randomUUID();
             String ref = MerchantOrderIds.generate(tenantId, attemptId);
             try {

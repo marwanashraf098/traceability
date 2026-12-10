@@ -138,7 +138,7 @@ public class BillingCheckoutService {
             if (plan == null) throw new BillingException(BillingException.Code.INVALID_PLAN);
 
             jdbc.update("INSERT INTO billing_customers (tenant_id, mode, customer_reference) VALUES (?, ?, ?) "
-                    + "ON CONFLICT DO NOTHING", tenantId, mode, CustomerReferences.forTenant(tenantId));
+                    + "ON CONFLICT (tenant_id, mode) DO NOTHING", tenantId, mode, CustomerReferences.forTenant(tenantId));
             UUID attemptId = UUID.randomUUID();
             String ref = MerchantOrderIds.generate(tenantId, attemptId);
             jdbc.update("""
@@ -282,7 +282,7 @@ public class BillingCheckoutService {
                 throw new BillingException(BillingException.Code.PAYMENT_IN_PROGRESS);
             }
             jdbc.update("INSERT INTO billing_customers (tenant_id, mode, customer_reference) VALUES (?, ?, ?) "
-                    + "ON CONFLICT DO NOTHING", tenantId, mode, CustomerReferences.forTenant(tenantId));
+                    + "ON CONFLICT (tenant_id, mode) DO NOTHING", tenantId, mode, CustomerReferences.forTenant(tenantId));
             UUID attemptId = UUID.randomUUID();
             String ref = MerchantOrderIds.generate(tenantId, attemptId);
             long amount = ((Number) period.get("amount_minor")).longValue();
