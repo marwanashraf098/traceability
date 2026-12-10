@@ -4,6 +4,19 @@
 
 ## Current state
 
+**Allshades Shopify-fulfilled-unpacked diagnosis + C2 (2026-12-10; NO migration; branch
+`fix/transfer-stock-alert-wording`).** Step 0 (read-only, prod): committed (`VariantStockService.COMMITTED_SQL`), the
+pick queue and the scan guards never read `shopify_fulfilled` — all 40 Main-fulfilled Allshades orders with a 'created'
+waybill are committed, in the queue and scannable; Main reconcile has all 297 variants in sync (it subtracts them via
+`fulfilled_unpicked` / E). Proposals A (committed rule) and B (queue) were dropped as not needed. The real gap: 8
+showroom pieces on transfer 7da4263f — left out of the 5 Dec send (`arrival_not_counted`, dead variants), their +N reached
+Main through the PR #18 remap, so Shopify Main counts them. Decision C2: no Shopify change; it settles on return (no +1,
+reconcile stays in sync). **Code:** the `transfer_stock_not_removed` alert no longer tells a store where Main reconcile
+WRITES (`MainReconcileService.writesFor`) to lower Shopify by hand — reconcile counts those pieces at Main and would put a
+hand change back; it says it settles when the pieces return, or to contact support (EN + AR, `suggestedAction`
+`settles_on_return`); report-only stores keep the old wording. Test `TransferStockAlertWordingTest` (w1 write store,
+w2 excluded store; revert-checked). Not done: the Committed tooltip (needs a new per-variant count through VariantStock —
+not a few lines). PR #19 merged 2026-12-10. The 7da4263f alert stays open (option C, Marawan): resolved from the Alerts screen by the owner or Marawan after #19 is deployed — never by a prod insert as a merchant user. Committed tooltip dropped (ClickUp Product Backlog, low).
 **Deleted Shopify variants — 2026-12-10 status (handoff: `docs/handoff/deleted-variants-part-b.md`).**
 - **Part A deployed and applied** (PR #18, main 4659044c): applied on Allshades 2026-12-09 08:01. 174 pieces remapped
   dead → live (Crimson 40, White Cream 40, Grizzly 33, American Black 30, Polar White 25, Wide-Leg 6); every dead
@@ -12,10 +25,9 @@
 - **Step 0 (2026-12-10) — Shopify-fulfilled-but-unpacked orders:** committed stock, the packing queue and Main reconcile
   already handle them correctly (Allshades reconcile 14:20: 297 variants in sync). No change needed.
 - **The 8 showroom pieces on transfer 7da4263f:** decision **C2** — no Shopify change; it settles when the pieces come
-  back from the showroom. **C1 rejected.** The `transfer_stock_not_removed` alert for 7da4263f is still open — resolving
-  it is part of the C2 small PR.
-- **Next, in order:** (1) C2 small PR — resolve the 7da4263f alert, alert wording for write-mode reconcile stores,
-  optional Committed tooltip; (2) hs-sparkle dry run for its 3 twin pairs, apply only after approval; (3) build Part B.
+  back from the showroom. **C1 rejected.** The `transfer_stock_not_removed` alert for 7da4263f stays open until PR #19 is
+  deployed, then it is resolved from the Alerts screen.
+- **Next, in order:** (1) C2 small PR — DONE (PR #19); (2) hs-sparkle dry run for its 3 twin pairs, apply only after approval; (3) build Part B.
   Merchant decisions pending: Floe Wear (whole product deleted, ~298 pieces), Tirenti (no twin).
 
 **Free plan gate + 3-method keep picker (2026-12-10; V289; branch `feat/free-gate`, merged into main
