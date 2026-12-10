@@ -1013,7 +1013,8 @@ opened_at + delay); any non-free subscription state clears it ('paid'). `/me` wr
   `PlanHoldShopifySync.claim` applies; 0 while the plan-hold Shopify switch is off; cached 60 s, cleared on confirm /
   re-apply) — and N = 0 shows no bar; "See which" keeps the held count per variant (`held`, `shopifyDown`).
   `FreeGateHost` makes no call of its own: Layout's /me (setup / waiting) or any 423 fires `FREE_GATE_EVENT`.
-- Tests: FreeGateHttpAppUserTest (21, whole app as app_user), frontend freeGate.test.tsx, embeddedFreeGate.test.tsx.
+- Tests: FreeGateHttpAppUserTest (21, whole app as app_user), FreeGateSwitchOffHttpAppUserTest (switch off = inert: no
+  423, no /me key, no gate query or transaction, embedded unchanged), frontend freeGate.test.tsx, embeddedFreeGate.test.tsx.
 
 **Billing restyle (2026-12-07, no migration):**
 - /me `planUsage` (pieces only) is cached per tenant for 60 s (`traced.billing.plan-usage-cache-seconds`, TTL only);
