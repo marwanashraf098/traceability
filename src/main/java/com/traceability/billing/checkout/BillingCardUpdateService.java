@@ -76,6 +76,10 @@ public class BillingCardUpdateService {
     }
 
     public BillingCheckoutService.CheckoutResult start(UUID userId) {
+        // No-save-card fallback: a card check exists only to save a card — refused while Kashier can't save one.
+        if (provider.available() && !provider.config().saveCardEnabled()) {
+            throw new BillingException(BillingException.Code.CARD_UPDATE_UNAVAILABLE);
+        }
         UUID tenantId = TenantContext.require();
         String mode = provider.config().mode().name().toLowerCase(Locale.ROOT);
 

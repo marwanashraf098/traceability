@@ -4,6 +4,9 @@ import { AlertCircle } from 'lucide-react'
 import type { BillingPlan, BillingUsage } from '../../api'
 import { Badge, Button, cn } from '../../components/ui'
 
+/** Traced support on WhatsApp — the plan-change notes (changes off, upgrades soon). */
+export const SUPPORT_PHONE = '+20 122 165 0074'
+
 // Settings › Billing restyle (design "Traced — Settings › Billing restyle", boards Main / PastDue / Trial / Scheduled /
 // Mobile). Presentation pieces shared by BillingTab, PlanChangePanel, KeepPanel and PaymentHistory — no data, no rules:
 // every value comes from the caller.

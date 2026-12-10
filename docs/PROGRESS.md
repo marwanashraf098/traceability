@@ -4,6 +4,34 @@
 
 ## Current state
 
+**No-save-card fallback, Phase A + configurable paid start date (2026-12-10; NO migration; branch `feat/no-save-card`,
+NOT merged — waiting for Marawan's OK).** Kashier's live account can't save cards yet (tokenization not enabled), so
+live hosted sessions that ask to save one fail.
+- **Step 0 — `traced.billing.paid-start-date` (env `TRACED_BILLING_PAID_START_DATE`, default 2026-12-10).** Read by
+  `BillingLaunchConfig` (EnvironmentPostProcessor + bean; refuses a non-ISO date naming only the variable; logs
+  "Billing paid start date (existing merchants): …" at startup) into `BillingLaunch.paidPlansStart()` — every reader
+  derives from it: Entitlements rule 5, the trial-end job's 03:00 D+1 move, /me paidStartDay (date + deadline text),
+  `paidStartDate` = max(date, signup + 14), PaidPlansAnnouncement (+ new `launchDate` key the frontend uses for the
+  launch-day copy), admin subscriptions, the trial backfill. Set to 2026-12-14 → banner on 14 Dec, Free at 15 Dec
+  03:00 Cairo, nobody Free on 11 Dec (`PaidStartDateConfigHttpAppUserTest`).
+- **A1 — `traced.billing.kashier.save-card-enabled` (env `KASHIER_SAVE_CARD_ENABLED`, default true, logged at
+  startup with the mode).** False → `KashierClient.sessionBody` drops saveCard, retrieveSavedCard, interactionSource
+  and the agreement block; every other field unchanged (`KashierNoSaveCardSessionTest`).
+- **A2 —** switch off: a PAID session with no card is a normal first payment / recovery
+  (`BillingActivationService.settle`): activated, receipt without a card line, NO payment-method row, no card
+  replaced, no token deleted; reference, exact amount and PAID are still checked. Ledger `first_payment_succeeded` /
+  `recovery_payment_succeeded` carry `card_saved: false`, no `card_saved` row. A Change card check with no card stays
+  needs_review. Switch on: no-card PAID stays needs_review (unchanged).
+- **A3 —** GET /billing `noSavedCard` = `save_card_off` (switch off) | `no_card` (active / past_due, no active card in
+  the running mode); `cardUpdate` not sent and `pastDue.card` left out while off. Frontend: no Change card, no
+  saved-card Pay now, immediate-upgrade buttons disabled + "Upgrades will be available soon — contact us on WhatsApp
+  +20 122 165 0074" (EN + AR); Switch at renewal / Cancel unchanged. Backstops: POST /billing/card → 409
+  CARD_UPDATE_UNAVAILABLE and POST /billing/pay-now → 409 PAY_NOW_UNAVAILABLE while off; upgrade keeps NO_SAVED_CARD.
+  `SUPPORT_PHONE` moved to `billingUi.tsx` (BillingTab re-exports it).
+- **PHASE B IS REQUIRED BEFORE THE FIRST LIVE RENEWAL (10 Jan 2027 for a 10 Dec subscriber).** Today a no-card
+  renewal is skipped `no_payment_method` and the subscription stays ACTIVE forever (`BillingRenewalService`). Phase B:
+  a no-card renewal → past_due + Pay now (another card / hosted session), grace, owner wording. Not in this branch.
+
 **Live first checkout fix (2026-12-10; V288; branch `fix/live-first-checkout`, merged 2026-12-10).** Prod
 2026-12-09 23:58 Cairo, first LIVE checkout (tenant 9051048a, Plus monthly) → HTTP 500 "Incorrect result size: expected
 1, actual 0", a live first attempt left pending with no session. Root cause: `CustomerReferences.forTenant` is the same

@@ -156,7 +156,9 @@ public class BillingActivationService {
             List<String> fields = new ArrayList<>();
             if (!a.merchantOrderId().equals(p.merchantOrderId())) fields.add("merchant_order_id");
             if (p.amountMinor() == null || p.amountMinor() != a.amountMinor()) fields.add("amount");
-            if (p.credentials() == null) fields.add("card");
+            // No card back is normal ONLY while KASHIER_SAVE_CARD_ENABLED is false (the session didn't ask to save
+            // one) — for a first payment or a recovery. A Change card check always needs its card.
+            if (p.credentials() == null && (a.cardVerify() || provider.config().saveCardEnabled())) fields.add("card");
             if (!fields.isEmpty()) return review(a, fields, source);
             return a.cardVerify() ? updateCard(a, p, source) : a.recovery() ? recover(a, p, source) : activate(a, p, source);
         }
@@ -190,20 +192,23 @@ public class BillingActivationService {
                 markReview(a, List.of("already_subscribed"), source);
                 return Outcome.NEEDS_REVIEW;
             }
-            UUID pmId = UUID.randomUUID();
-            jdbc.update("UPDATE billing_payment_methods SET status = 'replaced' "
-                    + "WHERE tenant_id = ? AND mode = ? AND status = 'active'", a.tenantId(), a.mode());
+            // No card (KASHIER_SAVE_CARD_ENABLED=false): no payment-method row, no card replaced.
+            UUID pmId = p.credentials() == null ? null : UUID.randomUUID();
             String last4 = p.cardLast4() != null && p.cardLast4().matches("[0-9]{4}") ? p.cardLast4() : null;
             String brand = p.cardBrand() != null && p.cardBrand().length() <= 40 ? p.cardBrand() : null;
-            jdbc.update("""
-                    INSERT INTO billing_payment_methods
-                        (id, tenant_id, mode, card_token_encrypted, agreement_id_encrypted, last4, brand, kashier_session_id,
-                         exp_month, exp_year)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, pmId, a.tenantId(), a.mode(),
-                    cipher.encryptCardToken(a.tenantId(), pmId, a.mode(), p.credentials().cardToken()),
-                    cipher.encryptAgreementId(a.tenantId(), pmId, a.mode(), p.credentials().agreementId()),
-                    last4, brand, a.sessionId(), p.expMonth(), p.expYear());
+            if (pmId != null) {
+                jdbc.update("UPDATE billing_payment_methods SET status = 'replaced' "
+                        + "WHERE tenant_id = ? AND mode = ? AND status = 'active'", a.tenantId(), a.mode());
+                jdbc.update("""
+                        INSERT INTO billing_payment_methods
+                            (id, tenant_id, mode, card_token_encrypted, agreement_id_encrypted, last4, brand, kashier_session_id,
+                             exp_month, exp_year)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """, pmId, a.tenantId(), a.mode(),
+                        cipher.encryptCardToken(a.tenantId(), pmId, a.mode(), p.credentials().cardToken()),
+                        cipher.encryptAgreementId(a.tenantId(), pmId, a.mode(), p.credentials().agreementId()),
+                        last4, brand, a.sessionId(), p.expMonth(), p.expYear());
+            }
 
             OffsetDateTime start = jdbc.queryForObject("SELECT now()", OffsetDateTime.class).withOffsetSameInstant(ZoneOffset.UTC);
             // S5: the Cairo anchor calendar (BillingPeriods) — the same function every renewal uses.
@@ -234,14 +239,17 @@ public class BillingActivationService {
 
             ObjectNode paid = details(a, source);
             paid.put("period_id", periodId.toString());
-            paid.put("payment_method_id", pmId.toString());
+            if (pmId != null) paid.put("payment_method_id", pmId.toString());
+            else paid.put("card_saved", false);
             ledger(a.tenantId(), subId, "first_payment_succeeded", paid);
-            ObjectNode card = JSON.createObjectNode();
-            card.put("payment_method_id", pmId.toString());
-            card.put("mode", a.mode());
-            if (last4 != null) card.put("last4", last4);
-            if (brand != null) card.put("brand", brand);
-            ledger(a.tenantId(), subId, "card_saved", card);
+            if (pmId != null) {
+                ObjectNode card = JSON.createObjectNode();
+                card.put("payment_method_id", pmId.toString());
+                card.put("mode", a.mode());
+                if (last4 != null) card.put("last4", last4);
+                if (brand != null) card.put("brand", brand);
+                ledger(a.tenantId(), subId, "card_saved", card);
+            }
             ObjectNode sub = JSON.createObjectNode();
             sub.put("plan_code", a.planCode());
             sub.put("interval", a.interval());
@@ -301,24 +309,28 @@ public class BillingActivationService {
                 return Outcome.NEEDS_REVIEW;
             }
             UUID subId = (UUID) sub.get("id");
-            oldCard[0] = jdbc.queryForList("""
-                    UPDATE billing_payment_methods
-                       SET status = 'deleted', deleted_at = now(), kashier_delete_requested_at = now()
-                     WHERE tenant_id = ? AND mode = ? AND status = 'active'
-                    RETURNING id
-                    """, UUID.class, a.tenantId(), a.mode()).stream().findFirst().orElse(null);
-            UUID pmId = UUID.randomUUID();
+            // No card (KASHIER_SAVE_CARD_ENABLED=false): the period is paid, the saved card (if any) is left as it is —
+            // nothing replaced, no token deleted.
+            UUID pmId = p.credentials() == null ? null : UUID.randomUUID();
             String last4 = p.cardLast4() != null && p.cardLast4().matches("[0-9]{4}") ? p.cardLast4() : null;
             String brand = p.cardBrand() != null && p.cardBrand().length() <= 40 ? p.cardBrand() : null;
-            jdbc.update("""
-                    INSERT INTO billing_payment_methods
-                        (id, tenant_id, mode, card_token_encrypted, agreement_id_encrypted, last4, brand, kashier_session_id,
-                         exp_month, exp_year)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, pmId, a.tenantId(), a.mode(),
-                    cipher.encryptCardToken(a.tenantId(), pmId, a.mode(), p.credentials().cardToken()),
-                    cipher.encryptAgreementId(a.tenantId(), pmId, a.mode(), p.credentials().agreementId()),
-                    last4, brand, a.sessionId(), p.expMonth(), p.expYear());
+            if (pmId != null) {
+                oldCard[0] = jdbc.queryForList("""
+                        UPDATE billing_payment_methods
+                           SET status = 'deleted', deleted_at = now(), kashier_delete_requested_at = now()
+                         WHERE tenant_id = ? AND mode = ? AND status = 'active'
+                        RETURNING id
+                        """, UUID.class, a.tenantId(), a.mode()).stream().findFirst().orElse(null);
+                jdbc.update("""
+                        INSERT INTO billing_payment_methods
+                            (id, tenant_id, mode, card_token_encrypted, agreement_id_encrypted, last4, brand, kashier_session_id,
+                             exp_month, exp_year)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """, pmId, a.tenantId(), a.mode(),
+                        cipher.encryptCardToken(a.tenantId(), pmId, a.mode(), p.credentials().cardToken()),
+                        cipher.encryptAgreementId(a.tenantId(), pmId, a.mode(), p.credentials().agreementId()),
+                        last4, brand, a.sessionId(), p.expMonth(), p.expYear());
+            }
             jdbc.update("UPDATE billing_periods SET status = 'paid' WHERE id = ? AND status = 'open'", a.periodId());
             jdbc.update("""
                     UPDATE billing_charge_attempts
@@ -339,16 +351,19 @@ public class BillingActivationService {
 
             ObjectNode paid = details(a, source);
             paid.put("period_id", a.periodId().toString());
-            paid.put("payment_method_id", pmId.toString());
+            if (pmId != null) paid.put("payment_method_id", pmId.toString());
+            else paid.put("card_saved", false);
             paid.put("subscription_advanced", recovered);
             ledger(a.tenantId(), subId, "recovery_payment_succeeded", paid);
-            ObjectNode card = JSON.createObjectNode();
-            card.put("payment_method_id", pmId.toString());
-            card.put("mode", a.mode());
-            if (last4 != null) card.put("last4", last4);
-            if (brand != null) card.put("brand", brand);
-            if (oldCard[0] != null) card.put("replaced_payment_method_id", oldCard[0].toString());
-            ledger(a.tenantId(), subId, "card_saved", card);
+            if (pmId != null) {
+                ObjectNode card = JSON.createObjectNode();
+                card.put("payment_method_id", pmId.toString());
+                card.put("mode", a.mode());
+                if (last4 != null) card.put("last4", last4);
+                if (brand != null) card.put("brand", brand);
+                if (oldCard[0] != null) card.put("replaced_payment_method_id", oldCard[0].toString());
+                ledger(a.tenantId(), subId, "card_saved", card);
+            }
             ObjectNode r = details(a, source);
             r.put("period_id", a.periodId().toString());
             r.put("via", "another_card");

@@ -1,3 +1,4 @@
 org.springframework.boot.env.EnvironmentPostProcessor=\
   com.traceability.security.TracedEnvironmentPostProcessor,\
-  com.traceability.billing.kashier.KashierConfigPostProcessor
+  com.traceability.billing.kashier.KashierConfigPostProcessor,\
+  com.traceability.billing.BillingLaunchConfig

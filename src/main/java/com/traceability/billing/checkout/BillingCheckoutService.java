@@ -390,8 +390,10 @@ public class BillingCheckoutService {
                 : BillingRenewalService.declinedPeriod(jdbc, tenantId, (UUID) sub.get("id"), toOdt(sub.get("current_period_end")));
         out.put("reason", period == null ? "other" : "declined");
         if (period != null) out.put("amountMinor", period.get("amount_minor"));
-        jdbc.queryForList("SELECT brand, last4 FROM billing_payment_methods WHERE tenant_id = ? AND mode = ? "
-                + "AND status = 'active'", tenantId, sub.get("mode")).stream().findFirst().ifPresent(c -> {
+        // The saved card — what "Pay now with saved card" would charge; not offered while KASHIER_SAVE_CARD_ENABLED
+        // is false (Phase A fallback: no card is saved, the saved-card button is hidden).
+        if (saveCardEnabled()) jdbc.queryForList("SELECT brand, last4 FROM billing_payment_methods WHERE tenant_id = ? "
+                + "AND mode = ? AND status = 'active'", tenantId, sub.get("mode")).stream().findFirst().ifPresent(c -> {
                     Map<String, Object> card = new LinkedHashMap<>();
                     if (c.get("brand") != null) card.put("brand", c.get("brand"));
                     if (c.get("last4") != null) card.put("last4", c.get("last4"));
@@ -486,8 +488,13 @@ public class BillingCheckoutService {
             // The saved card (brand, last 4, expiry) — always for an active / past_due subscription (billing restyle
             // review, 2026-12-07); with the Change card switch on, also for any state (the dashed "no card" note).
             // `cardUpdate` (the Change card button) only while TRACED_BILLING_CARD_UPDATE_ENABLED is on.
+            // No-save-card fallback (Phase A, 2026-12-10): tells the screen to hide Change card, the saved-card Pay now
+            // and immediate upgrades — "save_card_off" while KASHIER_SAVE_CARD_ENABLED is false, "no_card" for a paid
+            // subscription with no active card in the running mode. Absent otherwise.
+            String noSavedCard = noSavedCardReason(tenantId, (String) sub.get("state"));
+            if (noSavedCard != null) out.put("noSavedCard", noSavedCard);
             if (cardUpdate != null) {
-                boolean enabled = cardUpdate.settings().enabled();
+                boolean enabled = cardUpdate.settings().enabled() && saveCardEnabled();
                 Object state = sub.get("state");
                 if (enabled || "active".equals(state) || "past_due".equals(state)) {
                     Map<String, Object> card = cardUpdate.card(tenantId);
@@ -497,6 +504,21 @@ public class BillingCheckoutService {
             }
             return out;
         });
+    }
+
+    /** KASHIER_SAVE_CARD_ENABLED — true when Kashier isn't configured (nothing to hide then). */
+    private boolean saveCardEnabled() {
+        return !provider.available() || provider.config().saveCardEnabled();
+    }
+
+    private String noSavedCardReason(UUID tenantId, String state) {
+        if (!provider.available()) return null;
+        if (!provider.config().saveCardEnabled()) return "save_card_off";
+        if (!"active".equals(state) && !"past_due".equals(state)) return null;
+        String mode = provider.config().mode().name().toLowerCase(Locale.ROOT);
+        boolean card = !jdbc.queryForList("SELECT 1 FROM billing_payment_methods WHERE tenant_id = ? AND mode = ? "
+                + "AND status = 'active' LIMIT 1", tenantId, mode).isEmpty();
+        return card ? null : "no_card";
     }
 
     /** The return page's poll: the tenant's newest first-payment attempt. */

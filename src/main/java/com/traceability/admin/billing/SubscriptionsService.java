@@ -45,7 +45,7 @@ import java.util.UUID;
  *   <li><b>Trials ending (7 days)</b> — trialing with trial_ends_at within the next 7 days.</li>
  *   <li><b>Paid start (7 days)</b> — {@link BillingLaunch#paidStartDate} of the signup is today … today + 7 (Cairo),
  *       merchants billing applies to (not exempt — demo / review); <b>billing day</b> — that date is
- *       {@link BillingLaunch#PAID_PLANS_START}.</li>
+ *       {@link BillingLaunch#paidPlansStart()}.</li>
  * </ul>
  * Merchants flagged Test account are listed (marked) but left out of every tile.
  */
@@ -98,7 +98,7 @@ public class SubscriptionsService {
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("asOf", now.toString());
             out.put("switches", settings.describe());
-            out.put("billingDay", BillingLaunch.PAID_PLANS_START.toString());
+            out.put("billingDay", BillingLaunch.paidPlansStart().toString());
             out.put("summary", summarize(entries, now));
             List<Map<String, Object>> list = new ArrayList<>();
             for (Entry e : entries) list.add(row(e, settings, now));
@@ -281,7 +281,7 @@ public class SubscriptionsService {
             if (!exempt && e.createdAt() != null) {
                 LocalDate start = BillingLaunch.paidStartDate(e.createdAt());
                 if (!start.isBefore(today) && !start.isAfter(today.plusDays(7))) paidStartSoon++;
-                if (start.equals(BillingLaunch.PAID_PLANS_START)) billingDay++;
+                if (start.equals(BillingLaunch.paidPlansStart())) billingDay++;
                 if (!start.isBefore(today)) paidByDate.merge(start.toString(), 1L, Long::sum);
             }
         }

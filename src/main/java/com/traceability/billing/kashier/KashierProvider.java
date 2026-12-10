@@ -19,6 +19,9 @@ public class KashierProvider {
         if (KashierConfigPostProcessor.billingCanBeOn(env)) {
             this.config = KashierConfig.from(env);
             this.client = new KashierClient(config);
+            org.slf4j.LoggerFactory.getLogger(KashierProvider.class).info(
+                    "Kashier mode={} save-card-enabled={}", config.mode().name().toLowerCase(java.util.Locale.ROOT),
+                    config.saveCardEnabled());
         } else {
             this.config = null;
             this.client = null;

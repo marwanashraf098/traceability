@@ -9,7 +9,7 @@ import { cn } from './ui'
 // user's own dismiss / "Got it"). The screen decides where: never on a scan / worker flow route, never in station
 // (tablet / kiosk) mode. No link to plans or checkout — nothing to do yet. Rendered by Layout.
 
-/** The paid start date's launch day — the bar / popup say "start on" instead of "start for your account on". */
+/** Fallback only (the server sends launchDate): the paid start date's launch day — the bar / popup say "start on" instead of "start for your account on". */
 export const PAID_PLANS_LAUNCH = '2026-12-10'
 
 // Routes the announcement never shows on: scanning, receiving, pick & pack, pickups scan, stock take, bazar POS and
@@ -56,7 +56,7 @@ export function PaidPlansBar({ me, onUpdate }: { me: Me | null; onUpdate: OnUpda
   if (!ann || !ann.showBar || hidden) return null
   const lang = i18n.language === 'ar' ? 'ar' : 'en'
   const date = formatPaidDate(ann.paidStartDate, lang)
-  const lead = ann.paidStartDate === PAID_PLANS_LAUNCH
+  const lead = ann.paidStartDate === (ann.launchDate ?? PAID_PLANS_LAUNCH)
     ? t('paidPlans.bar.launch', { date }) : t('paidPlans.bar.later', { date })
 
   function dismiss() {
@@ -126,7 +126,7 @@ export function PaidPlansPopup({ me, onUpdate }: { me: Me | null; onUpdate: OnUp
   const lang = i18n.language === 'ar' ? 'ar' : 'en'
   const date = formatPaidDate(ann.paidStartDate, lang)
   const shortDate = formatPaidDate(ann.paidStartDate, lang, false)
-  const introKey = ann.paidStartDate === PAID_PLANS_LAUNCH ? 'paidPlans.popup.introLaunch' : 'paidPlans.popup.introLater'
+  const introKey = ann.paidStartDate === (ann.launchDate ?? PAID_PLANS_LAUNCH) ? 'paidPlans.popup.introLaunch' : 'paidPlans.popup.introLater'
   const points = [t('paidPlans.popup.point1'), t('paidPlans.popup.point2'), t('paidPlans.popup.point3', { date: shortDate })]
 
   return (

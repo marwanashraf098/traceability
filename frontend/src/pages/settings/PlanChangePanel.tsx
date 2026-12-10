@@ -4,7 +4,7 @@ import { CalendarClock } from 'lucide-react'
 import { BillingPlan, PlanChangeQuote, PlanChangeStatus, ServerMessageError, cancelSubscription, getPlanChangeQuote,
   schedulePlanChange, undoScheduledChange, upgradePlan } from '../../api'
 import { Button, Modal } from '../../components/ui'
-import { BillingError, IntervalToggle, PAID, PlanCard, cairoDate, egp } from './billingUi'
+import { BillingError, IntervalToggle, PAID, PlanCard, SUPPORT_PHONE, cairoDate, egp } from './billingUi'
 
 // Kashier S7a — plan changes for an ACTIVE paid subscription (owner only; shown only while the server's plan-change
 // endpoints are on). Every amount and date the owner sees comes from the server's quote: an upgrade sends back the
@@ -156,7 +156,11 @@ export function PlanChangeBanner({ pc, children }: { pc: PlanChange; children?: 
 }
 
 /** The plan cards for an active subscription (Upgrade now / Switch at renewal / Current) + the rules note. */
-export default function PlanChangePanel({ pc, plans }: { pc: PlanChange; plans: BillingPlan[] }) {
+/**
+ * `upgradesOff` — the no-save-card fallback (GET /billing's noSavedCard): an immediate upgrade charges the saved card,
+ * so its button is disabled and a "contact us on WhatsApp" note shows. Switching at renewal and cancel still work.
+ */
+export default function PlanChangePanel({ pc, plans, upgradesOff = false }: { pc: PlanChange; plans: BillingPlan[]; upgradesOff?: boolean }) {
   const { t } = useTranslation()
   const { currentPlan, currentInterval } = pc
   const [interval, setBillingInterval] = useState<'month' | 'year'>(currentInterval === 'year' ? 'year' : 'month')
@@ -188,11 +192,18 @@ export default function PlanChangePanel({ pc, plans }: { pc: PlanChange; plans: 
                 variant: up ? 'primary' : 'secondary',
                 onClick: () => pc.open(p.code, p.interval),
                 loading: pc.busy === `quote-${p.code}-${p.interval}`,
-                disabled: pc.busy !== null,
+                disabled: pc.busy !== null || (up && upgradesOff),
               }} />
           )
         })}
       </div>
+      {upgradesOff && (
+        <p className="text-small text-primary/80 rounded-xl border border-line bg-surface-muted px-4 py-3"
+          data-testid="billing-upgrades-soon">
+          {t('settings.billing.change.upgradesSoon')}{' '}
+          <span dir="ltr" className="font-semibold whitespace-nowrap">{SUPPORT_PHONE}</span>
+        </p>
+      )}
       <p className="text-small text-muted" data-testid="billing-rules-note">{t('settings.billing.rulesNote')}</p>
       <Outcome pc={pc} at="plans" />
     </section>

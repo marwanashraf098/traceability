@@ -3068,7 +3068,8 @@
         },
         "error": "Your plan couldn't be changed. Nothing was charged — try again.",
         "cancelRow": "Cancel anytime. You keep {{plan}} until {{date}}, then move to Free. Nothing is deleted.",
-        "cancelRowNoDate": "Cancel anytime. You keep your plan until the end of the paid period, then move to Free. Nothing is deleted."
+        "cancelRowNoDate": "Cancel anytime. You keep your plan until the end of the paid period, then move to Free. Nothing is deleted.",
+        "upgradesSoon": "Upgrades will be available soon — contact us on WhatsApp"
       },
       "history": {
         "title": "Payment history",
