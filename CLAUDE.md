@@ -941,10 +941,10 @@ the ONE "03:00 Cairo on a date" helper (`BillingDowngrade.downgradeAt` uses it t
 (`trialEndsAt` = D 00:00). The announcement (`PaidPlansAnnouncement`) stops at D 00:00 (absent on D).
 `PaidStartDay` → /me `paidStartDay` {paidStartDate, deadline, deadlineText {en, ar}, canChoosePlan, showPopup}: owner /
 manager, `TRACED_BILLING_PAID_START_DAY_ENABLED` (default false — gates ONLY the key, never the 03:00 move), billing on
-(includedTenant + BillingRollout), no subscription row, now in [D 00:00, deadline). Popup once per user per Cairo day,
-recorded server-side in `paid_plans_announcement_state.popup_seen_at` (still written only by PaidPlansAnnouncement — the
-announcement popup reads it only before D, this one only on D, so the two never overlap); `POST /me/paid-start-day
-{action: popup_seen}`. Frontend bar priority: failed payment > paid-start day > plan limit > trial > announcement.
+(includedTenant + BillingRollout), no subscription row, now in [D 00:00, deadline). Popup on EVERY full page load (2026-12-10): `showPopup` is always
+true; Later / OK / Esc close it until the next page load (module memory in `PaidStartDay.tsx` — never storage or the
+server, so in-app navigation never reopens it); `POST /me/paid-start-day {action: popup_seen}` is kept for old
+frontends, validated, and records nothing (`popup_seen_at` is the announcement popup's only). Frontend bar priority: failed payment > paid-start day > plan limit > trial > announcement.
 Tests: PaidStartDayTest, PaidStartDayHttpAppUserTest, frontend paidStartDay.test.tsx.
 
 **Change card (V285, 2026-12-07; `TRACED_BILLING_CARD_UPDATE_ENABLED`, default false):** a card change is an EGP 1

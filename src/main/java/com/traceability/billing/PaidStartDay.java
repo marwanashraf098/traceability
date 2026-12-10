@@ -29,7 +29,8 @@ import java.util.UUID;
  * deadline). The switch gates only this key — the 03:00 move itself (Entitlements rule 5, the trial-end job) is the rule.
  *
  * <p>Value: {paidStartDate, deadline (ISO instant), deadlineText {en, ar}, canChoosePlan (owner), showPopup}. The popup
- * is "seen" server-side, per user, per Cairo day (PaidPlansAnnouncement's popup_seen_at — see there).
+ * shows on EVERY full page load for an owner / manager (2026-12-10): showPopup is always true on the day; closing it
+ * hides it only until the next page load (the frontend keeps that in memory). Nothing is recorded server-side.
  */
 @Component
 public class PaidStartDay {
@@ -76,9 +77,6 @@ public class PaidStartDay {
         if (date == null) return null;
         Instant now = clock.instant();
         Instant deadline = BillingLaunch.paidStartDeadline(date);
-        Instant seen = announcement.popupSeenAt(tenantId, userId);
-        boolean seenToday = seen != null
-            && seen.atZone(BillingLaunch.CAIRO).toLocalDate().equals(BillingLaunch.today(clock));
         Map<String, Object> text = new LinkedHashMap<>();
         text.put("en", deadlineText(deadline, now, "en"));
         text.put("ar", deadlineText(deadline, now, "ar"));
@@ -87,13 +85,14 @@ public class PaidStartDay {
         out.put("deadline", deadline.toString());
         out.put("deadlineText", text);
         out.put("canChoosePlan", owner);
-        out.put("showPopup", !seenToday);
+        out.put("showPopup", true);   // every page load (2026-12-10) — never "seen" server-side
         return out;
     }
 
     /**
-     * POST /me/paid-start-day {action: popup_seen}: the caller closed today's popup. 400 for any other body, 403 for a
-     * worker, 404 while the tenant isn't in its paid start day (or the switch is off).
+     * POST /me/paid-start-day {action: popup_seen}: kept for frontends loaded before 2026-12-10 — validated, records
+     * NOTHING (the popup shows on every page load). 400 for any other body, 403 for a worker, 404 while the tenant
+     * isn't in its paid start day (or the switch is off).
      */
     @Transactional
     public Map<String, Object> record(UUID userId, String role, Map<String, Object> body) {
@@ -103,7 +102,6 @@ public class PaidStartDay {
         }
         if (!"owner".equals(role) && !"manager".equals(role)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         if (activeDate(tenantId) == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        announcement.recordPaidStartDayPopupSeen(tenantId, userId, clock.instant());   // the same clock as "today"
         return forMe(tenantId, userId, role);
     }
 

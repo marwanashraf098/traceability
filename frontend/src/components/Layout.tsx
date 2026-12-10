@@ -159,8 +159,6 @@ export default function Layout({ children }: { children: ReactNode }) {
     setMe(m => (m ? { ...m, paidPlansAnnouncement: next } : m))
   const onBillingTrialUpdate = (next: NonNullable<Me['billingTrial']>) =>
     setMe(m => (m ? { ...m, billingTrial: next } : m))
-  const onPaidStartDayUpdate = (next: NonNullable<Me['paidStartDay']>) =>
-    setMe(m => (m ? { ...m, paidStartDay: next } : m))
   const billingBar = billingBarFor(me)
 
   const notOpened = ownerOrManager && setupShown && me?.uiState
@@ -315,7 +313,7 @@ export default function Layout({ children }: { children: ReactNode }) {
         {/* Paid plans login popup — owner / manager, once per user (server-side record). */}
         {paidPlansHere && <PaidPlansPopup me={me} onUpdate={onPaidPlansUpdate} />}
         {/* Paid-start day popup — owner / manager, once per user per Cairo day (server-side record). */}
-        {paidPlansHere && <PaidStartDayPopup me={me} onUpdate={onPaidStartDayUpdate} />}
+        {paidPlansHere && <PaidStartDayPopup me={me} />}
         {/* Bazar U1b — phone: back to the sell screen left earlier in this tab (session storage only, no fetch). */}
         <BackToSellingBar />
       </div>
