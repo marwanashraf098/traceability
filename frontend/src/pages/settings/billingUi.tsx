@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
 import { AlertCircle } from 'lucide-react'
 import type { BillingPlan, BillingUsage } from '../../api'
-import { Badge, Button, cn } from '../../components/ui'
+import { Badge, Button, Modal, cn } from '../../components/ui'
 
 /** Traced support on WhatsApp — the plan-change notes (changes off, upgrades soon). */
 export const SUPPORT_PHONE = '+20 122 165 0074'
@@ -67,10 +68,112 @@ export function IntervalToggle({ value, onChange, className }: {
   )
 }
 
+// ── Plan fit (paid plan gate, 2026-12-10) ───────────────────────────────────
+
+export type FitDim = 'users' | 'locations' | 'pieces'
+type Limits = { pieces: number | null; users: number | null; locations: number | null }
+/** What the store has today (GET /billing usage, or the gate's counts). */
+export type StoreCounts = Record<FitDim, number>
+
+/** The limits a plan misses for this store, with what the store has (empty = it fits). */
+export function planMisses(limits: Limits, counts: StoreCounts): { dim: FitDim; used: number }[] {
+  return (['users', 'locations', 'pieces'] as const)
+    .filter(d => limits[d] != null && counts[d] > (limits[d] as number))
+    .map(d => ({ dim: d, used: counts[d] }))
+}
+
+/** The smallest paid plan (Plus < Pro < Max) that fits; null when none does. */
+export function smallestFitting<P extends { code: string; limits: Limits }>(plans: P[], counts: StoreCounts): P | null {
+  const sorted = [...plans].filter(p => PAID.includes(p.code as BillingPlan['code']))
+    .sort((a, b) => PAID.indexOf(a.code as BillingPlan['code']) - PAID.indexOf(b.code as BillingPlan['code']))
+  return sorted.find(p => planMisses(p.limits, counts).length === 0) ?? null
+}
+
+/** GET /billing usage → the store's counts (null when there's no usage block). */
+export function countsFromUsage(usage?: BillingUsage | null): StoreCounts | null {
+  if (!usage) return null
+  return { users: usage.users.used, locations: usage.locations.used, pieces: usage.pieces.used }
+}
+
+/** "3 users, 2 locations" — only the limits a plan misses. */
+export function missesText(misses: { dim: FitDim; used: number }[], t: TFunction) {
+  return misses.map(m => t(`settings.billing.fit.have.${m.dim}`, { count: m.used })).join(t('settings.billing.fit.sep'))
+}
+
+/** "1,000 pieces, 2 users and 1 location" — a plan's limits for the confirm dialog. */
+export function limitsText(limits: Limits, t: TFunction) {
+  return t('settings.billing.fit.limits', {
+    users: limits.users == null ? t('settings.billing.fit.unlimited') : limits.users,
+    locations: limits.locations == null ? t('settings.billing.fit.unlimited') : limits.locations,
+    pieces: limits.pieces == null ? t('settings.billing.fit.unlimited') : limits.pieces,
+  })
+}
+
+/** A plan card's fit line: "Fits your store" (the smallest fitting plan) or "Doesn't fit your store — you have …". */
+export function FitNote({ plan, counts, smallest, testId }: {
+  plan: { code: string; limits: Limits }
+  counts: StoreCounts | null
+  smallest: string | null
+  testId: string
+}) {
+  const { t } = useTranslation()
+  if (!counts) return null
+  const misses = planMisses(plan.limits, counts)
+  if (misses.length > 0) {
+    return (
+      <p className="text-caption text-danger font-medium" data-testid={`${testId}-nofit`}>
+        {t('settings.billing.fit.doesntFit', { have: missesText(misses, t) })}
+      </p>
+    )
+  }
+  if (plan.code === smallest) return <span data-testid={`${testId}-fits`}><Badge tone="success" label={t('settings.billing.fit.fits')} /></span>
+  return null
+}
+
+/**
+ * Choosing a plan that doesn't fit: "<Plan> allows <limits>. After paying you'll choose what to keep; the rest is
+ * put aside." → "Choose <fitting plan> instead" (when one fits) / "Continue with <Plan>".
+ */
+export function FitConfirmDialog<P extends { code: string; limits: Limits }>({ plan, fitting, onFitting, onContinue, onClose }: {
+  plan: P
+  fitting: P | null
+  onFitting: (p: P) => void
+  onContinue: (p: P) => void
+  onClose: () => void
+}) {
+  const { t } = useTranslation()
+  const name = (c: string) => t(`settings.billing.plans.${c}`, { defaultValue: c })
+  return (
+    <Modal title={t('settings.billing.fit.dialogTitle', { plan: name(plan.code) })} onClose={onClose}>
+      <div className="flex flex-col gap-4" data-testid="plan-fit-confirm">
+        <p className="text-small text-primary">
+          {t('settings.billing.fit.dialogBody', { plan: name(plan.code), limits: limitsText(plan.limits, t) })}
+        </p>
+        <div className="flex flex-wrap justify-end gap-2">
+          {fitting && (
+            <span data-testid="plan-fit-choose-fitting">
+              <Button variant="primary" onClick={() => onFitting(fitting)}>
+                {t('settings.billing.fit.chooseInstead', { plan: name(fitting.code) })}
+              </Button>
+            </span>
+          )}
+          <span data-testid="plan-fit-continue">
+            <Button variant="secondary" onClick={() => onContinue(plan)}>
+              {t('settings.billing.fit.continueWith', { plan: name(plan.code) })}
+            </Button>
+          </span>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
 /** One paid plan. `marker`: the outlined "Your plan" / "On trial now" card; `action`: its button (or "Current"). */
-export function PlanCard({ plan, marker, action, testId }: {
+export function PlanCard({ plan, marker, action, testId, fit }: {
   plan: BillingPlan
   marker?: string
+  /** Paid plan gate: the store's counts + the smallest fitting plan → "Fits your store" / "Doesn't fit…". */
+  fit?: { counts: StoreCounts | null; smallest: string | null }
   action: { label: string; variant?: 'primary' | 'secondary'; onClick?: () => void; loading?: boolean; disabled?: boolean } | 'current'
   testId: string
 }) {
@@ -99,6 +202,7 @@ export function PlanCard({ plan, marker, action, testId }: {
           <span className="text-small text-muted"> / {t(`settings.billing.per.${plan.interval}`)}</span>
         </p>
       </div>
+      {fit && <FitNote plan={plan} counts={fit.counts} smallest={fit.smallest} testId={testId} />}
       <ul className="flex-1 flex flex-col gap-2 text-small text-primary/80 max-sm:hidden">
         {features.map(f => <li key={f}>{f}</li>)}
       </ul>

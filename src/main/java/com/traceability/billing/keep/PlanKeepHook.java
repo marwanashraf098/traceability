@@ -26,10 +26,12 @@ public class PlanKeepHook {
     private final PlanKeep keep;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate nested;
+    private final PaidPlanFit fit;
 
-    public PlanKeepHook(PlanKeep keep, JdbcTemplate jdbc, PlatformTransactionManager txm) {
+    public PlanKeepHook(PlanKeep keep, JdbcTemplate jdbc, PlatformTransactionManager txm, PaidPlanFit fit) {
         this.keep = keep;
         this.jdbc = jdbc;
+        this.fit = fit;
         this.nested = new TransactionTemplate(txm);
         this.nested.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
     }
@@ -46,10 +48,21 @@ public class PlanKeepHook {
         run(tenantId, trigger, key, () -> keep.settle(tenantId, trigger, key, protectedOwner));
     }
 
-    /** The subscription moved to a higher plan (or a first paid plan) in this transaction: restore. */
+    /**
+     * The subscription moved to a higher plan (or a first paid plan) in this transaction: restore — then, paid plan
+     * gate (2026-12-10), mark keep-required when the store still doesn't fit the plan it activated ({@link PaidPlanFit};
+     * its own savepoint, never blocks the payment).
+     */
     public void upgraded(UUID tenantId) {
         String key = PlanKeep.TRIGGER_UPGRADE + ":" + UUID.randomUUID();
         run(tenantId, PlanKeep.TRIGGER_UPGRADE, key, () -> keep.settle(tenantId, PlanKeep.TRIGGER_UPGRADE, key, null));
+        if (fit == null) return;
+        try {
+            nested.executeWithoutResult(s -> fit.afterActivation(tenantId));
+        } catch (RuntimeException e) {
+            log.warn("paid plan gate: fit check failed (payment kept) tenant={} error={}", tenantId,
+                e.getClass().getSimpleName());
+        }
     }
 
     /** S6a moved a past_due subscription to Free in this transaction: the keep step is due 7 days later. */

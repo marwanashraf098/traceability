@@ -1032,6 +1032,37 @@ opened_at + delay); any non-free subscription state clears it ('paid'). `/me` wr
 - Tests: FreeGateHttpAppUserTest (21, whole app as app_user), FreeGateSwitchOffHttpAppUserTest (switch off = inert: no
   423, no /me key, no gate query or transaction, embedded unchanged), frontend freeGate.test.tsx, embeddedFreeGate.test.tsx.
 
+**Paid plan gate (V290, 2026-12-10) — the Free gate extended to a paid plan that doesn't fit; same switch
+(`TRACED_BILLING_FREE_GATE_ENABLED`), same delay.** `billing.keep.PaidPlanFit` is THE fit check: run by
+`PlanKeepHook.upgraded` after the restore (its own savepoint, never blocks a payment) on every first payment / upgrade
+— when usage (users, locations, pieces, `PlanUsage`) is over the activated paid plan's limits, the subscription is
+marked `keep_required_at / keep_required_source 'activation'` (`BillingSubscriptionWriter.markKeepRequired`) + ledger
+`keep_required` (details: plan, counts, limits). Marked whatever the switch says (turning the switch on later gates
+stores that activated a too-small plan after V290). Never Max, never an exempt / demo / review tenant (guarded twice:
+the check and `Entitlements.forPlan`), never a store over its paid limits BEFORE V290 (no mark — MAVIS). Every writer
+plan change (activateFirstPaid, applyUpgrade, applyIntervalUpgrade, switchToPeriodPlan, endAtPeriodEnd, moveToFree,
+closeToFree) clears the mark; PaidPlanFit re-marks with a new time → a new gate. Ops:
+`POST /api/v1/ops/billing/tenants/{id}/keep-required {keepRequired, apply}` (X-Ops-Secret, dry run unless apply, ledger
+`keep_required` / `keep_required_cleared` actor ops; 409 `NOT_ON_A_GATED_PAID_PLAN` for Max / no paid plan).
+- **Gate:** `FreeGates.current` — active / past_due + marked + not Max + Entitlements source `subscription` → the paid
+  gate (`billing_free_gates.plan_code` plus | pro, plan_interval / plan_version; free_since = keep_required_at; key =
+  that + plan); opened only while over that plan's limits; hide_at = default_at = opened + delay. `gateLimits` replaces
+  the Free limits everywhere (gated, /me, confirm, re-apply, default, the picker's target). Unmarked by ops → cleared
+  'unmarked'; back within limits / plan changed → 'plan_changed'; a non-gated plan → 'paid'. Keep runs `plan_gate:<plan>:…`
+  (trigger stays free_gate — the hide-time Shopify claim and the arrival hook are unchanged).
+- **Steps:** users — the plan allows > 1 → `PUT /free-gate/users {userIds}` (owner always kept, ≤ limit, stored in
+  `kept_user_ids`, default = PlanKeep's ranking); locations — > 1 → `PUT /free-gate/locations {locationIds}` (main always,
+  ≤ limit, `kept_location_ids`); pieces — candidates at every kept location (`KeepPieceRules.keptLocations`), room = the
+  plan's limit − always kept. `PlanKeep.applyGate` has a set-of-users / set-of-locations overload (the Free gate calls it
+  with one of each).
+- **Owner screen** ("Choose what to keep on <Plan>"): skip panel = WhatsApp +20 122 165 0074 unless
+  `upgradesAvailable` (plan changes on, not dry run, save card on, an active saved card), then the smallest fitting
+  plan above the gated one through the existing quote + `POST /billing/upgrade`.
+- **Plans screens** (Settings › Billing subscribe + Change plan, the gate's plan list): `billingUi.FitNote` — "Doesn't
+  fit your store — you have <only the missed limits>" / "Fits your store" on the smallest fitting plan; a plan that
+  doesn't fit asks first (`FitConfirmDialog`: Choose <fitting> instead / Continue with <Plan>).
+- Tests: PaidPlanGateHttpAppUserTest (11, whole app as app_user), frontend paidPlanGate.test.tsx.
+
 **Billing restyle (2026-12-07, no migration):**
 - /me `planUsage` (pieces only) is cached per tenant for 60 s (`traced.billing.plan-usage-cache-seconds`, TTL only);
   the over-limit notice (`planLimitNotice`) never reads that cache — it always counts fresh.

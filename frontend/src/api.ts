@@ -6074,11 +6074,20 @@ export interface FreeGateOwnerView {
   defaultAt: string
   counts: { users: number; locations: number; pieces: number }
   freeLimits: { users: number | null; locations: number | null; pieces: number | null }
+  /** Paid plan gate (2026-12-10): the plan the gate keeps the store within — 'free', or the paid plan it activated. */
+  planCode?: string
+  planInterval?: 'month' | 'year'
+  /** The gate's limits (= freeLimits; named for both gates). */
+  limits?: { users: number | null; locations: number | null; pieces: number | null }
+  /** Paid gate only: an immediate upgrade can be bought now (else the skip panel shows WhatsApp). */
+  upgradesAvailable?: boolean
+  canPickUsers?: boolean
+  canPickLocations?: boolean
   plans: FreeGatePlan[]
   recommendedPlan: string | null
-  users: { id: string; name: string; role: 'owner' | 'manager' | 'worker'; keeps: boolean }[]
+  users: { id: string; name: string; role: 'owner' | 'manager' | 'worker'; keeps: boolean; you?: boolean }[]
   locations: { id: string; name: string; pieces: number; main: boolean; kept: boolean; blockers?: PlanBlocker[] }[]
-  confirm: { keptLocation: string | null; sellableKept: number; alwaysKept: number; total: number
+  confirm: { keptLocation: string | null; keptLocations?: string[]; keptUsers?: string[]; sellableKept: number; alwaysKept: number; total: number
              limit: number | null; signedOut: number; archived: number; held: number; fits: boolean
              /** What Traced does by itself at confirm (cancel transfers, end bazars, …). */
              actions?: { kind: PlanBlocker['kind']; textEn: string; textAr: string }[] }
@@ -6104,6 +6113,14 @@ async function gateCall<T>(path: string, method = 'GET', body?: unknown): Promis
 
 export function getFreeGate() { return gateCall<FreeGateView>('/free-gate') }
 export function saveFreeGateStep(step: number) { return gateCall<{ step: number }>('/free-gate/step', 'PUT', { step }) }
+/** Paid plan gate step 1: users to keep (the owner always is). */
+export function saveFreeGateUsers(userIds: string[]) {
+  return gateCall<{ userIds: string[] }>('/free-gate/users', 'PUT', { userIds })
+}
+/** Paid plan gate step 2: locations to keep (the main warehouse always is). */
+export function saveFreeGateLocations(locationIds: string[]) {
+  return gateCall<{ locationIds: string[] }>('/free-gate/locations', 'PUT', { locationIds })
+}
 export function confirmFreeGate(acknowledged: boolean) {
   return gateCall<{ held: number; hideAt: string; shopifyNow: boolean }>('/free-gate/confirm', 'POST', { acknowledged })
 }

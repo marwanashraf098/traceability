@@ -52,17 +52,28 @@ public class FreeGateController {
 
     private Map<String, Object> ownerView(UUID tenantId, UUID ownerId, Map<String, Object> me) {
         Map<String, Object> out = new LinkedHashMap<>(me);
-        Entitlements.Limits free = gates.freeLimits(tenantId);
+        FreeGates.Gate g = gates.current(tenantId);
+        // Paid plan gate (2026-12-10): the limits of the plan the gate keeps the store within (Free, or the paid plan
+        // it activated). `freeLimits` stays the same object for older screens.
+        Entitlements.Limits free = gates.gateLimits(tenantId, g);
         Map<String, Object> lim = new LinkedHashMap<>();
         lim.put("users", free.users());
         lim.put("locations", free.locations());
         lim.put("pieces", free.pieces());
         out.put("freeLimits", lim);
+        out.put("limits", lim);
+        out.put("planCode", g == null ? "free" : g.planCode());
+        if (g != null && g.paid()) out.put("planInterval", g.planInterval());
         FreeGates.Counts c = gates.counts(tenantId);
-        List<Map<String, Object>> plans = gates.plans(c);
+        List<Map<String, Object>> plans = gates.plansFor(g, c);
         out.put("plans", plans);
         Map<String, Object> rec = gates.recommended(plans);
         out.put("recommendedPlan", rec == null ? null : rec.get("code"));
+        if (g != null && g.paid()) out.put("upgradesAvailable", gates.upgradesAvailable(tenantId));
+        java.util.Set<UUID> keptUsers = gates.keptUsers(tenantId, g, ownerId);
+        java.util.Set<UUID> keptLocations = KeepPieceRules.keptLocations(jdbc, tenantId);
+        out.put("canPickUsers", gates.canPickUsers(tenantId, g));
+        out.put("canPickLocations", gates.canPickLocations(tenantId, g));
 
         List<Map<String, Object>> users = new ArrayList<>();
         for (Map<String, Object> u : jdbc.queryForList("SELECT id, name, role FROM users WHERE tenant_id = ? AND active "
@@ -71,7 +82,8 @@ public class FreeGateController {
             m.put("id", u.get("id").toString());
             m.put("name", u.get("name"));
             m.put("role", u.get("role"));
-            m.put("keeps", ownerId.equals(u.get("id")));
+            m.put("keeps", keptUsers.contains((UUID) u.get("id")));
+            m.put("you", ownerId.equals(u.get("id")));
             users.add(m);
         }
         out.put("users", users);
@@ -91,9 +103,9 @@ public class FreeGateController {
             m.put("name", l.get("name"));
             m.put("pieces", ((Number) l.get("pieces")).longValue());
             m.put("main", Boolean.TRUE.equals(l.get("is_fulfillment")));
-            m.put("kept", id.equals(kept));
+            m.put("kept", keptLocations.contains(id));
             // 2026-12-10: never blocks — a busy location is archived at confirm; its blockers say what Traced does.
-            if (!id.equals(kept)) {
+            if (!keptLocations.contains(id)) {
                 List<Map<String, Object>> bl = new ArrayList<>();
                 for (LocationBlockers.Blocker b : LocationBlockers.find(jdbc, tenantId, id)) bl.add(LocationBlockers.json(b));
                 if (!bl.isEmpty()) m.put("blockers", bl);
@@ -105,16 +117,20 @@ public class FreeGateController {
 
         long pieceLimit = free.pieces() == null ? Long.MAX_VALUE : free.pieces();
         KeepPieceRules.Plan plan = KeepPieceRules.plan(jdbc, tenantId, pieceLimit);
-        long elsewhere = KeepPieceRules.availableElsewhere(jdbc, tenantId, kept).size();
+        long elsewhere = KeepPieceRules.availableElsewhere(jdbc, tenantId, keptLocations).size();
         Map<String, Object> confirm = new LinkedHashMap<>();
         confirm.put("keptLocation", locations.stream().filter(m -> Boolean.TRUE.equals(m.get("kept")))
             .map(m -> m.get("name")).findFirst().orElse(null));
+        confirm.put("keptLocations", locations.stream().filter(m -> Boolean.TRUE.equals(m.get("kept")))
+            .map(m -> m.get("name")).toList());
+        confirm.put("keptUsers", users.stream().filter(m -> Boolean.TRUE.equals(m.get("keeps")))
+            .map(m -> m.get("name")).toList());
         confirm.put("sellableKept", plan.kept().size());
         confirm.put("alwaysKept", plan.alwaysKept());
         confirm.put("total", plan.kept().size() + plan.alwaysKept());
         confirm.put("limit", free.pieces());
-        confirm.put("signedOut", Math.max(0, users.size() - 1));
-        confirm.put("archived", Math.max(0, locations.size() - 1));
+        confirm.put("signedOut", Math.max(0, users.size() - keptUsers.size()));
+        confirm.put("archived", others.size());
         confirm.put("held", plan.aside().size() + elsewhere);
         confirm.put("fits", plan.fits());
         confirm.put("actions", LocationBlockers.actions(jdbc, tenantId, others));
@@ -131,6 +147,30 @@ public class FreeGateController {
         UUID tenantId = TenantContext.require();
         gates.tx().executeWithoutResult(s -> gates.saveStep(tenantId, body == null || body.step() == null ? 0 : body.step()));
         return Map.of("step", body.step());
+    }
+
+    public record UsersBody(List<UUID> userIds) {}
+
+    /** Paid plan gate step 1 (plans with more than one user): which users stay; the owner always does. */
+    @PutMapping("/users")
+    @PreAuthorize("hasRole('OWNER')")
+    public Map<String, Object> users(@RequestBody UsersBody body, @AuthenticationPrincipal CustomUserDetails principal) {
+        UUID tenantId = TenantContext.require();
+        List<UUID> kept = gates.tx().execute(s -> gates.saveUsers(tenantId, principal.userId(),
+            body == null ? null : body.userIds()));
+        return Map.of("userIds", kept.stream().map(UUID::toString).toList());
+    }
+
+    public record LocationsBody(List<UUID> locationIds) {}
+
+    /** Paid plan gate step 2 (plans with more than one location): which locations stay; the main warehouse always. */
+    @PutMapping("/locations")
+    @PreAuthorize("hasRole('OWNER')")
+    public Map<String, Object> locations(@RequestBody LocationsBody body) {
+        UUID tenantId = TenantContext.require();
+        List<UUID> kept = gates.tx().execute(s -> gates.saveLocations(tenantId,
+            body == null ? null : body.locationIds()));
+        return Map.of("locationIds", kept.stream().map(UUID::toString).toList());
     }
 
     public record ConfirmBody(Boolean acknowledged) {}

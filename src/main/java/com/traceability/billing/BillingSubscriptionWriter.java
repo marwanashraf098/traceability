@@ -51,7 +51,7 @@ public final class BillingSubscriptionWriter {
                                              ELSE billing_subscriptions.trial_ended_at END,
                        trial_end_reason = CASE WHEN billing_subscriptions.state = 'trialing' THEN 'paid'
                                                ELSE billing_subscriptions.trial_end_reason END,
-                       updated_at = now()
+                       keep_required_at = NULL, keep_required_source = NULL, updated_at = now()
                  WHERE billing_subscriptions.state IN ('free', 'trialing')
                 RETURNING id
                 """, UUID.class, tenantId, plan.code(), plan.interval(), plan.version(), mode, periodStart, periodEnd,
@@ -139,7 +139,8 @@ public final class BillingSubscriptionWriter {
                    SET plan_code = ?, interval = ?, plan_version = ?,
                        cancel_at_period_end = false, cancel_requested_at = NULL, cancel_requested_by = NULL,
                        cancel_source = NULL, scheduled_plan_code = NULL, scheduled_interval = NULL,
-                       scheduled_plan_version = NULL, scheduled_at = NULL, scheduled_by = NULL, updated_at = now()
+                       scheduled_plan_version = NULL, scheduled_at = NULL, scheduled_by = NULL,
+                       keep_required_at = NULL, keep_required_source = NULL, updated_at = now()
                  WHERE id = ? AND tenant_id = ? AND state = 'active' AND plan_code = ? AND interval = ?
                    AND plan_version = ? AND current_period_end = ?
                 """, to.code(), to.interval(), to.version(), subscriptionId, tenantId, from.code(), from.interval(),
@@ -161,7 +162,8 @@ public final class BillingSubscriptionWriter {
                        current_period_end = ?,
                        cancel_at_period_end = false, cancel_requested_at = NULL, cancel_requested_by = NULL,
                        cancel_source = NULL, scheduled_plan_code = NULL, scheduled_interval = NULL,
-                       scheduled_plan_version = NULL, scheduled_at = NULL, scheduled_by = NULL, updated_at = now()
+                       scheduled_plan_version = NULL, scheduled_at = NULL, scheduled_by = NULL,
+                       keep_required_at = NULL, keep_required_source = NULL, updated_at = now()
                  WHERE id = ? AND tenant_id = ? AND state = 'active' AND plan_code = ? AND interval = ?
                    AND plan_version = ? AND current_period_end = ?
                 """, to.code(), to.interval(), to.version(), newStart, newStart, newEnd, subscriptionId, tenantId,
@@ -231,7 +233,7 @@ public final class BillingSubscriptionWriter {
                        mode = NULL, current_period_start = NULL, current_period_end = NULL, trial_ends_at = NULL,
                        cancel_at_period_end = false, scheduled_plan_code = NULL, scheduled_interval = NULL,
                        scheduled_plan_version = NULL, scheduled_at = NULL, scheduled_by = NULL,
-                       downgraded_at = now(), updated_at = now()
+                       downgraded_at = now(), keep_required_at = NULL, keep_required_source = NULL, updated_at = now()
                  WHERE id = ? AND tenant_id = ? AND state = 'active' AND cancel_at_period_end
                    AND current_period_end = ? AND current_period_end <= now()
                 """, subscriptionId, tenantId, expectedEnd) == 1;
@@ -251,7 +253,8 @@ public final class BillingSubscriptionWriter {
                    SET plan_code = p.plan_code, interval = p.interval, plan_version = p.plan_version,
                        anchor_at = CASE WHEN p.interval <> s.interval THEN p.period_start ELSE s.anchor_at END,
                        scheduled_plan_code = NULL, scheduled_interval = NULL, scheduled_plan_version = NULL,
-                       scheduled_at = NULL, scheduled_by = NULL, updated_at = now()
+                       scheduled_at = NULL, scheduled_by = NULL,
+                       keep_required_at = NULL, keep_required_source = NULL, updated_at = now()
                   FROM billing_periods p
                  WHERE s.id = ? AND s.tenant_id = ? AND s.state = 'active'
                    AND p.subscription_id = s.id AND p.tenant_id = s.tenant_id AND p.period_start = ?
@@ -277,7 +280,7 @@ public final class BillingSubscriptionWriter {
                        scheduled_plan_version = NULL, scheduled_at = NULL, scheduled_by = NULL, past_due_since = NULL,
                        trial_ended_at = CASE WHEN state = 'trialing' THEN now() ELSE trial_ended_at END,
                        trial_end_reason = CASE WHEN state = 'trialing' THEN 'closed' ELSE trial_end_reason END,
-                       downgraded_at = now(), updated_at = now()
+                       downgraded_at = now(), keep_required_at = NULL, keep_required_source = NULL, updated_at = now()
                  WHERE id = ? AND tenant_id = ? AND state IN ('trialing', 'active', 'past_due')
                 """, subscriptionId, tenantId) == 1;
     }
@@ -298,7 +301,8 @@ public final class BillingSubscriptionWriter {
                        mode = NULL, current_period_start = NULL, current_period_end = NULL, trial_ends_at = NULL,
                        cancel_at_period_end = false, scheduled_plan_code = NULL, scheduled_interval = NULL,
                        scheduled_plan_version = NULL, scheduled_at = NULL, scheduled_by = NULL,
-                       past_due_since = NULL, downgraded_at = now(), updated_at = now()
+                       past_due_since = NULL, downgraded_at = now(),
+                       keep_required_at = NULL, keep_required_source = NULL, updated_at = now()
                  WHERE id = ? AND tenant_id = ? AND state = 'past_due' AND past_due_since = ?
                 """, subscriptionId, tenantId, expectedPastDueSince) == 1;
     }
@@ -400,6 +404,30 @@ public final class BillingSubscriptionWriter {
                    SET anchor_at = ?, current_period_start = ?, current_period_end = ?, updated_at = now()
                  WHERE id = ? AND tenant_id = ? AND state = 'active' AND mode = 'test' AND current_period_end = ?
                 """, newEnd, periodStart, newEnd, subscriptionId, tenantId, expectedEnd) == 1;
+    }
+
+    /**
+     * Paid plan gate (2026-12-10) — the store's usage doesn't fit its paid plan: the gate opens for it (FreeGates).
+     * {@code source} activation (PaidPlanFit, right after a first payment / upgrade in the same transaction) or ops.
+     * Only an {@code active} / {@code past_due} row; a mark already there keeps its time (the gate's key).
+     *
+     * @return true when the row changed.
+     */
+    public boolean markKeepRequired(UUID tenantId, String source) {
+        if (!"activation".equals(source) && !"ops".equals(source)) throw new IllegalArgumentException("source");
+        return jdbc.update("""
+                UPDATE billing_subscriptions SET keep_required_at = now(), keep_required_source = ?, updated_at = now()
+                 WHERE tenant_id = ? AND state IN ('active', 'past_due') AND keep_required_at IS NULL
+                """, source, tenantId) == 1;
+    }
+
+    /** Paid plan gate — takes the keep-required mark off (ops). @return true when the row changed. */
+    public boolean clearKeepRequired(UUID tenantId) {
+        return jdbc.update("""
+                UPDATE billing_subscriptions SET
+                keep_required_at = NULL, keep_required_source = NULL, updated_at = now()
+                 WHERE tenant_id = ? AND keep_required_at IS NOT NULL
+                """, tenantId) == 1;
     }
 
     /** Test tool X3 — moves {@code past_due_since} of a {@code past_due} TEST subscription. */

@@ -41,12 +41,20 @@ public class KeepPiecesService {
 
     public TransactionTemplate tx() { return tx; }
 
-    /** What the picker works towards: the Free limit (on Free, or gated), else the upcoming boundary's plan. */
+    /**
+     * What the picker works towards: a paid plan gate's plan; the Free limit (on Free, or Free-gated); else the
+     * upcoming boundary's plan.
+     */
     public record Target(String planCode, long pieceLimit, String at, boolean onFree) {}
 
     public Target target(UUID tenantId) {
         FreeGates.Gate g = gates.current(tenantId);
         Entitlements.Effective eff = entitlements.effective(tenantId);
+        if (g != null && g.paid()) {   // paid plan gate (2026-12-10): the limit of the plan it activated
+            Integer p = gates.gateLimits(tenantId, g).pieces();
+            if (p == null) throw new FreeGateException(FreeGateException.Code.NOTHING_TO_CHOOSE);
+            return new Target(g.planCode(), p, g.hideAt().toString(), false);
+        }
         if (g != null || Entitlements.SOURCE_FREE.equals(eff.source())) {
             Integer p = gates.freeLimits(tenantId).pieces();
             if (p == null) throw new FreeGateException(FreeGateException.Code.NOTHING_TO_CHOOSE);

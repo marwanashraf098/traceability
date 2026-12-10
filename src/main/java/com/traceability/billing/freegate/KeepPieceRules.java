@@ -21,7 +21,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
  *       first.</li>
  *   <li><b>Room</b> = the plan's piece limit − always kept (never below 0).</li>
  *   <li><b>Candidates</b> — the pieces the owner chooses between: {@code available} or {@code plan_held} pieces at the
- *       kept location, oldest first. Available pieces anywhere else are put aside (their location is archived).</li>
+ *       kept locations ({@link #keptLocations}: the kept location, plus a paid plan gate's other kept locations),
+ *       oldest first. Available pieces anywhere else are put aside (their location is archived).</li>
  *   <li><b>Choice</b> — whole variants ticked, pieces scanned to keep, pieces scanned to put aside. When anything is
  *       picked to keep (a ticked variant or a keep scan) the kept set is exactly those pieces minus the aside scans
  *       and the rest is put aside; otherwise (only aside scans, or nothing) every candidate not scanned aside is
@@ -65,6 +66,27 @@ public final class KeepPieceRules {
         return mainLocation(jdbc, tenantId);
     }
 
+    /**
+     * Every kept location: the kept location ({@link #keptLocation}) first, then — paid plan gate (2026-12-10) — the
+     * live locations the open / applied paid gate keeps (the owner's pick, the default until then).
+     */
+    public static Set<UUID> keptLocations(JdbcTemplate jdbc, UUID tenantId) {
+        return keptLocations(jdbc, tenantId, keptLocation(jdbc, tenantId));
+    }
+
+    public static Set<UUID> keptLocations(JdbcTemplate jdbc, UUID tenantId, UUID primary) {
+        Set<UUID> out = new LinkedHashSet<>();
+        if (primary != null) out.add(primary);
+        out.addAll(jdbc.queryForList("""
+                SELECT l.id FROM billing_free_gates g
+                  JOIN LATERAL unnest(g.kept_location_ids) WITH ORDINALITY AS k(id, n) ON true
+                  JOIN locations l ON l.id = k.id AND l.tenant_id = g.tenant_id AND l.archived_at IS NULL
+                 WHERE g.tenant_id = ? AND g.plan_code <> 'free' AND g.state <> 'cleared'
+                 ORDER BY k.n
+                """, UUID.class, tenantId));
+        return out;
+    }
+
     public static UUID mainLocation(JdbcTemplate jdbc, UUID tenantId) {
         return jdbc.query("SELECT id FROM locations WHERE tenant_id = ? AND is_fulfillment AND archived_at IS NULL "
                 + "ORDER BY created_at LIMIT 1", rs -> rs.next() ? rs.getObject(1, UUID.class) : null, tenantId);
@@ -78,9 +100,16 @@ public final class KeepPieceRules {
 
     public static List<Candidate> candidates(JdbcTemplate jdbc, UUID tenantId, UUID locationId) {
         if (locationId == null) return List.of();
-        return jdbc.query("SELECT p.id, p.variant_id FROM pieces p WHERE p.tenant_id = ? AND p.current_location_id = ? "
-                + "AND p.status IN ('available', 'plan_held') ORDER BY p.created_at, p.id",
-            (rs, i) -> new Candidate(rs.getString(1), rs.getObject(2, UUID.class)), tenantId, locationId);
+        return candidates(jdbc, tenantId, Set.of(locationId));
+    }
+
+    public static List<Candidate> candidates(JdbcTemplate jdbc, UUID tenantId, Set<UUID> locationIds) {
+        if (locationIds.isEmpty()) return List.of();
+        return jdbc.query("SELECT p.id, p.variant_id FROM pieces p WHERE p.tenant_id = ? "
+                + "AND p.current_location_id = ANY(?::uuid[]) AND p.status IN ('available', 'plan_held') "
+                + "ORDER BY p.created_at, p.id",
+            (rs, i) -> new Candidate(rs.getString(1), rs.getObject(2, UUID.class)), tenantId,
+            FreeGates.uuidArray(locationIds));
     }
 
     /** The owner's choice applied (see the class doc). {@code limit} = the target plan's piece limit. */
@@ -88,7 +117,7 @@ public final class KeepPieceRules {
         UUID location = keptLocation(jdbc, tenantId);
         long always = alwaysKept(jdbc, tenantId);
         long room = Math.max(0, limit - always);
-        List<Candidate> cands = candidates(jdbc, tenantId, location);
+        List<Candidate> cands = candidates(jdbc, tenantId, keptLocations(jdbc, tenantId, location));
         Set<UUID> ticked = new HashSet<>(jdbc.queryForList(
             "SELECT variant_id FROM billing_keep_choice_variants WHERE tenant_id = ?", UUID.class, tenantId));
         Set<String> keepScans = new HashSet<>();
@@ -130,7 +159,7 @@ public final class KeepPieceRules {
         UUID location = mainLocation(jdbc, tenantId);
         long always = alwaysKept(jdbc, tenantId);
         long room = Math.max(0, limit - always);
-        List<Candidate> cands = candidates(jdbc, tenantId, location);
+        List<Candidate> cands = candidates(jdbc, tenantId, keptLocations(jdbc, tenantId, location));
         Set<String> kept = new LinkedHashSet<>();
         Set<String> aside = new LinkedHashSet<>();
         for (Candidate c : cands) (kept.size() < room ? kept : aside).add(c.id());
@@ -139,9 +168,15 @@ public final class KeepPieceRules {
 
     /** Available pieces at every live location other than {@code keptLocation} — put aside with their location. */
     public static List<String> availableElsewhere(JdbcTemplate jdbc, UUID tenantId, UUID keptLocation) {
+        return availableElsewhere(jdbc, tenantId, keptLocations(jdbc, tenantId, keptLocation));
+    }
+
+    /** Available pieces at every location outside {@code keptLocations} (or at none). */
+    public static List<String> availableElsewhere(JdbcTemplate jdbc, UUID tenantId, Set<UUID> keptLocations) {
         return new ArrayList<>(jdbc.queryForList("SELECT p.id FROM pieces p WHERE p.tenant_id = ? "
-                + "AND p.status = 'available' AND p.current_location_id IS DISTINCT FROM ? ORDER BY p.created_at, p.id",
-            String.class, tenantId, keptLocation));
+                + "AND p.status = 'available' AND (p.current_location_id IS NULL "
+                + "OR NOT (p.current_location_id = ANY(?::uuid[]))) ORDER BY p.created_at, p.id",
+            String.class, tenantId, FreeGates.uuidArray(keptLocations)));
     }
 
     /** True when the tenant has any picker choice at all (scans or ticked variants). */

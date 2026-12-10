@@ -4,7 +4,8 @@ import { CalendarClock } from 'lucide-react'
 import { BillingPlan, PlanChangeQuote, PlanChangeStatus, ServerMessageError, cancelSubscription, getPlanChangeQuote,
   schedulePlanChange, undoScheduledChange, upgradePlan } from '../../api'
 import { Button, Modal } from '../../components/ui'
-import { BillingError, IntervalToggle, PAID, PlanCard, SUPPORT_PHONE, cairoDate, egp } from './billingUi'
+import { BillingError, FitConfirmDialog, IntervalToggle, PAID, PlanCard, SUPPORT_PHONE, StoreCounts, cairoDate, egp,
+  planMisses, smallestFitting } from './billingUi'
 
 // Kashier S7a — plan changes for an ACTIVE paid subscription (owner only; shown only while the server's plan-change
 // endpoints are on). Every amount and date the owner sees comes from the server's quote: an upgrade sends back the
@@ -160,8 +161,15 @@ export function PlanChangeBanner({ pc, children }: { pc: PlanChange; children?: 
  * `upgradesOff` — the no-save-card fallback (GET /billing's noSavedCard): an immediate upgrade charges the saved card,
  * so its button is disabled and a "contact us on WhatsApp" note shows. Switching at renewal and cancel still work.
  */
-export default function PlanChangePanel({ pc, plans, upgradesOff = false }: { pc: PlanChange; plans: BillingPlan[]; upgradesOff?: boolean }) {
+export default function PlanChangePanel({ pc, plans, upgradesOff = false, counts = null }: {
+  pc: PlanChange
+  plans: BillingPlan[]
+  upgradesOff?: boolean
+  /** Paid plan gate: the store's counts → fit badges + the "doesn't fit" confirm before a change. */
+  counts?: StoreCounts | null
+}) {
   const { t } = useTranslation()
+  const [fitAsk, setFitAsk] = useState<BillingPlan | null>(null)
   const { currentPlan, currentInterval } = pc
   const [interval, setBillingInterval] = useState<'month' | 'year'>(currentInterval === 'year' ? 'year' : 'month')
   useEffect(() => { setBillingInterval(currentInterval === 'year' ? 'year' : 'month') }, [currentInterval])
@@ -169,6 +177,11 @@ export default function PlanChangePanel({ pc, plans, upgradesOff = false }: { pc
   const shown = plans.filter(p => p.interval === interval && PAID.includes(p.code))
     .sort((a, b) => PAID.indexOf(a.code) - PAID.indexOf(b.code))
   const rank = (code: string) => ['free', 'plus', 'pro', 'max'].indexOf(code)
+  const smallest = counts ? smallestFitting(shown, counts) : null
+  function choose(p: BillingPlan) {
+    if (counts && planMisses(p.limits, counts).length > 0) { setFitAsk(p); return }
+    pc.open(p.code, p.interval)
+  }
   const immediate = (code: string, iv: string) =>
     (iv === currentInterval && rank(code) > rank(currentPlan))
     || (currentInterval === 'month' && iv === 'year' && rank(code) >= rank(currentPlan))
@@ -186,11 +199,12 @@ export default function PlanChangePanel({ pc, plans, upgradesOff = false }: { pc
           const up = immediate(p.code, p.interval)
           return (
             <PlanCard key={p.code} plan={p} testId={`billing-change-${p.code}`}
+              fit={counts ? { counts, smallest: smallest?.code ?? null } : undefined}
               marker={p.code === currentPlan ? t('settings.billing.yourPlan') : undefined}
               action={current ? 'current' : {
                 label: t(up ? 'settings.billing.change.upgrade' : 'settings.billing.change.downgrade'),
                 variant: up ? 'primary' : 'secondary',
-                onClick: () => pc.open(p.code, p.interval),
+                onClick: () => choose(p),
                 loading: pc.busy === `quote-${p.code}-${p.interval}`,
                 disabled: pc.busy !== null || (up && upgradesOff),
               }} />
@@ -206,6 +220,11 @@ export default function PlanChangePanel({ pc, plans, upgradesOff = false }: { pc
       )}
       <p className="text-small text-muted" data-testid="billing-rules-note">{t('settings.billing.rulesNote')}</p>
       <Outcome pc={pc} at="plans" />
+      {fitAsk && (
+        <FitConfirmDialog plan={fitAsk} fitting={smallest} onClose={() => setFitAsk(null)}
+          onFitting={p => { setFitAsk(null); pc.open(p.code, p.interval) }}
+          onContinue={p => { setFitAsk(null); pc.open(p.code, p.interval) }} />
+      )}
     </section>
   )
 }

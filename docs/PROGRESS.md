@@ -4,6 +4,19 @@
 
 ## Current state
 
+**Paid plan gate — option (c) (2026-12-10; V290; branch `feat/paid-plan-gate`; NOT merged — report first).** The Free
+gate now also opens for a paid store (Plus / Pro) that activates a plan its usage doesn't fit: `PaidPlanFit` marks the
+subscription keep-required at activation (first payment or upgrade, after the restore, own savepoint) + ledger
+`keep_required`; stores over their paid limits before V290 have no mark and are never gated (MAVIS). Max / exempt never.
+Ops mark / unmark: `POST /api/v1/ops/billing/tenants/{id}/keep-required {keepRequired, apply}` (dry run by default).
+Same 423, same four steps with the plan's limits; users / locations picked up to the limit when the plan allows more
+than one (`PUT /free-gate/users`, `/free-gate/locations`); hide time = gate opened + the delay. Skip panel: WhatsApp
+while upgrades can't be bought, else the smallest fitting plan via the existing quote + upgrade. Plan cards everywhere
+show "Fits your store" / "Doesn't fit your store — you have …" and ask before a plan that doesn't fit. Tests:
+PaidPlanGateHttpAppUserTest (11), paidPlanGate.test.tsx (12); revert-checked (see the branch report). **Open:** the
+spec's ops body `{"apply":true|false}` was read as `{keepRequired, apply}` (apply = dry-run switch) — confirm; the
+new PUT / ops endpoints need entries in the leak registries (existing tests — awaiting approval).
+
 **Plan keep resolves busy locations itself (2026-12-10; NO migration; branch `fix/free-gate-auto-resolve`).** Live on
 tenant 9051048a (gate off in prod) step 2 stranded the owner: a Preparing transfer's actions were 423'd and "zamalek bazar
 · Can't be archived yet" showed no reason. **Zamalek cause (from code, no prod reads):** `BazarService.delete` cancels the

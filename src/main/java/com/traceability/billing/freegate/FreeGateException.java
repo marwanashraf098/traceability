@@ -3,7 +3,7 @@ package com.traceability.billing.freegate;
 import com.traceability.ApiException;
 import org.springframework.http.HttpStatus;
 
-/** Free plan gate refusals (EN + formal AR). */
+/** Free / paid plan gate refusals (EN + formal AR). */
 public class FreeGateException extends ApiException {
 
     public enum Code {
@@ -27,7 +27,19 @@ public class FreeGateException extends ApiException {
         NOTHING_TO_CHOOSE(HttpStatus.CONFLICT, "There's no plan change that puts pieces aside — nothing to choose.",
             "لا يوجد تغيير في الباقة يتطلب وضع قطع جانبًا — لا يوجد ما تختاره."),
         VARIANT_TOO_BIG(HttpStatus.CONFLICT, "Too big for the room left — scan part of it instead.",
-            "أكبر من المساحة المتبقية — يُرجى مسح جزء منه بدلًا من ذلك.");
+            "أكبر من المساحة المتبقية — يُرجى مسح جزء منه بدلًا من ذلك."),
+        USERS_NOT_PICKABLE(HttpStatus.CONFLICT, "Your plan allows one user — you, the owner.",
+            "تسمح باقتك بمستخدم واحد — أنت، المالك."),
+        LOCATIONS_NOT_PICKABLE(HttpStatus.CONFLICT, "Your plan allows one location — your main warehouse.",
+            "تسمح باقتك بموقع واحد — مستودعك الرئيسي."),
+        TOO_MANY_USERS(HttpStatus.CONFLICT, "That's more users than your plan allows.",
+            "هذا عدد مستخدمين أكبر مما تسمح به باقتك."),
+        TOO_MANY_LOCATIONS(HttpStatus.CONFLICT, "That's more locations than your plan allows.",
+            "هذا عدد مواقع أكبر مما تسمح به باقتك."),
+        UNKNOWN_USER(HttpStatus.BAD_REQUEST, "One of those users isn't an active user of your store.",
+            "أحد هؤلاء المستخدمين ليس مستخدمًا نشطًا في متجرك."),
+        UNKNOWN_LOCATION(HttpStatus.BAD_REQUEST, "One of those locations isn't a location of your store.",
+            "أحد هذه المواقع ليس موقعًا في متجرك.");
 
         final HttpStatus status;
         final String en;

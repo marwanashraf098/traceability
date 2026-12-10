@@ -3142,6 +3142,22 @@
       "complimentary": {
         "title": "Your plan: complimentary",
         "body": "No payment needed."
+      },
+      "fit": {
+        "fits": "Fits your store",
+        "doesntFit": "Doesn't fit your store — you have {{have}}",
+        "have": {
+          "users": "{{count}} users",
+          "locations": "{{count}} locations",
+          "pieces": "{{count}} pieces"
+        },
+        "sep": ", ",
+        "limits": "{{pieces}} pieces, {{users}} users and {{locations}} locations",
+        "unlimited": "unlimited",
+        "dialogTitle": "{{plan}} doesn't fit your store",
+        "dialogBody": "{{plan}} allows {{limits}}. After paying you'll choose what to keep; the rest is put aside.",
+        "chooseInstead": "Choose {{plan}} instead",
+        "continueWith": "Continue with {{plan}}"
       }
     },
     "sections": {
@@ -8722,6 +8738,25 @@
       "applied": "Applied: {{held}} pieces held, {{released}} released.",
       "onFreeNote": "You're on Free: changing your choice holds and releases pieces right away.",
       "boundaryNote": "Saved as you go. Nothing moves until {{date}}."
+    },
+    "paid": {
+      "title": "Choose what to keep on {{plan}}",
+      "intro": "Your store is on {{plan}}: {{users}} users, {{locations}} locations and {{pieces}} pieces. Choose what stays — the rest is put aside until you move to a bigger plan. Nothing is deleted.",
+      "usersPick": "{{plan}} has {{limit}} users. You always keep access — tick who else keeps it. Everyone else is signed out; their accounts and history stay.",
+      "usersInfo": "{{plan}} has {{limit}} user: you. Everyone else is signed out — their accounts and history stay.",
+      "usersCount": "{{kept}} of {{limit}} kept",
+      "keeps": "Keeps access",
+      "locationsPick": "{{plan}} has {{limit}} locations. Your main warehouse always stays — tick which others stay. The rest are archived with their pieces in place.",
+      "locationsInfo": "{{plan}} has {{limit}} location. Your main warehouse stays — your Shopify stock is counted there. Every other location is archived with its pieces in place.",
+      "locationsCount": "{{kept}} of {{limit}} kept",
+      "aside": "Put aside until you move to a bigger plan",
+      "topBar": "Need a bigger plan? Nothing is put aside on one that fits.",
+      "whatsapp": "Need a bigger plan? Contact us on WhatsApp",
+      "skipBody": "{{plan}} fits your store as it is today — {{users}} users, {{locations}} locations, {{pieces}} pieces. Nobody is signed out and nothing is held.",
+      "upgradeNow": "Upgrade to {{plan}}",
+      "upgradeCharge": "Upgrade to {{plan}} — {{price}} now",
+      "checking": "We're checking your payment with the bank. This page updates when it's confirmed.",
+      "declined": "Your bank declined the upgrade. Nothing changed — try again or contact us on WhatsApp."
     }
   }
 }

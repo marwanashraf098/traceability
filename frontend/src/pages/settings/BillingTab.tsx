@@ -11,7 +11,9 @@ import PaymentHistory from './PaymentHistory'
 import PlanChangePanel, { CancelRow, PlanChangeBanner, PlanChangeDialog, usePlanChange } from './PlanChangePanel'
 import KeepPanel from './KeepPanel'
 import PaymentMethodCard from './PaymentMethodCard'
-import { BillingCard, BillingError, IntervalToggle, PAID, PlanCard, SUPPORT_PHONE, UsageGrid, cairoDate, egp } from './billingUi'
+import { BillingCard, BillingError, FitConfirmDialog, IntervalToggle, PAID, PlanCard, SUPPORT_PHONE, UsageGrid, cairoDate,
+  countsFromUsage, egp, planMisses, smallestFitting } from './billingUi'
+import type { BillingPlan } from '../../api'
 
 // Kashier S4 — Settings › Billing (owner only; the tab exists only while billing is on for the store).
 // Current plan + the paid plans + Subscribe. Subscribe asks the server for a Kashier hosted page and leaves for it
@@ -34,6 +36,7 @@ export default function BillingTab() {
   const [loadError, setLoadError] = useState(false)
   const [interval, setBillingInterval] = useState<'month' | 'year'>('month')
   const [busy, setBusy] = useState<string | null>(null)
+  const [fitAsk, setFitAsk] = useState<BillingPlan | null>(null)
   const [error, setError] = useState<string | null>(null)
   // Pay now / Use another card errors show inside the past-due panel, next to their buttons (2026-12-05); a Subscribe
   // error shows under the plan cards.
@@ -114,6 +117,13 @@ export default function BillingTab() {
   const paid = sub?.state === 'active' || sub?.state === 'past_due'
   const plans = (data?.plans ?? []).filter(p => p.interval === interval && PAID.includes(p.code))
     .sort((a, b) => PAID.indexOf(a.code) - PAID.indexOf(b.code))
+  // Paid plan gate (2026-12-10): each card says whether it fits what the store has; choosing one that doesn't asks first.
+  const counts = countsFromUsage(data?.usage)
+  const smallest = counts ? smallestFitting(plans, counts) : null
+  function choose(p: BillingPlan) {
+    if (counts && planMisses(p.limits, counts).length > 0) { setFitAsk(p); return }
+    subscribe(p.code)
+  }
 
   const pc = usePlanChange({
     status: planChange ?? ({} as PlanChangeStatus),
@@ -241,16 +251,22 @@ export default function BillingTab() {
               <div className="grid gap-3.5 sm:grid-cols-3">
                 {plans.map(p => (
                   <PlanCard key={p.code} plan={p} testId={`billing-plan-${p.code}`}
+                    fit={counts ? { counts, smallest: smallest?.code ?? null } : undefined}
                     marker={sub.state === 'trialing' && p.code === sub.planCode ? t('settings.billing.onTrialNow') : undefined}
-                    action={{ label: t('settings.billing.subscribe'), onClick: () => subscribe(p.code),
+                    action={{ label: t('settings.billing.subscribe'), onClick: () => choose(p),
                       loading: busy === p.code, disabled: busy !== null }} />
                 ))}
               </div>
               <p className="text-small text-muted">{t('settings.billing.kashierNote')}</p>
               {error && !errorInPastDue && <BillingError>{error}</BillingError>}
+              {fitAsk && (
+                <FitConfirmDialog plan={fitAsk} fitting={smallest} onClose={() => setFitAsk(null)}
+                  onFitting={p => { setFitAsk(null); subscribe(p.code) }}
+                  onContinue={p => { setFitAsk(null); subscribe(p.code) }} />
+              )}
             </section>
           )}
-          {showPlanChange && planChange && <PlanChangePanel pc={pc} plans={data.plans} upgradesOff={!!data.noSavedCard} />}
+          {showPlanChange && planChange && <PlanChangePanel pc={pc} plans={data.plans} upgradesOff={!!data.noSavedCard} counts={counts} />}
           {sub.state === 'active' && planChangeLoaded && !planChange && (
             <LockedNote id="plans" testId="billing-plan-changes-off">
               {t('settings.billing.changesOff')} <span dir="ltr" className="font-semibold whitespace-nowrap">{SUPPORT_PHONE}</span>

@@ -636,19 +636,39 @@ public class PlanKeep implements com.traceability.inventory.TransferArrivalHook 
      */
     public GateOutcome applyGate(UUID tenantId, String boundaryKey, UUID keepOwner, UUID keepLocation,
                                  Collection<String> aside, boolean claimShopify) {
+        Set<UUID> users = new LinkedHashSet<>();
+        if (keepOwner != null) users.add(keepOwner);
+        Set<UUID> locations = new LinkedHashSet<>();
+        if (keepLocation != null) locations.add(keepLocation);
+        return applyGate(tenantId, boundaryKey, keepOwner, users, locations, aside, claimShopify, "free");
+    }
+
+    /**
+     * The same keep step for any gate (paid plan gate, 2026-12-10): every active user outside {@code keepUsers} is
+     * signed out, every live location outside {@code keepLocations} (not the main warehouse / default) archived with
+     * its blockers resolved, plan-held pieces at the kept locations not in {@code aside} released. {@code keepOwner}
+     * is the acting owner (LocationBlockers' actor). {@code planCode} is recorded on the run.
+     */
+    public GateOutcome applyGate(UUID tenantId, String boundaryKey, UUID keepOwner, Set<UUID> keepUsers,
+                                 Set<UUID> keepLocations, Collection<String> aside, boolean claimShopify,
+                                 String planCode) {
         if (com.traceability.billing.BillingRollout.exempt(tenantId)) return GateOutcome.NOTHING;
         lock(tenantId);
         UUID runId = upsertRun(tenantId, TRIGGER_FREE_GATE, boundaryKey, entitlements.effective(tenantId), "applied");
         if (runId == null) return GateOutcome.NOTHING;
         cancelOtherPending(tenantId, boundaryKey);
         int deactivated = 0, archived = 0, released = 0;
-        for (UUID u : jdbc.queryForList("SELECT id FROM users WHERE tenant_id = ? AND active AND id IS DISTINCT FROM ? "
-                + "ORDER BY created_at", UUID.class, tenantId, keepOwner)) {
+        for (UUID u : jdbc.queryForList("SELECT id FROM users WHERE tenant_id = ? AND active ORDER BY created_at",
+                UUID.class, tenantId)) {
+            if (keepUsers.contains(u)) continue;
             if (users.deactivateForPlan(u, runId)) deactivated++;
         }
-        List<UUID> toArchive = jdbc.queryForList("SELECT l.id FROM locations l WHERE l.tenant_id = ? "
-            + "AND l.archived_at IS NULL AND l.id IS DISTINCT FROM ? AND NOT l.is_fulfillment AND NOT l.is_default "
-            + "ORDER BY l.created_at, l.id", UUID.class, tenantId, keepLocation);
+        List<UUID> toArchive = new ArrayList<>();
+        for (UUID l : jdbc.queryForList("SELECT l.id FROM locations l WHERE l.tenant_id = ? "
+                + "AND l.archived_at IS NULL AND NOT l.is_fulfillment AND NOT l.is_default "
+                + "ORDER BY l.created_at, l.id", UUID.class, tenantId)) {
+            if (!keepLocations.contains(l)) toArchive.add(l);
+        }
         LocationBlockers.Resolved resolved = blockers.resolve(jdbc, tenantId, toArchive, runId, TRIGGER_FREE_GATE,
             keepOwner);
         List<UUID> archivedIds = new ArrayList<>();
@@ -680,8 +700,9 @@ public class PlanKeep implements com.traceability.inventory.TransferArrivalHook 
             "       (SELECT pe.metadata->>'keep_run_id' FROM piece_events pe WHERE pe.piece_id = p.id " +
             "          AND pe.tenant_id = p.tenant_id AND pe.to_status = 'plan_held'::piece_status " +
             "        ORDER BY pe.occurred_at DESC, pe.id DESC LIMIT 1) AS hold_run " +
-            "FROM pieces p WHERE p.tenant_id = ? AND p.status = 'plan_held' AND p.current_location_id = ? " +
-            "ORDER BY p.created_at, p.id", tenantId, keepLocation);
+            "FROM pieces p WHERE p.tenant_id = ? AND p.status = 'plan_held' " +
+            "  AND p.current_location_id = ANY(?::uuid[]) ORDER BY p.created_at, p.id", tenantId,
+            com.traceability.billing.freegate.FreeGates.uuidArray(keepLocations));
         for (Map<String, Object> h : heldHere) {
             String pieceId = (String) h.get("id");
             if (asideSet.contains(pieceId)) continue;
@@ -692,7 +713,7 @@ public class PlanKeep implements com.traceability.inventory.TransferArrivalHook 
         }
         if (claimShopify && !heldIds.isEmpty()) holdSync.claim(jdbc, tenantId, runId, heldIds);
         Map<String, Object> details = new LinkedHashMap<>();
-        details.put("plan_code", "free");
+        details.put("plan_code", planCode);
         details.put("shopify", claimShopify ? "now" : "at_hide_time");
         if (!archivedIds.isEmpty()) details.put("archived_location_ids", ids(archivedIds));
         details.put("resolved", resolved.details());
@@ -702,6 +723,26 @@ public class PlanKeep implements com.traceability.inventory.TransferArrivalHook 
         log.info("free gate keep tenant={} run={} held={} released={} deactivated={} archived={} shopify={}", tenantId,
             runId, heldIds.size(), released, deactivated, archived, claimShopify ? "now" : "at_hide_time");
         return new GateOutcome(runId, heldIds.size(), released, deactivated, archived);
+    }
+
+    /** Paid plan gate — the default users kept: the owner, then PlanKeep's ranking, up to {@code limit} (null = all). */
+    public List<UUID> defaultKeptUsers(UUID tenantId, UUID owner, Integer limit) {
+        List<UUID> out = new ArrayList<>();
+        for (Map<String, Object> r : rankedUsers(tenantId, null, owner)) {
+            if (limit != null && out.size() >= limit) break;
+            out.add((UUID) r.get("id"));
+        }
+        return out;
+    }
+
+    /** Paid plan gate — the default locations kept: main / default first, then the ranking, up to {@code limit}. */
+    public List<UUID> defaultKeptLocations(UUID tenantId, Integer limit) {
+        List<UUID> out = new ArrayList<>();
+        for (Map<String, Object> r : rankedLocations(tenantId, null)) {
+            if (limit != null && out.size() >= limit) break;
+            out.add((UUID) r.get("id"));
+        }
+        return out;
     }
 
     /**
