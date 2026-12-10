@@ -324,6 +324,11 @@ traced:
   # Review mode S5 — shared secret for the ops endpoints (/api/v1/ops/**, X-Ops-Secret header,
   # constant-time compare). Blank / unset → every ops endpoint answers 404 (they don't exist).
   ops-secret: ${TRACED_OPS_SECRET:}
+  # One-off Mystery kit void for Soccer Corner (approved 2026-12-10, MysteryKitVoidRunner). Default OFF (the endpoint
+  # answers 404); turn it on for the run only, then off again. pace-ms 500 = 2 pieces / s in Phase 2.
+  ops.mystery-kit-void:
+    enabled: ${TRACED_OPS_MYSTERY_KIT_VOID_ENABLED:false}
+    pace-ms: ${TRACED_OPS_MYSTERY_KIT_VOID_PACE_MS:500}
   # Super admin A1b — the admin panel (com.traceability.admin; admin.tracedtech.com). NO defaults for the five secrets /
   # identities: with any of them unset the panel is OFF (every /admin-api/**, /admin-assets/**, /admin.html → 404);
   # production refuses to start without all five (AdminSettings.problems). ADMIN_DB_USER (default traced_admin; on the

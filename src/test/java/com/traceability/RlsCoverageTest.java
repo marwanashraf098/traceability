@@ -347,6 +347,10 @@ class RlsCoverageTest {
     // ── Patterns consciously excluded, with reasons ────────────────────────────
 
     private static final Map<String, String> EXEMPT = Map.ofEntries(
+        // 2026-12-10 one-off Mystery kit void (MysteryKitVoidRunner) — remove with the runner.
+        Map.entry("/api/v1/ops/mystery-kit-void",
+            "one-off ops status (X-Ops-Secret, 404 unless TRACED_OPS_MYSTERY_KIT_VOID_ENABLED): returns the runner's " +
+            "in-memory report for the hard-coded Soccer Corner run; no request-controlled tenant, no DB read"),
         // Bazar U1d — one boolean, no tenant rows returned.
         Map.entry("/api/v1/bazar-events/online-stock",
             "Bazar U1d: returns only {keep_available} (Main reconcile writes for the caller's store) — reads the " +
