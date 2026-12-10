@@ -6111,9 +6111,12 @@ export function remindOwner() { return gateCall<{ remindedAt: string }>('/free-g
 
 export interface FreeGateHeld {
   hideAt: string | null
+  /** Held in Traced (every plan_held piece). */
   heldPieces: number
+  /** What Shopify actually loses at hide time (the held pieces Shopify counts today) — the bar's N. */
+  shopifyDown: number
   variants: { variantId: string; productTitle: string; variantTitle: string | null; sku: string | null
-              held: number; shopifyToday: number; shopifyAfter: number }[]
+              held: number; shopifyDown: number; shopifyToday: number; shopifyAfter: number }[]
 }
 export function getFreeGateHeld() { return gateCall<FreeGateHeld>('/free-gate/held') }
 

@@ -50,7 +50,9 @@ function HeldDialog({ date, onClose }: { date: string; onClose: () => void }) {
   return (
     <Modal title={t('freeGate.bar.dialogTitle')} onClose={onClose}>
       <div className="flex flex-col gap-3" data-testid="free-gate-held">
-        <p className="text-small text-muted">{t('freeGate.bar.dialogIntro', { date })}</p>
+        <p className="text-small text-muted" data-testid="free-gate-held-intro">
+          {held ? t('freeGate.bar.dialogIntro', { date, held: held.heldPieces, down: held.shopifyDown }) : null}
+        </p>
         {!held && !failed && <div className="flex justify-center py-4"><Spinner /></div>}
         {failed && <p role="alert" className="text-small text-danger">{t('freeGate.pieces.errors.generic')}</p>}
         {held && (

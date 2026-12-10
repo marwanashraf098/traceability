@@ -983,8 +983,10 @@ opened_at + delay); any non-free subscription state clears it ('paid'). `/me` wr
 `FreeGates.writing` (REQUIRES_NEW when the caller's transaction is read-only).
 - **Blocking: `FreeGateFilter`** answers 423 `FREE_PLAN_SETUP_REQUIRED` (EN + AR) for every role on every `/api/v1/**`
   call except `ALWAYS` (auth, /me, billing, free-gate) and, for the OWNER only, `OWNER` (transfers receive / cancel,
-  bazar end, locations list, phone-scanner pairing). Fails open; "not gated" cached 30 s per tenant, a gated answer
-  never. Jobs and webhooks are never filtered (no bearer principal).
+  bazar end, locations list, phone-scanner pairing). The embedded Shopify app's principal gets the same 423 on every
+  `/embedded/**` data read; only `EMBEDDED_ALLOWED` (token-exchange, setup, stores/status, onboarding) passes — the
+  embedded app then shows its Free plan card. Fails open; "not gated" cached 30 s per tenant, a gated answer never.
+  Jobs and webhooks are never filtered (no bearer principal).
 - **Owner flow** (`FreeGateController` `/api/v1/free-gate`, `KeepPiecesController` `/api/v1/billing/keep/pieces`,
   owner only): users info → location (the MAIN warehouse is the one kept — `LOCATION_NOT_KEEPABLE`; a location with an
   open transfer / running bazar blocks Continue) → pieces (`KeepPieceRules` + `KeepPiecesService`: room = limit −
@@ -1006,8 +1008,12 @@ opened_at + delay); any non-free subscription state clears it ('paid'). `/me` wr
 - **Frontend:** `FreeGateHost` (inside RequireAuth; /billing/return always passes; /transfers/, /bazar/ for the owner
   in setup) re-reads /me on any 423 (`FREE_GATE_EVENT`); `FreeGateOwner` / `FreeGateWaiting`; the shared picker
   `KeepPiecesPicker` (gate step 3, Settings › Billing KeepPanel and `FreeKeepPanel` + `POST /free-gate/reapply` on
-  Free); `FreeGateBar` = billing bar priority 2 (after a failed payment), owner + manager, until `hide_at`.
-- Tests: FreeGateHttpAppUserTest (19, whole app as app_user), frontend freeGate.test.tsx.
+  Free); `FreeGateBar` = billing bar priority 2 (after a failed payment), owner + manager, until `hide_at`. Its N is
+  `FreeGates.shopifyReduction` — the held pieces Shopify counts today (`PieceShopifyRules.countedAtMain`, the rule
+  `PlanHoldShopifySync.claim` applies; 0 while the plan-hold Shopify switch is off; cached 60 s, cleared on confirm /
+  re-apply) — and N = 0 shows no bar; "See which" keeps the held count per variant (`held`, `shopifyDown`).
+  `FreeGateHost` makes no call of its own: Layout's /me (setup / waiting) or any 423 fires `FREE_GATE_EVENT`.
+- Tests: FreeGateHttpAppUserTest (21, whole app as app_user), frontend freeGate.test.tsx, embeddedFreeGate.test.tsx.
 
 **Billing restyle (2026-12-07, no migration):**
 - /me `planUsage` (pieces only) is cached per tenant for 60 s (`traced.billing.plan-usage-cache-seconds`, TTL only);

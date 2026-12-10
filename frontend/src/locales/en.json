@@ -8715,7 +8715,7 @@
       "payNow": "Pay now",
       "seeWhich": "See which",
       "dialogTitle": "Pieces held by the Free plan",
-      "dialogIntro": "On {{date}} Shopify's available stock goes down by the held pieces. Pay now and nothing changes.",
+      "dialogIntro": "{{held}} pieces are held in Traced. On {{date}}, Shopify's available stock goes down by {{down}} of them — the rest aren't counted in Shopify. Pay now and nothing changes.",
       "variant": "Variant",
       "held": "Held",
       "shopify": "Shopify today → after",

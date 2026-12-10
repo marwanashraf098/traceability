@@ -19,8 +19,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
  * Free plan gate — server-side blocking. While {@link FreeGates#gatedForRequest} holds for the caller's tenant, every
- * {@code /api/v1/**} request of a signed-in Traced user (any role, bearer JWT — never an embedded Shopify principal)
- * answers 423 {@code FREE_PLAN_SETUP_REQUIRED} BEFORE the body is read, except the paths in {@link #ALWAYS} and, for
+ * {@code /api/v1/**} request of a signed-in Traced user (any role, bearer JWT) and of the embedded Shopify app's
+ * principal answers 423 {@code FREE_PLAN_SETUP_REQUIRED} BEFORE the body is read, except the paths in {@link #ALWAYS} and, for
  * the OWNER only, those in {@link #OWNER} (resolving open transfers / ending a running bazar, phone pairing for the
  * picker's "Use my phone"). Requests with no user (webhooks, the phone's own /scan-pair, ops) and background jobs are
  * never touched. A servlet filter after the security chain (BillingEndpointsOffFilter's pattern); beans are looked
@@ -40,6 +40,15 @@ public class FreeGateFilter extends OncePerRequestFilter {
         Pattern.compile("^/api/v1/me(/.*)?$"),
         Pattern.compile("^/api/v1/billing(/.*)?$"),
         Pattern.compile("^/api/v1/free-gate(/.*)?$"));
+
+    /** The embedded Shopify app (a SHOPIFY_EMBEDDED principal) may still reach its landing / connect calls only — every
+     *  data read (inventory summary, orders, late-to-pack, exceptions, funnel) answers the same 423. Onboarding is
+     *  tenantless and never reaches the gate. */
+    static final List<Pattern> EMBEDDED_ALLOWED = List.of(
+        Pattern.compile("^/api/v1/embedded/token-exchange$"),
+        Pattern.compile("^/api/v1/embedded/setup$"),
+        Pattern.compile("^/api/v1/embedded/stores/status$"),
+        Pattern.compile("^/api/v1/embedded/onboarding(/.*)?$"));
 
     private static final String ID = "[^/]+";
 
@@ -77,6 +86,11 @@ public class FreeGateFilter extends OncePerRequestFilter {
         return false;
     }
 
+    static boolean allowedForEmbedded(String path) {
+        for (Pattern p : EMBEDDED_ALLOWED) if (p.matcher(path).matches()) return true;
+        return false;
+    }
+
     static boolean allowedForOwner(String method, String path) {
         for (Object[] r : OWNER_COMPILED) {
             String m = (String) r[0];
@@ -89,8 +103,11 @@ public class FreeGateFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth == null || !(auth.getPrincipal() instanceof CustomUserDetails u) || u.tenantId() == null
-                || u.shopDomain() != null) {
+        if (auth == null || !(auth.getPrincipal() instanceof CustomUserDetails u) || u.tenantId() == null) {
+            chain.doFilter(request, response);
+            return;
+        }
+        if (u.shopDomain() != null && allowedForEmbedded(path(request))) {
             chain.doFilter(request, response);
             return;
         }
@@ -114,7 +131,7 @@ public class FreeGateFilter extends OncePerRequestFilter {
         response.setStatus(423);
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.setCharacterEncoding("UTF-8");
-        response.getWriter().write("{\"code\":\"" + CODE + "\",\"message\":\"Your store moved to the Free plan. "
+        response.getWriter().write("{\"code\":\"" + CODE + "\",\"error\":\"" + CODE + "\",\"message\":\"Your store moved to the Free plan. "
             + "Choose what to keep — or subscribe — to continue.\",\"messageAr\":\"انتقل متجرك إلى الباقة المجانية. "
             + "اختر ما تريد الاحتفاظ به أو اشترك للمتابعة.\"}");
     }

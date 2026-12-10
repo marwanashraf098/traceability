@@ -8,6 +8,8 @@ import com.traceability.billing.entitlements.PlanUsage;
 import com.traceability.billing.kashier.KashierProvider;
 import com.traceability.billing.keep.PlanKeep;
 import com.traceability.billing.recovery.BillingNotices;
+import com.traceability.inventory.PieceShopifyRules;
+import com.traceability.inventory.PlanHoldShopifySync;
 import com.traceability.tenancy.TenantContext;
 import java.sql.Timestamp;
 import java.time.Clock;
@@ -59,6 +61,10 @@ public class FreeGates {
     private final ObjectProvider<KashierProvider> kashier;
     private final TransactionTemplate tx;
     private final Map<UUID, Long> notGatedUntil = new ConcurrentHashMap<>();
+    /** The bar's Shopify reduction, per tenant: {@link #SHOPIFY_DOWN_TTL} (it costs a few reads per held piece). */
+    private final Map<UUID, Map<String, Object>> shopifyDownCache = new ConcurrentHashMap<>();
+    static final Duration SHOPIFY_DOWN_TTL = Duration.ofSeconds(60);
+    private PlanHoldShopifySync planHoldShopify;
     private Clock clock = Clock.systemUTC();
 
     public FreeGates(JdbcTemplate jdbc, FreeGateSettings settings, Entitlements entitlements, PlanKeep keep,
@@ -70,6 +76,12 @@ public class FreeGates {
         this.notices = notices;
         this.kashier = kashier;
         this.tx = new TransactionTemplate(txm);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    void setPlanHoldShopifySync(PlanHoldShopifySync planHoldShopify) {
+        this.planHoldShopify = planHoldShopify;
     }
 
     /** Tests only. */
@@ -171,6 +183,7 @@ public class FreeGates {
     /** Forget a cached "not gated" (a state change of this tenant). */
     public void invalidate(UUID tenantId) {
         notGatedUntil.remove(tenantId);
+        shopifyDownCache.remove(tenantId);
     }
 
     public Gate load(UUID tenantId) {
@@ -286,7 +299,9 @@ public class FreeGates {
                 && ("owner".equals(role) || "manager".equals(role))) {
             out.put("state", "scheduled");
             out.put("hideAt", g.hideAt().toString());
-            out.put("heldPieces", heldPieces(tenantId));
+            long down = shopifyReduction(tenantId);
+            if (down <= 0) return null;   // nothing will go down in Shopify → no Shopify warning
+            out.put("heldPieces", down);  // the bar's N: units Shopify actually loses at hide time
             out.put("canPay", "owner".equals(role));
             return out;
         }
@@ -305,8 +320,45 @@ public class FreeGates {
         return n == null ? 0 : n;
     }
 
-    /** "See which": per variant — held, what Traced counts at the main warehouse today, and after hide time. */
+    /**
+     * What Shopify's Traced Main location actually loses at hide time: the held pieces Shopify counts there today —
+     * {@link PieceShopifyRules#countedAtMain}, the SAME rule {@link PlanHoldShopifySync#claim} applies when it builds the
+     * −N — and 0 while the plan-hold Shopify switch is off. Total + per variant; cached {@link #SHOPIFY_DOWN_TTL}.
+     */
+    public long shopifyReduction(UUID tenantId) {
+        Object t = shopifyDown(tenantId).get("total");
+        return t == null ? 0 : ((Number) t).longValue();
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> shopifyDown(UUID tenantId) {
+        long nowMs = clock.millis();
+        Map<String, Object> hit = shopifyDownCache.get(tenantId);
+        if (hit != null && ((Number) hit.get("until")).longValue() > nowMs) return hit;
+        Map<String, Long> perVariant = new java.util.HashMap<>();
+        long total = 0;
+        if (planHoldShopify != null && planHoldShopify.enabled()) {
+            List<Map<String, Object>> held = jdbc.queryForList(
+                "SELECT id, variant_id FROM pieces WHERE tenant_id = ? AND status = 'plan_held'", tenantId);
+            for (Map<String, Object> r : held) {
+                if (!PieceShopifyRules.countedAtMain(jdbc, tenantId, (String) r.get("id")).write()) continue;
+                perVariant.merge(r.get("variant_id").toString(), 1L, Long::sum);
+                total++;
+            }
+        }
+        Map<String, Object> out = new java.util.HashMap<>();
+        out.put("total", total);
+        out.put("perVariant", perVariant);
+        out.put("until", nowMs + SHOPIFY_DOWN_TTL.toMillis());
+        shopifyDownCache.put(tenantId, out);
+        return out;
+    }
+
+    /** "See which": per variant — held, what Traced counts at the main warehouse today, what Shopify loses
+     *  ({@link #shopifyReduction}'s rule) and the main count after hide time. */
+    @SuppressWarnings("unchecked")
     public List<Map<String, Object>> heldByVariant(UUID tenantId) {
+        Map<String, Long> down = (Map<String, Long>) shopifyDown(tenantId).get("perVariant");
         UUID main = KeepPieceRules.mainLocation(jdbc, tenantId);
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT v.id AS variant_id, pr.title AS product_title, v.title AS variant_title, v.sku,
@@ -329,9 +381,11 @@ public class FreeGates {
             m.put("productTitle", r.get("product_title"));
             m.put("variantTitle", r.get("variant_title"));
             m.put("sku", r.get("sku"));
+            long shopifyDown = down.getOrDefault(r.get("variant_id").toString(), 0L);
             m.put("held", held);
+            m.put("shopifyDown", shopifyDown);
             m.put("shopifyToday", today);
-            m.put("shopifyAfter", Math.max(0, today - held));
+            m.put("shopifyAfter", Math.max(0, today - shopifyDown));
             out.add(m);
         }
         return out;
@@ -415,6 +469,7 @@ public class FreeGates {
         boolean shopifyNow = g.shopifyAppliedAt() != null;
         PlanKeep.GateOutcome o = keep.applyGate(tenantId, "free_gate:reapply:" + UUID.randomUUID(), ownerId, kept,
             aside, shopifyNow);
+        shopifyDownCache.remove(tenantId);   // the bar's N follows the new holds at once
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("held", o.held());
         out.put("released", o.released());

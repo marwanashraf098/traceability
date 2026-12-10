@@ -191,6 +191,7 @@ public class FreeGateController {
             FreeGates.Gate g = gates.current(tenantId);
             out.put("hideAt", g == null ? null : g.hideAt().toString());
             out.put("heldPieces", gates.heldPieces(tenantId));
+            out.put("shopifyDown", gates.shopifyReduction(tenantId));
             out.put("variants", gates.heldByVariant(tenantId));
             return out;
         });

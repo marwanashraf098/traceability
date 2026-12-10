@@ -26,6 +26,7 @@ import {
 import Onboarding, { Connected, type SignupDone } from './Onboarding'
 import { embeddedLang, applyLang } from './embeddedLocale'
 import { disconnectedCopy } from './disconnectedCopy'
+import { freeGateCopy } from './freeGateCopy'
 import { setupCopy } from './setupCopy'
 import { statusLabel, polarisTone, type DerivedTone } from './statusLabels'
 
@@ -564,6 +565,37 @@ export function Disconnected({ lang = 'en' }: { lang?: 'en' | 'ar' }) {
   )
 }
 
+// ── Free plan gate (2026-12-10) ─────────────────────────────────────────
+
+/**
+ * Renders in place of the dashboard when a dashboard call answers 423 FREE_PLAN_SETUP_REQUIRED (the server blocks
+ * every embedded data read of a gated store — FreeGateFilter.EMBEDDED_ALLOWED). Nothing to do here: the owner chooses
+ * in Traced.
+ */
+export function FreeGateCard({ lang = 'en' }: { lang?: 'en' | 'ar' }) {
+  const copy = freeGateCopy[lang]
+  useEffect(() => {
+    document.documentElement.dir  = lang === 'ar' ? 'rtl' : 'ltr'
+    document.documentElement.lang = lang
+  }, [lang])
+  return (
+    <Page title={copy.pageTitle}>
+      <div data-testid="embedded-free-gate">
+        <Card>
+          <BlockStack gap="400">
+            <InlineStack gap="200" blockAlign="center">
+              <Badge tone="attention">{copy.badge}</Badge>
+            </InlineStack>
+            <Text as="h2" variant="headingMd">{copy.heading}</Text>
+            <Text as="p">{copy.body}</Text>
+            <Text as="p"><Link url={SaaS} external>{copy.openTraced}</Link></Text>
+          </BlockStack>
+        </Card>
+      </div>
+    </Page>
+  )
+}
+
 // ── Finish setup (onboarding gate, V186) ─────────────────────────────────
 
 type SetupStep = 'shopify' | 'address' | null
@@ -591,7 +623,7 @@ export function FinishSetupCard({ step, lang = 'en' }: { step: 'shopify' | 'addr
 
 // ── Root dashboard ────────────────────────────────────────────────────────
 
-type LinkStatus = 'checking' | 'linked' | 'not_linked' | 'connected' | 'disconnected'
+type LinkStatus = 'checking' | 'linked' | 'not_linked' | 'connected' | 'disconnected' | 'free_gate'
 
 /** Set by Traced when it sends the browser back after a confirmed pending link (Build D). */
 const CONNECTED_PARAM = 'traced_connected'
@@ -669,38 +701,49 @@ export default function EmbeddedApp() {
     })
 
     function loadDashboardData() {
+      // Free plan gate: any data read answering 423 FREE_PLAN_SETUP_REQUIRED swaps the dashboard for the gate card.
       const ok = () => !cancelled
+      const gate = (r: Response) => {
+        if (r.status === 423 && !cancelled) setLinkStatus('free_gate')
+        return r
+      }
       authFetch('/api/v1/embedded/stores/status')
         .then(r => r.ok ? r.json() as Promise<StoreRow[]> : Promise.reject(r.status))
         .then(d  => { if (ok()) setStoresState({ status: 'ok', data: d }) })
         .catch(() => { if (ok()) setStoresState({ status: 'err' }) })
 
       authFetch('/api/v1/embedded/inventory/summary')
+        .then(gate)
         .then(r => r.ok ? r.json() as Promise<InventorySummary> : Promise.reject(r.status))
         .then(d  => { if (ok()) setInvState({ status: 'ok', data: d }) })
         .catch(() => { if (ok()) setInvState({ status: 'err' }) })
 
       authFetch('/api/v1/embedded/orders/daily-counts?days=14')
+        .then(gate)
         .then(r => r.ok ? r.json() as Promise<DayCount[]> : Promise.reject(r.status))
         .then(d  => { if (ok()) setActState({ status: 'ok', data: d }) })
         .catch(() => { if (ok()) setActState({ status: 'err' }) })
 
       authFetch('/api/v1/embedded/exceptions?limit=10')
+        .then(gate)
         .then(r => r.ok ? r.json() as Promise<ExceptionsData> : Promise.reject(r.status))
         .then(d  => { if (ok()) setExcState({ status: 'ok', data: d }) })
         .catch(() => { if (ok()) setExcState({ status: 'err' }) })
 
       authFetch('/api/v1/embedded/orders/funnel')
+        .then(gate)
         .then(r => r.ok ? r.json() as Promise<FunnelCounts> : Promise.reject(r.status))
         .then(d  => { if (ok()) setFunnelState({ status: 'ok', data: d }) })
         .catch(() => { if (ok()) setFunnelState({ status: 'err' }) })
 
       authFetch('/api/v1/embedded/overview/late-to-pack')
+        .then(gate)
         .then(r => r.ok ? r.json() as Promise<LateToPack> : Promise.reject(r.status))
         .then(d  => { if (ok()) setLtpState({ status: 'ok', data: d }) })
         .catch(() => { if (ok()) setLtpState({ status: 'err' }) })
 
       authFetch('/api/v1/embedded/orders/list')
+        .then(gate)
         .then(r => r.ok ? r.json() as Promise<EmbeddedOrderRow[]> : Promise.reject(r.status))
         .then(d  => { if (ok()) setOrdersState({ status: 'ok', data: d }) })
         .catch(() => { if (ok()) setOrdersState({ status: 'err' }) })
@@ -740,6 +783,10 @@ export default function EmbeddedApp() {
 
   if (linkStatus === 'disconnected') {
     return <Disconnected lang={lang} />
+  }
+
+  if (linkStatus === 'free_gate') {
+    return <FreeGateCard lang={lang} />
   }
 
   return (

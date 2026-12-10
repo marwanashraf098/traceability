@@ -159,6 +159,8 @@ class FreeGateHttpAppUserTest {
     @Autowired PlanKeep keep;
     @Autowired PlanHoldShopifySync holdSync;
     @Autowired JdbcTemplate appJdbc;
+    @org.springframework.beans.factory.annotation.Value("${shopify.client-id}") String shopifyClientId;
+    @org.springframework.beans.factory.annotation.Value("${shopify.client-secret}") String shopifyClientSecret;
     @Autowired PlatformTransactionManager txm;
     @MockBean ShopifyGateway shopify;
     @MockBean ShopifyTokenProvider tokenProvider;
@@ -529,7 +531,8 @@ class FreeGateHttpAppUserTest {
             mgrToken)).isTrue();
         assertThat(pg.queryForObject("SELECT archive_reason FROM locations WHERE id = ?", String.class, showroom))
             .isEqualTo("plan");
-        assertThat(state(t, t.owner(), "owner")).isEqualTo("scheduled");
+        // Main warehouse not linked to Shopify → Shopify loses nothing at hide time → no Shopify bar (N = 0).
+        assertThat(state(t, t.owner(), "owner")).isNull();
         assertThat(send(t, t.owner(), "owner", HttpMethod.GET, "/api/v1/orders", null).getStatusCode().value())
             .as("gate cleared").isEqualTo(200);
         // No Shopify before hide time.
@@ -577,20 +580,33 @@ class FreeGateHttpAppUserTest {
         pieces(t, t.variant(), 150, "available");
         List<String> bs = pieces(t, b, 8, "available");
         for (String p : bs) scan(t, code(p), "aside");
+        // A variant Shopify never counted (received after the seed, its receiving +N never applied): held in Traced,
+        // not in Shopify's −N.
+        UUID c = variant(t, "Cap", "One");
+        List<String> caps = pieces(t, c, 2, "available");
+        pg.update("UPDATE pieces SET created_at = now() WHERE id = ANY(?)", (Object) caps.toArray(new String[0]));  // after the seed
+        for (String p : caps) scan(t, code(p), "aside");
         assertThat(confirm(t, true).getStatusCode().value()).isEqualTo(200);
         JsonNode alert = me(t, t.owner(), "owner").path(FreeGates.ME_KEY);
         assertThat(alert.path("state").asText()).isEqualTo("scheduled");
-        assertThat(alert.path("heldPieces").asLong()).isEqualTo(8);
+        assertThat(alert.path("heldPieces").asLong()).as("the bar's N = the real Shopify reduction").isEqualTo(8);
         Instant hideAt = Instant.parse(alert.path("hideAt").asText());
         assertThat(me(t, t.owner(), "owner").path(FreeGates.ME_KEY).path("canPay").asBoolean()).isTrue();
         // Managers see the bar (no Pay now); workers don't — but they're signed out by now: check with a fresh one.
         JsonNode held = json(send(t, t.owner(), "owner", HttpMethod.GET, "/api/v1/free-gate/held", null).getBody());
-        assertThat(held.path("heldPieces").asLong()).isEqualTo(8);
+        assertThat(held.path("heldPieces").asLong()).as("held in Traced").isEqualTo(10);
+        assertThat(held.path("shopifyDown").asLong()).isEqualTo(8);
         JsonNode row = held.path("variants").get(0);
         assertThat(row.path("variantId").asText()).isEqualTo(b.toString());
         assertThat(row.path("held").asLong()).isEqualTo(8);
+        assertThat(row.path("shopifyDown").asLong()).isEqualTo(8);
         assertThat(row.path("shopifyToday").asLong()).isEqualTo(8);
         assertThat(row.path("shopifyAfter").asLong()).isZero();
+        JsonNode cap = held.path("variants").get(1);
+        assertThat(cap.path("variantId").asText()).isEqualTo(c.toString());
+        assertThat(cap.path("held").asLong()).isEqualTo(2);
+        assertThat(cap.path("shopifyDown").asLong()).isZero();
+        assertThat(cap.path("shopifyAfter").asLong()).isEqualTo(2);
 
         now(hideAt.minusSeconds(60));
         assertThat(runDue(t)).isNull();
@@ -617,6 +633,79 @@ class FreeGateHttpAppUserTest {
         awaitSync(t, "pushed");
         verify(shopify, times(1)).pushPlanHold(any(), any(), anyList(), any(), any(), any());
         assertThat(me(t, t.owner(), "owner").path(FreeGates.ME_KEY).isMissingNode()).isTrue();
+    }
+
+    // ── e: the embedded Shopify app ─────────────────────────────────────────────
+
+    @Test
+    void e1_embeddedApp_dataReadsBlocked_landingAllowed() throws Exception {
+        T gated = tenant(null);
+        assertThat(state(gated, gated.owner(), "owner")).isEqualTo("setup");
+        for (String path : List.of("/api/v1/embedded/inventory/summary", "/api/v1/embedded/orders/list",
+                "/api/v1/embedded/orders/daily-counts?days=14", "/api/v1/embedded/orders/funnel",
+                "/api/v1/embedded/overview/late-to-pack", "/api/v1/embedded/exceptions?limit=10")) {
+            ResponseEntity<String> r = embedded(gated, path);
+            assertThat(r.getStatusCode().value()).as(path).isEqualTo(423);
+            assertThat(json(r.getBody()).path("error").asText()).isEqualTo(FreeGateFilter.CODE);
+        }
+        for (String path : List.of("/api/v1/embedded/setup", "/api/v1/embedded/stores/status")) {
+            assertThat(embedded(gated, path).getStatusCode().value()).as(path).isEqualTo(200);
+        }
+        T paid = tenant(null);
+        upgradeTo(paid, "plus");
+        assertThat(embedded(paid, "/api/v1/embedded/inventory/summary").getStatusCode().value()).isEqualTo(200);
+    }
+
+    ResponseEntity<String> embedded(T t, String path) throws Exception {
+        String shop = pg.queryForObject("SELECT shop_domain FROM stores WHERE id = ?", String.class, t.store());
+        HttpHeaders h = new HttpHeaders();
+        h.setBearerAuth(sessionToken(shop));
+        return rest.exchange(path, HttpMethod.GET, new HttpEntity<>(h), String.class);
+    }
+
+    /** A Shopify App Bridge session token for the shop (ShopifySessionTokenFilterTest.makeToken's shape). */
+    String sessionToken(String shop) throws Exception {
+        java.util.Date now = new java.util.Date();
+        com.nimbusds.jwt.JWTClaimsSet claims = new com.nimbusds.jwt.JWTClaimsSet.Builder()
+            .issuer("https://" + shop + "/admin").claim("dest", "https://" + shop)
+            .subject("gid://shopify/Staff/12345").issueTime(now).notBeforeTime(now)
+            .expirationTime(new java.util.Date(now.getTime() + 300_000L)).audience(shopifyClientId).build();
+        com.nimbusds.jwt.SignedJWT jwt = new com.nimbusds.jwt.SignedJWT(
+            new com.nimbusds.jose.JWSHeader(com.nimbusds.jose.JWSAlgorithm.HS256), claims);
+        jwt.sign(new com.nimbusds.jose.crypto.MACSigner(
+            shopifyClientSecret.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        return jwt.serialize();
+    }
+
+    // ── k: other moves to Free wait for the gate (PlanKeep.settle) ──────────────
+
+    @Test
+    void k1_otherMoveToFree_whileGateOpen_leftToTheGate() {
+        T t = tenant(null);
+        pieces(t, t.variant(), 154, "available");
+        assertThat(inTenant(t, () -> gates.current(t.tenant())).open()).isTrue();
+        keep.setSwitches(true, false);   // the keep step live — so only the gate guard can keep it from holding
+        try {
+            for (String trigger : List.of(PlanKeep.TRIGGER_CANCEL, PlanKeep.TRIGGER_SCHEDULED_CHANGE,
+                    PlanKeep.TRIGGER_PAST_DUE_FREE, PlanKeep.TRIGGER_TRIAL_END)) {
+                PlanKeep.Outcome o = inTenant(t, () -> keep.settle(t.tenant(), trigger, trigger + ":k1", null));
+                assertThat(o.status()).as(trigger).isEqualTo("nothing");
+            }
+            assertThat(pg.queryForObject("SELECT count(*) FROM pieces WHERE tenant_id = ? AND status = 'plan_held'",
+                Integer.class, t.tenant())).isZero();
+            assertThat(pg.queryForObject("SELECT count(*) FROM users WHERE tenant_id = ? AND active", Integer.class,
+                t.tenant())).isEqualTo(3);
+            assertThat(state(t, t.owner(), "owner")).isEqualTo("setup");
+            // Control: with the gate switched off the same move DOES hold — the guard above is what stopped it.
+            settings.setEnabled(false);
+            gates.invalidate(t.tenant());
+            PlanKeep.Outcome off = inTenant(t, () -> keep.settle(t.tenant(), PlanKeep.TRIGGER_CANCEL, "cancel:k1-off", null));
+            assertThat(off.heldPieces()).isEqualTo(4);
+        } finally {
+            settings.setEnabled(true);
+            keep.setSwitches(false, true);
+            gates.invalidate(t.tenant());
+        }
     }
 
     // ── d: never confirmed ──────────────────────────────────────────────────────

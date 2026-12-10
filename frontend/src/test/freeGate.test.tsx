@@ -398,15 +398,18 @@ describe('bar', () => {
     expect(billingBarFor(me({ billingNotice: { kind: 'renewal_failed' } as unknown as Me['billingNotice'] }))).toBe('pastDue')
 
     setAccessToken(fakeJwt('owner'))
-    router((m, p) => p === '/free-gate/held' ? { hideAt: scheduled.hideAt, heldPieces: 30, variants: [
-      { variantId: 'va', productTitle: 'Hoodie', variantTitle: 'L', sku: 'H', held: 30, shopifyToday: 120, shopifyAfter: 90 },
+    router((m, p) => p === '/free-gate/held' ? { hideAt: scheduled.hideAt, heldPieces: 34, shopifyDown: 30, variants: [
+      { variantId: 'va', productTitle: 'Hoodie', variantTitle: 'L', sku: 'H', held: 34, shopifyDown: 30, shopifyToday: 120, shopifyAfter: 90 },
     ] } : {})
     renderWithProviders(<FreeGateBar me={me({})} />)
     expect(screen.getByTestId('free-gate-bar-text')).toHaveTextContent(
       'On 17 December 2026, your Shopify stock goes down by 30 pieces. Pay now to keep it.')
     expect(screen.getByTestId('free-gate-bar-pay')).toHaveAttribute('href', '/settings?tab=billing#plans')
     await userEvent.click(screen.getByTestId('free-gate-bar-which'))
-    expect(await screen.findByTestId('free-gate-held-va')).toHaveTextContent('Hoodie / L30120 → 90')
+    expect(await screen.findByTestId('free-gate-held-va')).toHaveTextContent('Hoodie / L34120 → 90')
+    // the bar's N (30) is what Shopify loses; the held count (34) stays in the breakdown
+    expect(screen.getByTestId('free-gate-held-intro')).toHaveTextContent(
+      "34 pieces are held in Traced. On 17 December 2026, Shopify's available stock goes down by 30 of them")
   })
 
   test('b2 manager: no Pay now', () => {
