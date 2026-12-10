@@ -674,7 +674,7 @@ class PlanLimitsHttpAppUserTest {
     private ResponseEntity<String> ok(ResponseEntity<String> r) {
         assertThat(r.getStatusCode().is2xxSuccessful()).as(r.getStatusCode() + " " + r.getBody()).isTrue();
         String b = r.getBody() == null ? "" : r.getBody();
-        assertThat(b).doesNotContain("LIMIT_REACHED").doesNotContain("FEATURE_NOT_IN_PLAN");
+        assertThat(b).doesNotContain("LIMIT_REACHED").doesNotContain("PLAN_FEATURE_LOCKED");
         // A scan answers 200 with success=false on refusal — that would be a refusal too.
         if (b.contains("\"success\"")) assertThat(json(r).path("success").asBoolean()).as(b).isTrue();
         return r;
