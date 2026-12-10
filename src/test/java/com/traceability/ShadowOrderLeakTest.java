@@ -197,6 +197,8 @@ class ShadowOrderLeakTest {
         reg("GET /api/v1/free-gate",                    skip("Free plan gate — the owner's setup view (users, locations, plans, counts); reads no order"));
         reg("GET /api/v1/free-gate/held",               skip("Free plan gate — held pieces per variant (owner / manager); reads pieces, no order"));
         reg("PUT /api/v1/free-gate/step",               skip("Free plan gate — save the owner's step (1–4); reads no order"));
+        reg("PUT /api/v1/free-gate/users",              skip("Paid plan gate — the owner's users to keep; reads no order"));
+        reg("PUT /api/v1/free-gate/locations",          skip("Paid plan gate — the owner's locations to keep; reads no order"));
         reg("POST /api/v1/free-gate/confirm",           skip("Free plan gate — confirm the keep choice (holds, sign-outs, archive); reads no order"));
         reg("POST /api/v1/free-gate/reapply",           skip("Free plan gate — re-apply the keep choice on Free; owner-only, reads no order"));
         reg("POST /api/v1/free-gate/remind",            skip("Free plan gate — a manager / worker reminds the owner (one email, hourly); reads no order"));
@@ -636,6 +638,7 @@ class ShadowOrderLeakTest {
         reg("POST /api/v1/ops/billing/attempts/{id}/chargeback", skip(R_OPS));
         reg("POST /api/v1/ops/billing/attempts/{id}/chargeback/resolve", skip(R_OPS));
         reg("POST /api/v1/ops/billing/tenants/{tenantId}/close", skip(R_OPS));
+        reg("POST /api/v1/ops/billing/tenants/{tenantId}/keep-required", skip(R_OPS));
         reg("POST /api/v1/ops/shopify-shadows/backfill",  skip(R_OPS));   // S3b one-off, per tenant, under that tenant
         reg("POST /api/v1/ops/variant-remap",            skip(R_OPS));   // Part A one-off, per tenant, under that tenant
         reg("POST /api/v1/ops/mystery-kit-void",         skip(R_OPS));   // 2026-12-10 one-off, Soccer Corner only
