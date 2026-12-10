@@ -59,7 +59,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * Kashier S6b — plan limits end to end with the WHOLE app running as app_user (RLS on): pieces at receiving finalize
  * (409 + the receipt stays open, two finalizes at 149 / 150 → exactly one), users (new only; a tablet sign-in adds
  * nothing; bazar "Add seller" of an existing worker never blocked), locations (archive, limit, cross-tenant), Analytics /
- * Bazar POS by plan (404 FEATURE_NOT_IN_PLAN), the exemptions (before the paid start date, billing off, demo, review),
+ * Bazar POS by plan (403 PLAN_FEATURE_LOCKED), the exemptions (before the paid start date, billing off, demo, review),
  * enforced off / dry run (nothing refused, one WOULD BLOCK line), never-blocked operations while over, /me's keys, the
  * 80 % / 100 % notices with the 70 % re-arm.
  *
@@ -394,7 +394,9 @@ class PlanLimitsHttpAppUserTest {
             + "counted=150 adding=3 limit=150";
         assertThat(out.getAll()).contains(line);
         assertThat(out.getAll().split(java.util.regex.Pattern.quote(line), -1)).hasSize(2);   // exactly once
-        assertThat(json(send(HttpMethod.GET, "/api/v1/me", owner(t), null)).has("planFeatures")).isFalse();
+        // Plan features don't follow the limits' dry run (2026-12-10): a Free store's /me says Analytics is off.
+        assertThat(json(send(HttpMethod.GET, "/api/v1/me", owner(t), null)).path("planFeatures").path("analytics")
+            .asBoolean(true)).isFalse();
     }
 
     @Test
@@ -407,10 +409,12 @@ class PlanLimitsHttpAppUserTest {
         assertThat(finalize(t, receipt).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(send(HttpMethod.POST, "/api/v1/locations", owner(t), "{\"name\":\"Second\"}").getStatusCode())
             .isEqualTo(HttpStatus.CREATED);
+        // Plan features don't follow the limit switches (2026-12-10): Analytics is still locked on Free.
         assertThat(send(HttpMethod.GET, "/api/v1/analytics/revenue/summary", owner(t), null).getStatusCode())
-            .isNotEqualTo(HttpStatus.NOT_FOUND);
+            .isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(out.getAll()).contains("entitlement WOULD BLOCK tenant=" + t.tenant() + " action=receiving_finalize");
-        assertThat(out.getAll()).doesNotContain("entitlement blocked tenant=" + t.tenant());
+        assertThat(out.getAll())
+            .doesNotContain("entitlement blocked tenant=" + t.tenant() + " action=receiving_finalize");
     }
 
     // ── users ───────────────────────────────────────────────────────────────────
@@ -558,11 +562,11 @@ class PlanLimitsHttpAppUserTest {
     // ── features ────────────────────────────────────────────────────────────────
 
     @Test
-    void a1_analytics_404OnPlus_200OnPro() {
+    void a1_analytics_403OnPlus_200OnPro() {
         T plus = tenant("plus");
         ResponseEntity<String> no = send(HttpMethod.GET, "/api/v1/analytics/revenue/summary", owner(plus), null);
-        assertThat(no.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
-        assertThat(json(no).path("code").asText()).isEqualTo("FEATURE_NOT_IN_PLAN");
+        assertThat(no.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(json(no).path("code").asText()).isEqualTo("PLAN_FEATURE_LOCKED");
         JsonNode me = json(send(HttpMethod.GET, "/api/v1/me", owner(plus), null));
         assertThat(me.path("planFeatures").path("analytics").asBoolean(true)).isFalse();
         assertThat(me.path("planFeatures").path("bazarPos").asBoolean(true)).isFalse();
@@ -575,13 +579,13 @@ class PlanLimitsHttpAppUserTest {
     }
 
     @Test
-    void a2_bazar_newEventRefusedOnPlus_404() {
+    void a2_bazar_newEventRefusedOnPlus_403() {
         T plus = tenant("plus");
         ResponseEntity<String> ev = send(HttpMethod.POST, "/api/v1/bazar-events", owner(plus),
             "{\"name\":\"Zamalek\",\"startsOn\":\"2026-12-25\",\"endsOn\":\"2026-12-26\",\"locationName\":\"Zamalek booth\","
                 + "\"shopifySyncMode\":\"remove\"}");
-        assertThat(ev.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
-        assertThat(json(ev).path("code").asText()).isEqualTo("FEATURE_NOT_IN_PLAN");
+        assertThat(ev.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(json(ev).path("code").asText()).isEqualTo("PLAN_FEATURE_LOCKED");
         assertThat(pg.queryForObject("SELECT count(*) FROM locations WHERE tenant_id = ?", Integer.class, plus.tenant()))
             .isEqualTo(1);
     }

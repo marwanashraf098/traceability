@@ -96,13 +96,14 @@ public class EntitlementGuard {
     }
 
     /**
-     * Is {@code feature} usable for this action? True when the plan has it — or when it doesn't but nothing is refused
-     * yet (enforced off / dry run: one WOULD BLOCK line, {@code dimension=feature:<name>}).
+     * Is {@code feature} usable for this action? True when the plan has it — or when it doesn't but plan features aren't
+     * refused ({@link EntitlementSettings#featuresRefusing()} off: one WOULD BLOCK line, {@code dimension=feature:<name>}).
+     * Independent of the limit switches (live bug 2026-12-10). Entitlements fails open (unlimited).
      */
     public boolean allows(UUID tenantId, String feature, String action) {
         Entitlements.Effective e = entitlements.effective(tenantId);
         if (e.features().has(feature)) return true;
-        if (!settings.refusing()) {
+        if (!settings.featuresRefusing()) {
             log.info("entitlement WOULD BLOCK tenant={} action={} dimension=feature:{} counted=0 adding=1 limit=0",
                 tenantId, action, feature);
             return true;
@@ -111,9 +112,9 @@ public class EntitlementGuard {
         return false;
     }
 
-    /** 404 FEATURE_NOT_IN_PLAN unless {@link #allows}. */
+    /** 403 PLAN_FEATURE_LOCKED unless {@link #allows}. */
     public void requireFeature(UUID tenantId, String feature, String action) {
-        if (!allows(tenantId, feature, action)) throw EntitlementException.featureNotInPlan();
+        if (!allows(tenantId, feature, action)) throw EntitlementException.featureLocked(feature);
     }
 
     /**

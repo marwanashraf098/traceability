@@ -806,9 +806,18 @@ action=… dimension=… counted=… adding=… limit=…`, refuses nothing), `T
   then counts — 409 `PIECE_ / USER_ / LOCATION_LIMIT_REACHED` {dimension, limit, counted, adding, remaining}, EN + AR;
   the receipt stays open. Never checked: packing, returns, pickups, transfers, stock take, found-it, adjustments —
   returns may push a store over. Shopify's / signup's / setup's own location inserts are never checked.
-- **Features:** Analytics (`AnalyticsPlanFilter`, every `/api/v1/analytics/**`, 404 `FEATURE_NOT_IN_PLAN` before the
-  body; the frontend build flag stays the outer switch) and Bazar POS (new event / start → 404; a live event finishes;
-  /me's `bazar` only while in the plan or a bazar is live). /me `planFeatures` only while refusing and a feature is off.
+- **Features (Pro + Max only; fixed 2026-12-10 — a live Free store saw Finances):** refused through
+  `EntitlementSettings.featuresRefusing()` = `TRACED_PLAN_FEATURES_ENFORCED` (default TRUE; false = kill switch, a
+  WOULD BLOCK line only) — NEVER the limit switches (`refusing()`). 403 `PLAN_FEATURE_LOCKED` {feature, plans [pro,
+  max]} (EN + AR). Analytics / Finances: `AnalyticsPlanFilter`, every `/api/v1/analytics/**` before the body (the
+  Operations Overview reads none of them); Bazar POS: new event / start (a live event finishes; /me's `bazar` only
+  while in the plan or a bazar is live). /me `planFeatures` (every role) while features are refused and one is off.
+  Exempt / demo / review, Pro, Max, a trial and a row-less store before its paid start keep both (`Entitlements`).
+  Frontend: the Finances switch stays on every plan; `AnalyticsRoute` waits for /me (`useLoadedCapabilities` — no
+  analytics request on a locked plan) and shows `FinancesLocked` (includes, Pro / Max prices, Upgrade → Settings ›
+  Billing when a first plan can be bought or plan changes are on with a saved card, else WhatsApp); a 403
+  PLAN_FEATURE_LOCKED anywhere fires `PLAN_FEATURE_LOCKED_EVENT` → the locked page. Tests:
+  PlanFeatureLockHttpAppUserTest (every mapped analytics endpoint), frontend financesLocked.test.tsx.
 - **Archive location:** `POST /locations/{id}/archive` (owner / manager): never the main warehouse / default; refused
   while a counted piece is there or a transfer to it is open (`LOCATION_NOT_EMPTY`). Archived = out of GET /locations
   (unless `includeArchived=true`), never a receiving / transfer / bazar location, not counted.

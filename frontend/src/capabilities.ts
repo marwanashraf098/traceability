@@ -38,8 +38,9 @@ export interface Capabilities {
   /** Billing exemption (TRACED_BILLING_EXEMPT_TENANTS) — owner: Settings › Billing shows "complimentary" only. */
   billingExempt: boolean
   /**
-   * Kashier S6b — the plan's features (both true unless /me's planFeatures says otherwise: limits enforced and the plan
-   * lacks it). analytics false = no Analytics nav / pages; bazarPos false = no "New bazar".
+   * Kashier S6b — the plan's features (both true unless /me's planFeatures says otherwise: the plan lacks it —
+   * TRACED_PLAN_FEATURES_ENFORCED, independent of the limit switches since 2026-12-10). analytics false = the Finances
+   * section opens its locked page (no analytics request); bazarPos false = no "New bazar".
    */
   planFeatures: { analytics: boolean; bazarPos: boolean }
 }
@@ -109,6 +110,20 @@ export function loadCapabilities(): Promise<Capabilities> {
 /** Forget the cached /me answer — tests, and the bazar screens after an event starts / ends (bazarLive changes). */
 export function resetCapabilitiesCache() {
   cache = null
+}
+
+/**
+ * The capabilities once /me answered — null until then. For a screen that must not render (and fire requests) on the
+ * "everything allowed" defaults first: the Finances route (a locked plan sends no analytics request).
+ */
+export function useLoadedCapabilities(): Capabilities | null {
+  const [caps, setCaps] = useState<Capabilities | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    loadCapabilities().then(c => { if (!cancelled) setCaps(c) })
+    return () => { cancelled = true }
+  }, [])
+  return caps
 }
 
 export function useCapabilities(): Capabilities {

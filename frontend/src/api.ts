@@ -89,6 +89,7 @@ export async function authFetch(path: string, opts: RetryOpts = {}): Promise<Res
     return authFetch(path, { ...opts, [RETRY_FLAG]: true })
   }
   if (res.status === 423 && typeof res.clone === "function") noticeFreeGate(res.clone())
+  if (res.status === 403 && typeof res.clone === "function") noticePlanFeatureLocked(res.clone())
   return res
 }
 
@@ -99,6 +100,22 @@ function noticeFreeGate(res: Response) {
   if (typeof res.json !== 'function') return
   res.json().then((b: { code?: string } | null) => {
     if (b?.code === 'FREE_PLAN_SETUP_REQUIRED') window.dispatchEvent(new Event(FREE_GATE_EVENT))
+  }).catch(() => { /* not ours */ })
+}
+
+/**
+ * Plan features (2026-12-10): the event the Finances route listens for — the server answered 403 PLAN_FEATURE_LOCKED
+ * (the plan lost Analytics while a page was open, or /me couldn't be read). detail = the feature ("analytics" |
+ * "bazar_pos").
+ */
+export const PLAN_FEATURE_LOCKED_EVENT = 'traced:plan-feature-locked'
+
+function noticePlanFeatureLocked(res: Response) {
+  if (typeof res.json !== 'function') return
+  res.json().then((b: { code?: string; details?: { feature?: string } } | null) => {
+    if (b?.code === 'PLAN_FEATURE_LOCKED') {
+      window.dispatchEvent(new CustomEvent(PLAN_FEATURE_LOCKED_EVENT, { detail: b.details?.feature ?? null }))
+    }
   }).catch(() => { /* not ours */ })
 }
 
@@ -121,6 +138,7 @@ export async function request<T>(path: string, opts: RetryOpts = {}): Promise<T>
   }
 
   if (res.status === 423 && typeof res.clone === 'function') noticeFreeGate(res.clone())
+  if (res.status === 403 && typeof res.clone === 'function') noticePlanFeatureLocked(res.clone())
   if (!res.ok) throw new Error(`${res.status}: ${res.statusText}`)
   if (res.status === 204 || res.headers.get('content-length') === '0') return null as T
   const ct = res.headers.get('content-type') ?? ''
@@ -1318,7 +1336,7 @@ export async function createUser(payload: {
 
 /** Kashier S6b — the codes whose message the screens show as sent (EN / AR). */
 export const PLAN_LIMIT_CODES = ['PIECE_LIMIT_REACHED', 'USER_LIMIT_REACHED', 'LOCATION_LIMIT_REACHED',
-  'FEATURE_NOT_IN_PLAN'] as const
+  'PLAN_FEATURE_LOCKED'] as const
 
 /** S6b: a line's warning — this receipt would pass the plan's piece limit (finalize decides). */
 export interface PieceLimitWarning {

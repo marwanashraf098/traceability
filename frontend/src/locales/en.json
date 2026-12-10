@@ -5697,6 +5697,24 @@
       "desc_other": "{{total}} pieces · showing {{shown}}",
       "trips_one": "{{value}} trip",
       "trips_other": "{{value}} trips"
+    },
+    "locked": {
+      "title": "Finances is on Pro and Max",
+      "intro": "Upgrade to Pro or Max to see your store's money in one place:",
+      "includes": {
+        "summary": "Revenue, costs and what's left this period, at a glance.",
+        "revenue": "Sales by day, product, city and discount.",
+        "orders": "Every order's money: price, fees, COD and net.",
+        "money": "What Bosta collected, fees and when payouts arrive.",
+        "products": "Profit and returns per product and SKU.",
+        "stock": "Stock value, slow movers and what to restock.",
+        "delivery": "Delivery success, refusals and failure reasons.",
+        "customers": "Repeat buyers, top customers and governorates."
+      },
+      "perMonth": "EGP {{amount}} / month",
+      "perYear": "or EGP {{amount}} / year",
+      "upgrade": "Upgrade",
+      "whatsapp": "Need Finances? Contact us on WhatsApp"
     }
   },
   "shopifyUpgradeNotice": {

@@ -24,8 +24,9 @@ import java.util.function.Function;
  * Kashier S6b — what the owner sees and is sent about plan limits. Every method runs on the caller's transaction +
  * tenant context and only where BillingRollout is on for the tenant:
  * <ul>
- *   <li>{@link #forMe} — GET /me: {@code planFeatures} {analytics, bazarPos} (every role, only while refusals are on and
- *       the plan lacks one — hidden nav, the hidden "New bazar"), {@code planLimitNotice} (owner only): {@code restricted}
+ *   <li>{@link #forMe} — GET /me: {@code planFeatures} {analytics, bazarPos} (every role, only while plan features are
+ *       refused — {@code TRACED_PLAN_FEATURES_ENFORCED}, default on, independent of the limit switches — and the plan
+ *       lacks one: the locked Finances page, the hidden "New bazar"), {@code planLimitNotice} (owner only): {@code restricted}
  *       (effective Free AND over a limit AND refusals on — "upgrade, or choose what to keep") else, with
  *       {@code TRACED_ENTITLEMENTS_NOTICES_ENABLED}, the highest dimension at ≥ 80 % ({@code limit_80} / {@code limit_100}).
  *       Absent otherwise, so every other /me is unchanged.</li>
@@ -100,14 +101,16 @@ public class PlanLimitNotices {
         boolean wantUsage = owner || "manager".equals(role);
         boolean refusing = settings.refusing();
         boolean wantNotice = refusing || (owner && settings.noticesEnabled());
-        if (!wantNotice && !wantUsage) return Me.NONE;
+        // Plan features follow TRACED_PLAN_FEATURES_ENFORCED, never the limit switches (live bug 2026-12-10).
+        boolean featuresRefusing = settings.featuresRefusing();
+        if (!wantNotice && !wantUsage && !featuresRefusing) return Me.NONE;
         if (!rollout.on(tenantId)) return Me.NONE;
         Entitlements.Effective e = entitlements.effective(tenantId);
         Map<String, Long> counts = new HashMap<>();
         Function<String, Long> count = dim -> counts.computeIfAbsent(dim, d -> PlanUsage.count(jdbc, tenantId, d));
         Map<String, Object> features = null;
         boolean bazarAllowed = true;
-        if (refusing && (!e.features().analytics() || !e.features().bazarPos())) {
+        if (featuresRefusing && (!e.features().analytics() || !e.features().bazarPos())) {
             features = new LinkedHashMap<>();
             features.put("analytics", e.features().analytics());
             features.put("bazarPos", e.features().bazarPos());

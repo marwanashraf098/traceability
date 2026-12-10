@@ -13,7 +13,7 @@ import java.util.Map;
 public class EntitlementException extends ApiException {
 
     public enum Code {
-        PIECE_LIMIT_REACHED, USER_LIMIT_REACHED, LOCATION_LIMIT_REACHED, FEATURE_NOT_IN_PLAN,
+        PIECE_LIMIT_REACHED, USER_LIMIT_REACHED, LOCATION_LIMIT_REACHED, PLAN_FEATURE_LOCKED,
         LOCATION_NOT_EMPTY, LOCATION_CANNOT_BE_ARCHIVED, LOCATION_NOT_FOUND
     }
 
@@ -59,10 +59,19 @@ public class EntitlementException extends ApiException {
         };
     }
 
-    /** A feature the plan doesn't include: 404, like a path that isn't there. */
-    static EntitlementException featureNotInPlan() {
-        return new EntitlementException(Code.FEATURE_NOT_IN_PLAN,
-            "This isn't part of your plan.", "هذه الميزة ليست ضمن باقتك.", HttpStatus.NOT_FOUND, null);
+    /**
+     * A feature the plan doesn't include (2026-12-10): 403 PLAN_FEATURE_LOCKED, details {feature, plans: [pro, max]} —
+     * Analytics / Finances and Bazar POS are on Pro and Max only.
+     */
+    public static EntitlementException featureLocked(String feature) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("feature", feature);
+        d.put("plans", java.util.List.of("pro", "max"));
+        boolean bazar = Entitlements.FEATURE_BAZAR_POS.equals(feature);
+        return new EntitlementException(Code.PLAN_FEATURE_LOCKED,
+            bazar ? "Bazar POS is on the Pro and Max plans." : "Finances is on the Pro and Max plans.",
+            bazar ? "نقطة بيع البازار متاحة في باقتَي Pro وMax." : "المالية متاحة في باقتَي Pro وMax.",
+            HttpStatus.FORBIDDEN, d);
     }
 
     public static EntitlementException locationNotEmpty(long pieces, long openTransfers) {

@@ -178,7 +178,7 @@ public class ApiExceptionHandler {
     }
 
     // Kashier S6b — plan limits: {code, message_en, message_ar, details?} (details = {dimension, limit, counted,
-    // adding, remaining} on the limit codes; absent on FEATURE_NOT_IN_PLAN).
+    // adding, remaining} on the limit codes; on PLAN_FEATURE_LOCKED: {feature, plans}).
     @ExceptionHandler(com.traceability.billing.entitlements.EntitlementException.class)
     ResponseEntity<BazarErrorBody> handleEntitlementException(
             com.traceability.billing.entitlements.EntitlementException ex) {

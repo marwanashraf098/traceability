@@ -100,7 +100,7 @@ public class BazarService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Map<String, Object> create(CreateEvent req, UUID actorUserId) {
         UUID tenantId = requireEnabled();
-        // Kashier S6b — a NEW bazar needs Bazar POS in the plan (Pro / Max): 404 FEATURE_NOT_IN_PLAN otherwise.
+        // Kashier S6b — a NEW bazar needs Bazar POS in the plan (Pro / Max): 403 PLAN_FEATURE_LOCKED otherwise (2026-12-10).
         if (entitlementGuard != null) {
             entitlementGuard.requireFeature(tenantId,
                 com.traceability.billing.entitlements.Entitlements.FEATURE_BAZAR_POS, "bazar_event_create");

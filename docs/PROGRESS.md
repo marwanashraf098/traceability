@@ -4,6 +4,22 @@
 
 ## Current state
 
+**Analytics / Bazar POS plan lock fixed (2026-12-10; NO migration; branch `fix/analytics-plan-gate`, merged to main).**
+Live bug: a Free store saw Finances with real data. Cause: `EntitlementGuard.allows` / `requireFeature` and /me
+`planFeatures` refused a missing feature only while the LIMIT switches refused (`TRACED_ENTITLEMENTS_ENFORCED` + dry
+run off) — off in prod, so Free / Plus got Analytics and could create / start a bazar; the frontend's lock read
+`planFeatures` (absent → allowed) and drew pages before /me answered. Now features have their own switch
+`TRACED_PLAN_FEATURES_ENFORCED` (default TRUE; false = kill switch, WOULD BLOCK log only): every `/api/v1/analytics/**`
+→ 403 `PLAN_FEATURE_LOCKED` {feature, plans [pro, max]} (EN + AR) on Free / Plus; bazar create / start the same (a live
+bazar finishes); `FEATURE_NOT_IN_PLAN` (404) is gone. /me `planFeatures` for every role whenever a feature is off.
+Frontend: the Finances switch stays on every plan; `AnalyticsRoute` waits for /me and shows `FinancesLocked` (what it
+includes, Pro / Max prices, Upgrade or WhatsApp +20 122 165 0074) — no analytics request on a locked plan; a 403
+PLAN_FEATURE_LOCKED switches an open page to it. Exempt / demo / review, Pro, Max, trial, row-less before the paid start
+keep access. Embedded app has no finance reads (and analytics is owner-only). Overview unaffected. Tests:
+PlanFeatureLockHttpAppUserTest (9), financesLocked.test.tsx (7); PlanLimitsHttpAppUserTest a1 / a2 / d1 / d2 updated
+(approved). Revert-checked: guard on refusing() → f1/f2/b1 red; filter skipped → f1/f2 red; forMe on refusing() →
+f1/f2/m1 red; BillingRollout.exempt → false → e1 red; frontend G1b–G6 red.
+
 **Paid plan gate — option (c) (2026-12-10; V290; branch `feat/paid-plan-gate`, merged to main).** The Free
 gate now also opens for a paid store (Plus / Pro) that activates a plan its usage doesn't fit: `PaidPlanFit` marks the
 subscription keep-required at activation (first payment or upgrade, after the restore, own savepoint) + ledger

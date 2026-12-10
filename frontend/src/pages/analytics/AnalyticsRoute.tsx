@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { Navigate, useLocation, useParams } from 'react-router-dom'
 import { isReadyPage } from '../../analytics/flag'
 import SummaryPage from './SummaryPage'
@@ -9,7 +10,9 @@ import ProductsPage from './ProductsPage'
 import StockPage from './StockPage'
 import CustomersPage from './CustomersPage'
 import { AnalyticsDrawers } from './drawers'
-import { useCapabilities } from '../../capabilities'
+import { useLoadedCapabilities } from '../../capabilities'
+import { PLAN_FEATURE_LOCKED_EVENT } from '../../api'
+import FinancesLocked from './FinancesLocked'
 
 /**
  * /analytics/:page — lazy-loaded from App.tsx so analytics code stays out of the main bundle.
@@ -18,9 +21,21 @@ import { useCapabilities } from '../../capabilities'
 export default function AnalyticsRoute() {
   const { page } = useParams()
   const { search } = useLocation()
-  // Kashier S6b — Analytics isn't in the plan (Free / Plus while limits are enforced): leave for the overview.
-  const caps = useCapabilities()
-  if (!caps.planFeatures.analytics) return <Navigate to="/overview" replace />
+  // Plan features (2026-12-10) — Finances is Pro / Max only. Nothing renders until /me answered, so a locked plan
+  // never fires an analytics request; a 403 PLAN_FEATURE_LOCKED from any page (the plan changed while it was open)
+  // switches to the locked page too.
+  const caps = useLoadedCapabilities()
+  const [lockedByServer, setLockedByServer] = useState(false)
+  useEffect(() => {
+    const onLocked = (e: Event) => {
+      const feature = (e as CustomEvent<string | null>).detail
+      if (feature == null || feature === 'analytics') setLockedByServer(true)
+    }
+    window.addEventListener(PLAN_FEATURE_LOCKED_EVENT, onLocked)
+    return () => window.removeEventListener(PLAN_FEATURE_LOCKED_EVENT, onLocked)
+  }, [])
+  if (!caps) return null
+  if (!caps.planFeatures.analytics || lockedByServer) return <FinancesLocked billing={caps.billing} />
   if (!page || !isReadyPage(page)) return <Navigate to={`/analytics/summary${search}`} replace />
   const body = page === 'summary' ? <SummaryPage />
     : page === 'revenue' ? <RevenuePage />

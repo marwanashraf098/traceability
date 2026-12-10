@@ -131,6 +131,9 @@ traced:
     enforced: ${TRACED_ENTITLEMENTS_ENFORCED:false}
     dry-run: ${TRACED_ENTITLEMENTS_DRY_RUN:true}
     notices-enabled: ${TRACED_ENTITLEMENTS_NOTICES_ENABLED:false}
+    # Plan features (Finances / Analytics, Bazar POS — Pro + Max only): refused on Free / Plus with 403
+    # PLAN_FEATURE_LOCKED, independent of the two limit switches above (live bug 2026-12-10). false = kill switch.
+    features-enforced: ${TRACED_PLAN_FEATURES_ENFORCED:true}
   # Kashier billing (BillingRollout): TRACED_BILLING_ENABLED=true turns billing on for every tenant; TRACED_BILLING_TENANTS
   # (comma-separated tenant ids) turns it on for those only. Both empty / false = off everywhere (S1: nothing reads it).
   billing:
