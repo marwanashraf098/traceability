@@ -19,8 +19,8 @@ gate".
   plan-hold Shopify switch off) → no Shopify bar; Settings changes apply on "Apply my choice now"; one Shopify call per
   keep run (a re-apply after hide time sends one more).
 
-**Soccer Corner Mystery kit void — one-off ops runner (2026-12-10; NO migration; branch `ops/mystery-kit-void`,
-worktree `~/Documents/traceability-mkvoid`, merged into main 2026-12-10, NOT deployed / run yet).** The owner confirmed
+**Soccer Corner Mystery kit void — one-off ops runner (2026-12-10; NO migration; branch `ops/mystery-kit-void` (kept
+on origin), merged into main aa6a3790, DEPLOYED 2026-12-10; void in progress, push pending — Marawan runs prod).** The owner confirmed
 the 3 "Mystery kit" products (12 variants × 1,000, all `available`, count-only receipt 75e9dc96, 11,999 unlabelled) are
 placeholder stock; every piece is voided and Shopify gets the normal −1 per piece. Must be live before the 03:00 Cairo
 Free move (11 Dec): billing count 12,731 → 731.
@@ -50,9 +50,14 @@ Free move (11 Dec): billing count 12,731 → 731.
   revert-checked: the claim in its own REQUIRES_NEW transaction fails m4 at :257; THROTTLED back-off; ambiguous stop +
   re-run). Green, with NamedDecrementSetGuardTest, MainLevelInactiveGuardTest, RecurringJobZonesTest.
 - Endpoint registries (existing tests, edits approved 2026-12-10): `PortalOrderLeakTest` + `ShadowOrderLeakTest` register POST and GET `/api/v1/ops/mystery-kit-void` as `skip(R_OPS)` (2 lines each), `RlsCoverageTest` EXEMPT has the GET (1 entry). **The follow-up that removes the runner takes these 5 test lines out too.**
-- Prod order (Marawan runs, reviewed between steps): deploy --no-cache with the flag on → dry_run (expect 12 × 1,000,
-  all send, −12,000) → void (expect 731) → push (expect all applied, Shopify Main 0) → next Soccer Corner reconcile run
-  (expect no writes, no large_change_held) → flag off. Remove the runner afterwards.
+- **Prod status (2026-12-10):** deployed (aa6a3790) with `TRACED_OPS_MYSTERY_KIT_VOID_ENABLED=true`. Dry run 15:04
+  Cairo: clean — 12 variants × 1,000, all `send`, −12,000, outOfScope empty, billing 12,737 → 737 (6 pieces received
+  since the diagnosis, so 737, not 731). `void` started ~15:10 (in progress). `push` pending Marawan's review of the void
+  report. Then: the next Soccer Corner reconcile run (expect no writes, no large_change_held).
+- **Follow-up (after push is done and checked):** set `TRACED_OPS_MYSTERY_KIT_VOID_ENABLED=false` in prod `.env` +
+  `up -d --force-recreate app`; then remove the runner in code — `MysteryKitVoidRunner`, `OpsMysteryKitVoidController`,
+  `MysteryKitVoidRunnerTest`, the `ops.mystery-kit-void` entry in application.yml, and the 5 test lines (2
+  PortalOrderLeakTest, 2 ShadowOrderLeakTest, 1 RlsCoverageTest EXEMPT); run the FULL backend suite with that change.
 
 **No-save-card fallback, Phase A + configurable paid start date (2026-12-10; NO migration; branch `feat/no-save-card`,
 NOT merged — waiting for Marawan's OK).** Kashier's live account can't save cards yet (tokenization not enabled), so
