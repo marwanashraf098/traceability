@@ -88,7 +88,18 @@ export async function authFetch(path: string, opts: RetryOpts = {}): Promise<Res
     await refreshOrLogout(!!opts[RETRY_FLAG])
     return authFetch(path, { ...opts, [RETRY_FLAG]: true })
   }
+  if (res.status === 423 && typeof res.clone === "function") noticeFreeGate(res.clone())
   return res
+}
+
+/** Free plan gate: the event FreeGateHost listens for — the server answered 423 FREE_PLAN_SETUP_REQUIRED. */
+export const FREE_GATE_EVENT = 'traced:free-gate'
+
+function noticeFreeGate(res: Response) {
+  if (typeof res.json !== 'function') return
+  res.json().then((b: { code?: string } | null) => {
+    if (b?.code === 'FREE_PLAN_SETUP_REQUIRED') window.dispatchEvent(new Event(FREE_GATE_EVENT))
+  }).catch(() => { /* not ours */ })
 }
 
 export async function request<T>(path: string, opts: RetryOpts = {}): Promise<T> {
@@ -109,6 +120,7 @@ export async function request<T>(path: string, opts: RetryOpts = {}): Promise<T>
     return request<T>(path, { ...opts, [RETRY_FLAG]: true })
   }
 
+  if (res.status === 423 && typeof res.clone === 'function') noticeFreeGate(res.clone())
   if (!res.ok) throw new Error(`${res.status}: ${res.statusText}`)
   if (res.status === 204 || res.headers.get('content-length') === '0') return null as T
   const ct = res.headers.get('content-type') ?? ''
@@ -1377,7 +1389,18 @@ export interface Me {
   billingTrial?: BillingTrial
   /** The sidebar pieces card (owner / manager, billing on for the store); absent otherwise. */
   planUsage?: PlanUsage
+  /** Free plan gate — setup (owner) / waiting (manager, worker) while gated; scheduled (owner / manager) from the
+   *  confirm until the Shopify date. Absent otherwise. */
+  freeGate?: FreeGateMe
 }
+
+/** /me freeGate. */
+export type FreeGateMe =
+  | { state: 'setup'; step: number; hideAt: string; defaultAt: string
+      recommendedPlan?: { code: string; amountMinor: number; interval: string }
+      counts: { users: number; locations: number; pieces: number } }
+  | { state: 'waiting'; hideAt: string; defaultAt: string; ownerName: string | null; remindedAt?: string }
+  | { state: 'scheduled'; hideAt: string; heldPieces: number; canPay: boolean }
 
 /** /me planUsage — the effective plan and its pieces (limit null = unlimited). state = the effective plan's source. */
 export interface PlanUsage {
@@ -6017,4 +6040,151 @@ export function isKashierPaymentUrl(url: string): boolean {
   } catch {
     return false
   }
+}
+
+
+// ── Free plan gate ────────────────────────────────────────────────────────────
+
+export interface FreeGatePlan {
+  code: string
+  interval: string
+  amountMinor: number
+  limits: { pieces: number | null; users: number | null; locations: number | null }
+  removes: { users: number; locations: number; pieces: number }
+  fits: boolean
+}
+
+export interface FreeGateTransfer {
+  id: string
+  source: string | null
+  destination: string | null
+  pieces: number
+  bazarId?: string
+  bazarName?: string
+}
+
+/** GET /free-gate for the owner while gated (state setup). */
+export interface FreeGateOwnerView {
+  state: 'setup'
+  step: number
+  hideAt: string
+  defaultAt: string
+  counts: { users: number; locations: number; pieces: number }
+  freeLimits: { users: number | null; locations: number | null; pieces: number | null }
+  plans: FreeGatePlan[]
+  recommendedPlan: string | null
+  users: { id: string; name: string; role: 'owner' | 'manager' | 'worker'; keeps: boolean }[]
+  locations: { id: string; name: string; pieces: number; main: boolean; kept: boolean; busy: boolean
+               transfers?: FreeGateTransfer[] }[]
+  locationsBlocked: boolean
+  confirm: { keptLocation: string | null; sellableKept: number; alwaysKept: number; total: number
+             limit: number | null; signedOut: number; archived: number; held: number; fits: boolean }
+}
+
+export type FreeGateView = FreeGateOwnerView | (FreeGateMe & { state: 'waiting' | 'scheduled' }) | { state: 'none' }
+
+/** A refused free-gate / picker call → ServerMessageError (EN + AR as sent). */
+async function gateRefusal(res: Response): Promise<Error> {
+  const b = await res.json().catch(() => null) as { code?: string; message_en?: string; message_ar?: string } | null
+  return new ServerMessageError(res.status, b?.code, b?.message_en ?? `${res.status}`, b?.message_ar)
+}
+
+async function gateCall<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const res = await authFetch(path, {
+    method,
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  if (!res.ok) throw await gateRefusal(res)
+  return res.json()
+}
+
+export function getFreeGate() { return gateCall<FreeGateView>('/free-gate') }
+export function saveFreeGateStep(step: number) { return gateCall<{ step: number }>('/free-gate/step', 'PUT', { step }) }
+export function confirmFreeGate(acknowledged: boolean) {
+  return gateCall<{ held: number; hideAt: string; shopifyNow: boolean }>('/free-gate/confirm', 'POST', { acknowledged })
+}
+export function reapplyFreeGate() {
+  return gateCall<{ held: number; released: number; heldPieces: number }>('/free-gate/reapply', 'POST', {})
+}
+export function remindOwner() { return gateCall<{ remindedAt: string }>('/free-gate/remind', 'POST', {}) }
+
+export interface FreeGateHeld {
+  hideAt: string | null
+  heldPieces: number
+  variants: { variantId: string; productTitle: string; variantTitle: string | null; sku: string | null
+              held: number; shopifyToday: number; shopifyAfter: number }[]
+}
+export function getFreeGateHeld() { return gateCall<FreeGateHeld>('/free-gate/held') }
+
+// ── The keep picker (Free plan gate step 3 + Settings › Billing) ─────────────
+
+export type KeepMethod = 'variants' | 'keep' | 'aside'
+
+export interface KeepPiecesVariant {
+  variantId: string
+  productTitle: string | null
+  variantTitle: string | null
+  sku: string | null
+  inStock: number
+  kept: number
+  aside: number
+  keepScanned: number
+  asideScanned: number
+  ticked: boolean
+  tooBig: boolean
+}
+
+export interface KeepPiecesSummary {
+  room: number
+  kept: number
+  aside: number
+  keepScans: number
+  asideScans: number
+  stillToPutAside: number
+  roomLeft: number
+  fits: boolean
+}
+
+export interface KeepPiecesView extends KeepPiecesSummary {
+  target: { planCode: string; pieceLimit: number; at: string | null; onFree: boolean }
+  location: { id?: string; name?: string }
+  method: KeepMethod
+  limit: number
+  alwaysKept: number
+  alwaysKeptBreakdown: { reserved: number; packed: number; damaged: number; lost: number; other: number }
+  sellable: number
+  asideElsewhere: number
+  variants: KeepPiecesVariant[]
+}
+
+export type KeepScanResult =
+  | { result: 'ok'; mode: 'keep' | 'aside'; pieceId: string; pieceCode: string; variantId?: string
+      productTitle?: string; variantTitle?: string; summary: KeepPiecesSummary }
+  | { result: 'rejected'; code: 'UNKNOWN_PIECE' | 'ALWAYS_KEPT' | 'CANT_PUT_ASIDE' | 'NOT_IN_STOCK'
+        | 'NOT_IN_KEPT_LOCATION' | 'ALREADY_SCANNED' | 'NO_ROOM'
+      pieceId?: string; pieceCode?: string; productTitle?: string; variantTitle?: string
+      status?: string; orderNumber?: string }
+
+/** null when there is nothing to choose (no plan boundary and not on Free). */
+export async function getKeepPieces(): Promise<KeepPiecesView | null> {
+  const res = await authFetch('/billing/keep/pieces')
+  if (res.status === 404 || res.status === 409) return null
+  if (!res.ok) throw await gateRefusal(res)
+  return res.json()
+}
+export function setKeepMethod(method: KeepMethod) {
+  return gateCall<KeepPiecesView>('/billing/keep/pieces/method', 'PUT', { method })
+}
+export function tickKeepVariant(variantId: string, keep: boolean) {
+  return gateCall<KeepPiecesView>(`/billing/keep/pieces/variants/${variantId}`, 'PUT', { keep })
+}
+export function scanKeepPiece(code: string, mode: 'keep' | 'aside', relayEventId?: string) {
+  return gateCall<KeepScanResult>('/billing/keep/pieces/scan', 'POST', { code, mode, relayEventId })
+}
+export function undoKeepScan(pieceId: string) {
+  return gateCall<KeepPiecesSummary>(`/billing/keep/pieces/scans/${encodeURIComponent(pieceId)}`, 'DELETE')
+}
+export function clearKeepScans(mode?: 'keep' | 'aside') {
+  return gateCall<KeepPiecesView>(`/billing/keep/pieces/scans${mode ? `?mode=${mode}` : ''}`, 'DELETE')
 }

@@ -1,0 +1,376 @@
+import { useCallback, useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Check, Sparkles } from 'lucide-react'
+import {
+  FreeGateMe, FreeGateOwnerView, FreeGatePlan, KeepPiecesView, ServerMessageError,
+  confirmFreeGate, getFreeGate, logoutThisDevice, saveFreeGateStep, startCheckout,
+} from '../../api'
+import { clearAccessToken } from '../../auth'
+import { cairoDate, egp } from '../../pages/settings/billingUi'
+import { Button, Modal, Spinner, cn } from '../ui'
+import KeepPiecesPicker from './KeepPiecesPicker'
+
+// Free plan gate — the owner's full-screen setup (no sidebar): 1 Users (info), 2 Location (main warehouse kept, busy
+// locations must be resolved first), 3 Pieces (the shared keep picker), 4 Confirm. Every step has the top bar ("Keep
+// everything from EGP 999 / month" + Pay now); steps 1–3 have the "Skip all of this" panel with the smallest plan that
+// keeps everything. The step is saved on the server; nothing moves until "Confirm and continue".
+
+const STEPS = ['users', 'location', 'pieces', 'confirm'] as const
+
+export default function FreeGateOwner({ onCleared }: { onCleared: () => Promise<FreeGateMe | null> }) {
+  const { t, i18n } = useTranslation()
+  const lang = i18n.language === 'ar' ? 'ar' : 'en'
+  const [view, setView] = useState<FreeGateOwnerView | null>(null)
+  const [step, setStep] = useState(1)
+  const [pieces, setPieces] = useState<KeepPiecesView | null>(null)
+  const [plansOpen, setPlansOpen] = useState(false)
+  const [paying, setPaying] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const reload = useCallback(async () => {
+    const v = await getFreeGate()
+    if (v.state !== 'setup') { await onCleared(); return null }
+    const owner = v as FreeGateOwnerView
+    setView(owner)
+    return owner
+  }, [onCleared])
+
+  useEffect(() => {
+    reload().then(v => { if (v) setStep(Math.min(4, Math.max(1, v.step))) })
+      .catch(() => setError(t('freeGate.pieces.errors.generic')))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  function fail(e: unknown) {
+    setError(e instanceof ServerMessageError ? e.messageFor(i18n.language) : t('freeGate.pieces.errors.generic'))
+  }
+
+  async function go(next: number) {
+    setError(null)
+    setStep(next)
+    window.scrollTo?.(0, 0)
+    try { await saveFreeGateStep(next) } catch { /* the step is a convenience — the screen still moves */ }
+    if (next === 2 || next === 4) reload().catch(fail)
+  }
+
+  async function pay(code: string) {
+    setPaying(code)
+    setError(null)
+    try {
+      const { redirectUrl } = await startCheckout(code, 'month')
+      window.location.assign(redirectUrl)
+    } catch (e) {
+      fail(e)
+      setPaying(null)
+    }
+  }
+
+  async function signOut() {
+    try { await logoutThisDevice() } catch { /* signing out anyway */ }
+    clearAccessToken()
+    window.location.href = '/login'
+  }
+
+  if (!view) {
+    return (
+      <main className="min-h-screen bg-bg flex items-center justify-center" data-testid="free-gate-owner">
+        {error ? <p role="alert" className="text-small text-danger">{error}</p> : <Spinner />}
+      </main>
+    )
+  }
+
+  const plans = view.plans
+  const cheapest = plans[0]
+  const recommended = plans.find(p => p.code === view.recommendedPlan) ?? plans[plans.length - 1]
+  const priceOf = (p?: FreeGatePlan) => (p ? `EGP ${egp(p.amountMinor, lang)}` : '')
+  const free = view.freeLimits
+  const others = view.users.filter(u => !u.keeps)
+  const owner = view.users.find(u => u.keeps)
+  const date = cairoDate(view.hideAt, lang)
+
+  return (
+    <main dir={lang === 'ar' ? 'rtl' : 'ltr'} className="min-h-screen bg-bg flex flex-col" data-testid="free-gate-owner">
+      {/* Top bar — every step. */}
+      <div className="flex-shrink-0 bg-primary text-white px-5 py-3 flex flex-wrap items-center gap-3" data-testid="free-gate-topbar">
+        <Sparkles size={18} aria-hidden className="text-trace-blue" />
+        <p className="flex-1 min-w-0 m-0 text-small font-semibold">
+          {t('freeGate.topBar.keep', { price: priceOf(cheapest) })}
+        </p>
+        <button type="button" onClick={() => setPlansOpen(true)} data-testid="free-gate-topbar-pay"
+          className="rounded-lg bg-trace-blue hover:bg-trace-blue-hover text-white text-small font-semibold px-3.5 py-1.5">
+          {t('freeGate.topBar.payNow')}
+        </button>
+        <button type="button" onClick={signOut} className="text-caption text-white/70 underline">{t('freeGate.topBar.signOut')}</button>
+      </div>
+
+      <div className="flex-1 w-full max-w-5xl mx-auto px-5 max-sm:px-3 py-8 flex flex-col gap-6">
+        <header className="flex flex-col gap-2">
+          <p className="text-caption text-muted uppercase tracking-wider">{t('freeGate.stepOf', { step })}</p>
+          <h1 className="text-h1 text-primary">{t('freeGate.title')}</h1>
+          <p className="text-small text-muted max-w-3xl">
+            {t('freeGate.intro', { users: free.users ?? '∞', locations: free.locations ?? '∞', pieces: free.pieces ?? '∞' })}
+          </p>
+          <ol className="flex flex-wrap gap-2 mt-1" aria-label={t('freeGate.stepOf', { step })}>
+            {STEPS.map((s, i) => (
+              <li key={s} aria-current={step === i + 1 ? 'step' : undefined}
+                className={cn('rounded-full px-3 py-1 text-caption font-semibold border',
+                  step === i + 1 ? 'border-trace-blue bg-trace-blue text-white'
+                    : step > i + 1 ? 'border-success/40 bg-success/[0.08] text-success-text' : 'border-line text-muted')}>
+                {step > i + 1 && <Check size={12} aria-hidden className="inline me-1" />}
+                {i + 1}. {t(`freeGate.steps.${s}`)}
+              </li>
+            ))}
+          </ol>
+        </header>
+
+        <div className={cn('grid gap-6', step < 4 && 'lg:grid-cols-[1fr_320px]')}>
+          <section className="rounded-2xl border border-line bg-surface p-6 max-sm:p-4 flex flex-col gap-4 min-w-0">
+            {step === 1 && (
+              <div className="flex flex-col gap-4" data-testid="free-gate-step-users">
+                <h2 className="text-h2 text-primary">{t('freeGate.users.title')}</h2>
+                <p className="text-small text-muted">{t('freeGate.users.body', { limit: free.users ?? 1 })}</p>
+                <ul className="rounded-xl border border-line divide-y divide-line">
+                  {owner && (
+                    <li className="flex items-center gap-3 px-3 py-2.5">
+                      <span className="flex-1 text-small text-primary font-semibold"><bdi>{owner.name}</bdi></span>
+                      <span className="text-caption text-success-text font-semibold">{t('freeGate.users.you')}</span>
+                    </li>
+                  )}
+                  {others.map(u => (
+                    <li key={u.id} className="flex items-center gap-3 px-3 py-2.5">
+                      <span className="flex-1 text-small text-primary"><bdi>{u.name}</bdi>{' '}
+                        <span className="text-muted">· {t(`billing.keep.role.${u.role}`, { defaultValue: u.role })}</span></span>
+                      <span className="text-caption text-muted">{t('freeGate.users.signedOut')}</span>
+                    </li>
+                  ))}
+                </ul>
+                <Nudge plans={plans} />
+              </div>
+            )}
+
+            {step === 2 && (
+              <div className="flex flex-col gap-4" data-testid="free-gate-step-location">
+                <h2 className="text-h2 text-primary">{t('freeGate.location.title')}</h2>
+                <p className="text-small text-muted">{t('freeGate.location.body', { limit: free.locations ?? 1 })}</p>
+                <ul className="flex flex-col gap-2">
+                  {view.locations.map(l => (
+                    <li key={l.id} data-testid={`free-gate-location-${l.id}`}
+                      className={cn('rounded-xl border px-4 py-3 flex flex-col gap-1.5',
+                        l.kept ? 'border-trace-blue bg-trace-blue/[0.06]' : l.busy ? 'border-warning/50 bg-warning/[0.06]' : 'border-line')}>
+                      <div className="flex items-center gap-3">
+                        <input type="radio" checked={l.kept} readOnly disabled aria-label={l.name} />
+                        <span className="flex-1 text-small font-semibold text-primary"><bdi>{l.name}</bdi></span>
+                        <span className="text-caption text-muted">{t('freeGate.location.pieces', { count: l.pieces })}</span>
+                        <span className={cn('text-caption font-semibold', l.kept ? 'text-trace-blue' : l.busy ? 'text-warning-text' : 'text-muted')}>
+                          {l.kept ? t('freeGate.location.kept') : l.busy ? t('freeGate.location.busy') : t('freeGate.location.archived')}
+                        </span>
+                      </div>
+                      {!l.kept && (l.transfers ?? []).map(tr => (
+                        <p key={tr.id} className="text-caption text-primary flex flex-wrap gap-x-2">
+                          <span>{tr.bazarName ? t('freeGate.location.bazar', { name: tr.bazarName })
+                            : t('freeGate.location.transfer', { source: tr.source ?? '', destination: tr.destination ?? '', count: tr.pieces })}</span>
+                          <a className="underline text-trace-blue font-semibold" data-testid={`free-gate-resolve-${tr.id}`}
+                            href={tr.bazarId ? `/bazar/${tr.bazarId}` : `/transfers/${tr.id}`} target="_blank" rel="noreferrer">
+                            {tr.bazarId ? t('freeGate.location.resolveBazar') : t('freeGate.location.resolveTransfer')}
+                          </a>
+                        </p>
+                      ))}
+                    </li>
+                  ))}
+                </ul>
+                {view.locationsBlocked && (
+                  <p role="alert" className="text-small text-warning-text" data-testid="free-gate-locations-blocked">
+                    {t('freeGate.location.blocked')}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {step === 3 && (
+              <div className="flex flex-col gap-4" data-testid="free-gate-step-pieces">
+                <h2 className="text-h2 text-primary">{t('freeGate.pieces.title')}</h2>
+                <KeepPiecesPicker onView={setPieces} onDone={() => go(4)} />
+              </div>
+            )}
+
+            {step === 4 && (
+              <Confirm view={view} date={date} priceOf={priceOf} recommended={recommended} paying={paying}
+                onPay={pay} onBack={() => go(3)} onPlans={() => setPlansOpen(true)} onConfirmed={onCleared} />
+            )}
+
+            {error && <p role="alert" className="text-small text-danger" data-testid="free-gate-error">{error}</p>}
+
+            {step < 4 && (
+              <div className="flex items-center justify-between gap-3 pt-2 border-t border-line">
+                <Button variant="secondary" onClick={() => go(step - 1)} disabled={step === 1}>{t('freeGate.confirm.back')}</Button>
+                <Button onClick={() => go(step + 1)}
+                  disabled={(step === 2 && view.locationsBlocked) || (step === 3 && !(pieces?.fits ?? false))}>
+                  {t('freeGate.confirm.continue')}
+                </Button>
+              </div>
+            )}
+          </section>
+
+          {step < 4 && recommended && (
+            <aside className="rounded-2xl bg-primary text-white p-6 flex flex-col gap-3 h-fit" data-testid="free-gate-skip">
+              <h2 className="text-h3">{t('freeGate.skip.title')}</h2>
+              <p className="text-small text-white/80">
+                {recommended.fits
+                  ? t('freeGate.skip.body', { plan: t(`settings.billing.plans.${recommended.code}`), users: view.counts.users,
+                                              locations: view.counts.locations, pieces: view.counts.pieces })
+                  : t('freeGate.skip.bodyNoFit', { plan: t(`settings.billing.plans.${recommended.code}`) })}
+              </p>
+              <button type="button" disabled={paying != null} onClick={() => pay(recommended.code)} data-testid="free-gate-skip-pay"
+                className="rounded-lg bg-trace-blue hover:bg-trace-blue-hover text-white text-small font-semibold px-4 py-2.5 disabled:opacity-60">
+                {t('freeGate.skip.payNow', { price: priceOf(recommended) })}
+              </button>
+              <button type="button" onClick={() => setPlansOpen(true)} className="text-small underline text-white/80">
+                {t('freeGate.skip.seeAll')}
+              </button>
+              <p className="text-caption text-white/60">{t('freeGate.deadline', { date: cairoDate(view.defaultAt, lang) })}</p>
+            </aside>
+          )}
+        </div>
+      </div>
+
+      {plansOpen && (
+        <Modal title={t('freeGate.plansDialog.title')} onClose={() => setPlansOpen(false)}>
+          <ul className="flex flex-col gap-2" data-testid="free-gate-plans">
+            {plans.map(p => (
+              <li key={p.code} className={cn('rounded-xl border px-4 py-3 flex items-center gap-3',
+                p.code === recommended?.code ? 'border-trace-blue' : 'border-line')}>
+                <div className="flex-1 min-w-0">
+                  <p className="text-small font-semibold text-primary">
+                    {t(`settings.billing.plans.${p.code}`)} · {t('freeGate.plansDialog.perMonth', { price: priceOf(p) })}
+                    {p.code === recommended?.code && <span className="ms-2 text-caption text-trace-blue">{t('freeGate.confirm.recommended')}</span>}
+                  </p>
+                  <p className="text-caption text-muted">{t('freeGate.plansDialog.limits', {
+                    users: p.limits.users ?? t('freeGate.plansDialog.unlimited'),
+                    locations: p.limits.locations ?? t('freeGate.plansDialog.unlimited'),
+                    pieces: p.limits.pieces ?? t('freeGate.plansDialog.unlimited') })}</p>
+                </div>
+                <Button size="sm" onClick={() => pay(p.code)} disabled={paying != null} loading={paying === p.code}>
+                  {t('freeGate.plansDialog.pay', { price: priceOf(p) })}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Modal>
+      )}
+    </main>
+  )
+}
+
+function Nudge({ plans }: { plans: FreeGatePlan[] }) {
+  const { t } = useTranslation()
+  const plus = plans.find(p => p.code === 'plus')?.limits.users
+  const pro = plans.find(p => p.code === 'pro')?.limits.users
+  if (plus == null || pro == null) return null
+  return <p className="text-caption text-muted" data-testid="free-gate-users-nudge">{t('freeGate.users.nudge', { plus, pro })}</p>
+}
+
+function Confirm({ view, date, priceOf, recommended, paying, onPay, onBack, onPlans, onConfirmed }: {
+  view: FreeGateOwnerView
+  date: string
+  priceOf: (p?: FreeGatePlan) => string
+  recommended?: FreeGatePlan
+  paying: string | null
+  onPay: (code: string) => void
+  onBack: () => void
+  onPlans: () => void
+  onConfirmed: () => Promise<FreeGateMe | null>
+}) {
+  const { t, i18n } = useTranslation()
+  const [ack, setAck] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const c = view.confirm
+  const owner = view.users.find(u => u.keeps)
+
+  async function confirm() {
+    setBusy(true)
+    setError(null)
+    try {
+      await confirmFreeGate(true)
+      await onConfirmed()
+    } catch (e) {
+      setError(e instanceof ServerMessageError ? e.messageFor(i18n.language) : t('freeGate.pieces.errors.generic'))
+      setBusy(false)
+    }
+  }
+
+  const removes = (p: FreeGatePlan) => {
+    const parts = [
+      p.removes.users > 0 ? t('freeGate.confirm.removeUsers', { count: p.removes.users }) : null,
+      p.removes.locations > 0 ? t('freeGate.confirm.removeLocations', { count: p.removes.locations }) : null,
+      p.removes.pieces > 0 ? t('freeGate.confirm.removePieces', { count: p.removes.pieces }) : null,
+    ].filter(Boolean)
+    return parts.length === 0 ? t('freeGate.confirm.keepsAll') : t('freeGate.confirm.stillRemoves', { what: parts.join(', ') })
+  }
+
+  return (
+    <div className="flex flex-col gap-5" data-testid="free-gate-step-confirm">
+      <h2 className="text-h2 text-primary">{t('freeGate.confirm.title')}</h2>
+      <div className="grid gap-4 md:grid-cols-2">
+        <div className="rounded-xl border border-success/40 bg-success/[0.05] p-4 flex flex-col gap-2">
+          <h3 className="text-small font-semibold text-success-text">{t('freeGate.confirm.keep')}</h3>
+          <ul className="text-small text-primary flex flex-col gap-1 list-disc ps-5">
+            {owner && <li>{t('freeGate.confirm.keepUser', { name: owner.name })}</li>}
+            {c.keptLocation && <li>{t('freeGate.confirm.keepLocation', { name: c.keptLocation })}</li>}
+            <li>{t('freeGate.confirm.keepPieces', { count: c.total, sellable: c.sellableKept, always: c.alwaysKept })}</li>
+          </ul>
+        </div>
+        <div className="rounded-xl border border-warning/40 bg-warning/[0.05] p-4 flex flex-col gap-2" data-testid="free-gate-aside">
+          <h3 className="text-small font-semibold text-warning-text">{t('freeGate.confirm.aside')}</h3>
+          <ul className="text-small text-primary flex flex-col gap-1 list-disc ps-5">
+            {c.signedOut > 0 && <li>{t('freeGate.confirm.usersOut', { count: c.signedOut })}</li>}
+            {c.archived > 0 && <li>{t('freeGate.confirm.locationsArchived', { count: c.archived })}</li>}
+            {c.held > 0 && <li>{t('freeGate.confirm.piecesHeld', { count: c.held })}</li>}
+            {c.held > 0 && <li>{t('freeGate.confirm.shopify', { count: c.held, date })}</li>}
+            <li>{t('freeGate.confirm.features')}</li>
+          </ul>
+        </div>
+      </div>
+
+      <div className="rounded-2xl bg-primary text-white p-5 flex flex-col gap-3" data-testid="free-gate-pay-panel">
+        <h3 className="text-h3">{t('freeGate.confirm.payTitle')}</h3>
+        <ul className="grid gap-2 sm:grid-cols-3">
+          {view.plans.map(p => (
+            <li key={p.code} data-testid={`free-gate-plan-${p.code}`}
+              className={cn('rounded-xl border p-3 flex flex-col gap-1',
+                p.code === recommended?.code ? 'border-trace-blue bg-trace-blue/20' : 'border-white/20')}>
+              <span className="text-small font-semibold">
+                {t(`settings.billing.plans.${p.code}`)} · {priceOf(p)}
+                {p.code === recommended?.code && <span className="ms-2 text-caption">{t('freeGate.confirm.recommended')}</span>}
+              </span>
+              <span className="text-caption text-white/75">{removes(p)}</span>
+            </li>
+          ))}
+        </ul>
+        {recommended && (
+          <button type="button" disabled={paying != null} onClick={() => onPay(recommended.code)} data-testid="free-gate-pay-big"
+            className="rounded-xl bg-trace-blue hover:bg-trace-blue-hover text-white text-body font-semibold px-5 py-3 disabled:opacity-60">
+            {t('freeGate.confirm.payBig', { plan: t(`settings.billing.plans.${recommended.code}`), price: priceOf(recommended) })}
+          </button>
+        )}
+      </div>
+
+      <label className="flex items-start gap-3 text-small text-primary" data-testid="free-gate-ack">
+        <input type="checkbox" checked={ack} onChange={e => setAck(e.target.checked)} className="mt-1" />
+        <span>{t('freeGate.confirm.ack', { pieces: c.held, date, users: c.signedOut })}</span>
+      </label>
+
+      {error && <p role="alert" className="text-small text-danger" data-testid="free-gate-confirm-error">{error}</p>}
+
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-line">
+        <Button variant="secondary" onClick={onBack}>{t('freeGate.confirm.back')}</Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" onClick={onPlans}>{t('freeGate.confirm.payInstead')}</Button>
+          <Button onClick={confirm} disabled={!ack || busy || !c.fits || view.locationsBlocked} loading={busy}>
+            {t('freeGate.confirm.confirmContinue')}
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}

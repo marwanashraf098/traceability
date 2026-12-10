@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useState, useRef, useEffect, ReactNode } from 'react'
 import { LogOut, Globe, Search, ChevronDown, Bell, Menu } from 'lucide-react'
 import {
-  getRoleFromToken, logoutThisDevice, getMe, getExceptionsCount,
+  getRoleFromToken, logoutThisDevice, getMe, getExceptionsCount, FREE_GATE_EVENT,
   type Me,
 } from '../api'
 import { setupDone, useOnboardingProgress } from '../onboardingProgress'
@@ -21,6 +21,7 @@ import BillingPastDueBar from './BillingPastDueBar'
 import PlanLimitBar from './PlanLimitBar'
 import BillingTrialBar, { billingBarFor } from './BillingTrialBar'
 import { PaidStartDayBar, PaidStartDayPopup } from './PaidStartDay'
+import FreeGateBar from './freegate/FreeGateBar'
 import { stationDeviceId } from '../phone/PhoneScanProvider'
 
 // In-shell screens that run a live scan loop (useScanner): the app-wide upgrade notice stays off them.
@@ -122,7 +123,11 @@ export default function Layout({ children }: { children: ReactNode }) {
   // Shell identity — decorative, non-blocking: on failure, keep the role-only
   // placeholder from the Shell pass rather than surfacing an error.
   useEffect(() => {
-    getMe().then(setMe).catch(err => console.error('Failed to load /me', err))
+    getMe().then(m => {
+      setMe(m)
+      // Free plan gate: the store is gated → FreeGateHost swaps the app for the gate (it makes no /me call of its own).
+      if (m?.freeGate?.state === 'setup' || m?.freeGate?.state === 'waiting') window.dispatchEvent(new Event(FREE_GATE_EVENT))
+    }).catch(err => console.error('Failed to load /me', err))
   }, [])
 
   // Open-exceptions count for the notification bell — decorative, non-blocking:
@@ -288,6 +293,8 @@ export default function Layout({ children }: { children: ReactNode }) {
         {/* Kashier S6a — the owner's renewal-failed bar (same routes as the paid plans bar). */}
         {/* Kashier S8 — ONE billing bar at a time: failed payment > paid-start day > plan limit > trial > announcement (billingBarFor). */}
         {paidPlansHere && billingBar === 'pastDue' && <BillingPastDueBar me={me} />}
+        {/* Free plan gate — from the confirm until the Shopify date: "Shopify stock goes down by N" (owner / manager). */}
+        {paidPlansHere && billingBar === 'freeGate' && <FreeGateBar me={me} />}
         {/* Paid-start day — the store has no plan and paid plans start today (owner / manager, not dismissible). */}
         {paidPlansHere && billingBar === 'paidStartDay' && <PaidStartDayBar me={me} />}
         {/* Kashier S6b — the owner's plan-limit bar (restricted / 80 % / 100 %), same routes. */}

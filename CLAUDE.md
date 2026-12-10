@@ -973,6 +973,42 @@ written. Every `/api/v1/billing/**` endpoint answers 409 `BILLING_EXEMPT` before
 Removing a tenant from the list returns it to normal billing at the next restart (a row-less tenant: its paid start
 rule applies from that moment). Tests: BillingExemptHttpAppUserTest, frontend billingExempt.test.tsx.
 
+**Free plan gate (V289, 2026-12-10) — package `billing.freegate`. `TRACED_BILLING_FREE_GATE_ENABLED` (default false)
+and `TRACED_BILLING_FREE_HIDE_DELAY_DAYS` (7), both logged at startup.** `FreeGates` is THE rule and the ONE writer of
+`billing_free_gates`: gated = switch on AND `Entitlements.effective` source `free` (so never exempt / demo / review /
+billing off) AND over a Free limit (`freeLimits` = `forPlan(free)`, also unlimited for an exempt tenant — exemption is
+guarded twice) AND the row is `open`. One row per tenant keyed on `free_since` (`billing_subscriptions.downgraded_at`,
+or `BillingLaunch.paidStartDeadline` for a row-less store); `hide_at` = free_since + delay; `default_at` = max(hide_at,
+opened_at + delay); any non-free subscription state clears it ('paid'). `/me` writes it lazily through
+`FreeGates.writing` (REQUIRES_NEW when the caller's transaction is read-only).
+- **Blocking: `FreeGateFilter`** answers 423 `FREE_PLAN_SETUP_REQUIRED` (EN + AR) for every role on every `/api/v1/**`
+  call except `ALWAYS` (auth, /me, billing, free-gate) and, for the OWNER only, `OWNER` (transfers receive / cancel,
+  bazar end, locations list, phone-scanner pairing). Fails open; "not gated" cached 30 s per tenant, a gated answer
+  never. Jobs and webhooks are never filtered (no bearer principal).
+- **Owner flow** (`FreeGateController` `/api/v1/free-gate`, `KeepPiecesController` `/api/v1/billing/keep/pieces`,
+  owner only): users info → location (the MAIN warehouse is the one kept — `LOCATION_NOT_KEEPABLE`; a location with an
+  open transfer / running bazar blocks Continue) → pieces (`KeepPieceRules` + `KeepPiecesService`: room = limit −
+  always-kept (every counted piece not available), candidates = available / plan_held at the kept location; ticked
+  variants ∪ keep scans − aside scans when anything is explicitly kept, else candidates − aside scans; available pieces
+  elsewhere are always aside) → confirm (`acknowledged` required). Scan refusals are 200 bodies with a code; an unknown
+  piece and another tenant's piece answer the same `UNKNOWN_PIECE`.
+- **Confirm** → `PlanKeep.applyGate(…, claimShopify = false)`: users not kept deactivated (reason plan, sessions
+  revoked), other locations archived, put-aside pieces `plan_held` NOW; Shopify untouched until `hide_at` (confirm after
+  `hide_at` → claimed at once). **At `hide_at` (`FreeGateJob`, */10 UTC):** `PlanKeep.claimGateHolds` claims each
+  free_gate keep run's still-held pieces — ONE `PlanHoldShopifySync.claim` per run → the existing `pushPlanHold` (no new
+  decrement). Never confirmed → at `default_at` the S7b default applies (owner, main warehouse, oldest pieces first)
+  with the Shopify claim in the same run, gate `defaulted`. While the gate is on, `PlanKeep.settle` defers every
+  non-upgrade boundary that targets Free to the gate.
+- **Pay now / upgrade** → the unchanged `PlanKeepHook.upgraded` restore + the gate cleared 'paid' (release +1 only
+  for holds already pushed — `releaseVerdict`). Held pieces stay held on Free; no automatic swap-in.
+- **Managers / workers:** "Waiting for your store owner"; `POST /free-gate/remind` → `billing_notices` kind
+  `owner_reminder` (V289 widens the CHECK), at most once per hour per tenant (429 `REMIND_RATE_LIMITED`).
+- **Frontend:** `FreeGateHost` (inside RequireAuth; /billing/return always passes; /transfers/, /bazar/ for the owner
+  in setup) re-reads /me on any 423 (`FREE_GATE_EVENT`); `FreeGateOwner` / `FreeGateWaiting`; the shared picker
+  `KeepPiecesPicker` (gate step 3, Settings › Billing KeepPanel and `FreeKeepPanel` + `POST /free-gate/reapply` on
+  Free); `FreeGateBar` = billing bar priority 2 (after a failed payment), owner + manager, until `hide_at`.
+- Tests: FreeGateHttpAppUserTest (19, whole app as app_user), frontend freeGate.test.tsx.
+
 **Billing restyle (2026-12-07, no migration):**
 - /me `planUsage` (pieces only) is cached per tenant for 60 s (`traced.billing.plan-usage-cache-seconds`, TTL only);
   the over-limit notice (`planLimitNotice`) never reads that cache — it always counts fresh.

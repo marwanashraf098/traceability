@@ -1,0 +1,512 @@
+package com.traceability.billing.freegate;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.traceability.billing.BillingLaunch;
+import com.traceability.billing.entitlements.Entitlements;
+import com.traceability.billing.entitlements.PlanUsage;
+import com.traceability.billing.kashier.KashierProvider;
+import com.traceability.billing.keep.PlanKeep;
+import com.traceability.billing.recovery.BillingNotices;
+import com.traceability.tenancy.TenantContext;
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * Free plan gate (2026-12-10, {@code TRACED_BILLING_FREE_GATE_ENABLED}) — THE gate rule and the ONE writer of
+ * {@code billing_free_gates}. A tenant is GATED while: the switch is on, its effective plan is Free (Entitlements —
+ * so never an exempt / demo / review tenant, never billing-off), it moved to Free (a {@code free} subscription row, or
+ * a row-less tenant past its paid-start deadline), it is over a Free limit (users, locations or pieces) and the gate of
+ * this stay on Free is still {@code open} (the owner hasn't confirmed and the default hasn't run).
+ *
+ * <p>Everything runs on the caller's JdbcTemplate (transaction + tenant context), except {@link #gatedForRequest},
+ * which opens its own read-write transaction for the request filter.
+ */
+@Service
+public class FreeGates {
+
+    private static final Logger log = LoggerFactory.getLogger(FreeGates.class);
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    public static final String ME_KEY = "freeGate";
+    public static final Duration REMIND_EVERY = Duration.ofHours(1);
+    private static final long NOT_GATED_CACHE_MS = 30_000;
+    private static final List<String> PLAN_ORDER = List.of("plus", "pro", "max");
+
+    private final JdbcTemplate jdbc;
+    private final FreeGateSettings settings;
+    private final Entitlements entitlements;
+    private final PlanKeep keep;
+    private final BillingNotices notices;
+    private final ObjectProvider<KashierProvider> kashier;
+    private final TransactionTemplate tx;
+    private final Map<UUID, Long> notGatedUntil = new ConcurrentHashMap<>();
+    private Clock clock = Clock.systemUTC();
+
+    public FreeGates(JdbcTemplate jdbc, FreeGateSettings settings, Entitlements entitlements, PlanKeep keep,
+                     BillingNotices notices, ObjectProvider<KashierProvider> kashier, PlatformTransactionManager txm) {
+        this.jdbc = jdbc;
+        this.settings = settings;
+        this.entitlements = entitlements;
+        this.keep = keep;
+        this.notices = notices;
+        this.kashier = kashier;
+        this.tx = new TransactionTemplate(txm);
+    }
+
+    /** Tests only. */
+    public void setClock(Clock clock) {
+        this.clock = clock;
+        notGatedUntil.clear();
+    }
+
+    public FreeGateSettings settings() { return settings; }
+
+    public TransactionTemplate tx() { return tx; }
+
+    // ── the gate row ────────────────────────────────────────────────────────────
+
+    public record Gate(UUID tenantId, Instant freeSince, Instant openedAt, Instant hideAt, Instant defaultAt,
+                       String state, int step, UUID keptLocationId, Instant confirmedAt, UUID confirmedBy,
+                       Instant shopifyAppliedAt, Instant lastRemindedAt) {
+        public boolean open() { return "open".equals(state); }
+        public boolean applied() { return "confirmed".equals(state) || "defaulted".equals(state); }
+    }
+
+    public record Counts(long users, long locations, long pieces) {}
+
+    /**
+     * The gate of the tenant's CURRENT stay on Free, opening it (state open) the first time the tenant is seen on Free
+     * and over a limit; null when the switch is off, the tenant isn't on Free, or it is on Free within the limits and
+     * has no gate. A gate of an earlier stay is started again. A tenant that left Free has its gate cleared ('paid').
+     */
+    public Gate current(UUID tenantId) {
+        if (!settings.enabled()) return null;
+        Map<String, Object> sub = jdbc.queryForList(
+            "SELECT state, downgraded_at FROM billing_subscriptions WHERE tenant_id = ?", tenantId)
+            .stream().findFirst().orElse(null);
+        Gate row = load(tenantId);
+        String subState = sub == null ? null : (String) sub.get("state");
+        if (subState != null && !"free".equals(subState)) {
+            if (row != null && !"cleared".equals(row.state())) writing(() -> clear(tenantId, "paid"));
+            return null;
+        }
+        Entitlements.Effective eff = entitlements.effective(tenantId);
+        if (!Entitlements.SOURCE_FREE.equals(eff.source())) return null;   // exempt / off / before paid start / error
+        Instant freeSince = sub != null ? PlanKeep.instant(sub.get("downgraded_at"))
+            : BillingLaunch.paidStartDeadline(jdbc, tenantId);
+        if (freeSince == null) return null;
+        if (row != null && row.freeSince().equals(freeSince)) return row;
+        if (!over(tenantId, eff.limits())) return null;
+        Instant now = clock.instant();
+        Instant hideAt = freeSince.plus(settings.hideDelay());
+        Instant defaultAt = hideAt.isAfter(now.plus(settings.hideDelay())) ? hideAt : now.plus(settings.hideDelay());
+        writing(() -> jdbc.update("""
+                INSERT INTO billing_free_gates (tenant_id, free_since, opened_at, hide_at, default_at, state, step)
+                VALUES (?, ?, ?, ?, ?, 'open', 1)
+                ON CONFLICT (tenant_id) DO UPDATE SET free_since = EXCLUDED.free_since, opened_at = EXCLUDED.opened_at,
+                       hide_at = EXCLUDED.hide_at, default_at = EXCLUDED.default_at, state = 'open', step = 1,
+                       kept_location_id = NULL, confirmed_at = NULL, confirmed_by = NULL, shopify_applied_at = NULL,
+                       cleared_at = NULL, cleared_reason = NULL, updated_at = now()
+                 WHERE billing_free_gates.free_since <> EXCLUDED.free_since
+                """, tenantId, ts(freeSince), ts(now), ts(hideAt), ts(defaultAt)));
+        log.info("free gate opened tenant={} free_since={} hide_at={} default_at={}", tenantId, freeSince, hideAt,
+            defaultAt);
+        return load(tenantId);
+    }
+
+    /**
+     * A write of the gate row from {@link #current}: in the caller's transaction, or — when the caller's transaction
+     * is read-only (GET /me) — in its own transaction under the same tenant (committed before the caller reads on).
+     */
+    private void writing(Runnable write) {
+        if (!org.springframework.transaction.support.TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
+            write.run();
+            return;
+        }
+        TransactionTemplate own = new TransactionTemplate(tx.getTransactionManager());
+        own.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        own.executeWithoutResult(s -> write.run());
+    }
+
+    /** Gated right now (see the class doc). Caller's transaction. */
+    public boolean gated(UUID tenantId) {
+        Gate g = current(tenantId);
+        return g != null && g.open() && over(tenantId, freeLimits(tenantId));
+    }
+
+    /**
+     * For the request filter: its own transaction under the tenant. A "not gated" answer is cached for 30 s per tenant
+     * (a Free store within its limits would otherwise count pieces on every request); a gated answer is never cached,
+     * so paying or confirming lifts the gate on the very next request.
+     */
+    public boolean gatedForRequest(UUID tenantId) {
+        if (!settings.enabled()) return false;
+        Long until = notGatedUntil.get(tenantId);
+        if (until != null && until > System.currentTimeMillis()) return false;
+        boolean gated = Boolean.TRUE.equals(TenantContext.runAs(tenantId, () -> tx.execute(s -> gated(tenantId))));
+        if (!gated) notGatedUntil.put(tenantId, System.currentTimeMillis() + NOT_GATED_CACHE_MS);
+        else notGatedUntil.remove(tenantId);
+        return gated;
+    }
+
+    /** Forget a cached "not gated" (a state change of this tenant). */
+    public void invalidate(UUID tenantId) {
+        notGatedUntil.remove(tenantId);
+    }
+
+    public Gate load(UUID tenantId) {
+        return jdbc.query("SELECT * FROM billing_free_gates WHERE tenant_id = ?", rs -> rs.next()
+            ? new Gate(tenantId, inst(rs.getTimestamp("free_since")), inst(rs.getTimestamp("opened_at")),
+                inst(rs.getTimestamp("hide_at")), inst(rs.getTimestamp("default_at")), rs.getString("state"),
+                rs.getInt("step"), rs.getObject("kept_location_id", UUID.class), inst(rs.getTimestamp("confirmed_at")),
+                rs.getObject("confirmed_by", UUID.class), inst(rs.getTimestamp("shopify_applied_at")),
+                inst(rs.getTimestamp("last_reminded_at")))
+            : null, tenantId);
+    }
+
+    private void clear(UUID tenantId, String reason) {
+        int n = jdbc.update("UPDATE billing_free_gates SET state = 'cleared', cleared_at = now(), cleared_reason = ?, "
+            + "updated_at = now() WHERE tenant_id = ? AND state <> 'cleared'", reason, tenantId);
+        if (n > 0) {
+            invalidate(tenantId);
+            log.info("free gate cleared tenant={} reason={}", tenantId, reason);
+        }
+    }
+
+    // ── limits and counts ───────────────────────────────────────────────────────
+
+    public Entitlements.Limits freeLimits(UUID tenantId) {
+        return entitlements.forPlan(tenantId, "free", "month", null).limits();
+    }
+
+    public Counts counts(UUID tenantId) {
+        return new Counts(PlanUsage.count(jdbc, tenantId, PlanUsage.USERS),
+            PlanUsage.count(jdbc, tenantId, PlanUsage.LOCATIONS), PlanUsage.count(jdbc, tenantId, PlanUsage.PIECES));
+    }
+
+    boolean over(UUID tenantId, Entitlements.Limits limits) {
+        if (limits == null || !limits.any()) return false;
+        Counts c = counts(tenantId);
+        return (limits.users() != null && c.users() > limits.users())
+            || (limits.locations() != null && c.locations() > limits.locations())
+            || (limits.pieces() != null && c.pieces() > limits.pieces());
+    }
+
+    /** Paid plans (monthly, latest version) with what each would still remove, smallest first. */
+    public List<Map<String, Object>> plans(Counts c) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (String code : PLAN_ORDER) {
+            for (Map<String, Object> p : Entitlements.catalog(jdbc)) {
+                if (!code.equals(p.get("code")) || !"month".equals(p.get("interval"))) continue;
+                Long pl = limit(p, "pieces"), ul = limit(p, "users"), ll = limit(p, "locations");
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("code", code);
+                m.put("interval", "month");
+                m.put("amountMinor", ((Number) p.get("amount_minor")).longValue());
+                Map<String, Object> lim = new LinkedHashMap<>();
+                lim.put("pieces", pl);
+                lim.put("users", ul);
+                lim.put("locations", ll);
+                m.put("limits", lim);
+                Map<String, Object> removes = new LinkedHashMap<>();
+                removes.put("users", ul == null ? 0 : Math.max(0, c.users() - ul));
+                removes.put("locations", ll == null ? 0 : Math.max(0, c.locations() - ll));
+                removes.put("pieces", pl == null ? 0 : Math.max(0, c.pieces() - pl));
+                m.put("removes", removes);
+                m.put("fits", removes.values().stream().allMatch(v -> ((Number) v).longValue() == 0));
+                out.add(m);
+            }
+        }
+        return out;
+    }
+
+    /** The smallest paid plan that keeps everything the store has today (the largest when none does). */
+    public Map<String, Object> recommended(List<Map<String, Object>> plans) {
+        for (Map<String, Object> p : plans) if (Boolean.TRUE.equals(p.get("fits"))) return p;
+        return plans.isEmpty() ? null : plans.get(plans.size() - 1);
+    }
+
+    private static Long limit(Map<String, Object> plan, String key) {
+        try {
+            var n = JSON.readTree((String) plan.get("limits")).path(key);
+            return n.isNumber() ? n.longValue() : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // ── /me ─────────────────────────────────────────────────────────────────────
+
+    /**
+     * /me {@code freeGate}: {@code setup} (the owner, while gated), {@code waiting} (a manager / worker while gated),
+     * {@code scheduled} (owner / manager from the confirm until hide time). Absent otherwise.
+     */
+    public Map<String, Object> forMe(UUID tenantId, UUID userId, String role) {
+        Gate g = current(tenantId);
+        if (g == null) return null;
+        Instant now = clock.instant();
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (g.open() && over(tenantId, freeLimits(tenantId))) {
+            Counts c = counts(tenantId);
+            out.put("state", "owner".equals(role) ? "setup" : "waiting");
+            out.put("hideAt", (g.hideAt().isAfter(now) ? g.hideAt() : now).toString());
+            out.put("defaultAt", g.defaultAt().toString());
+            if ("owner".equals(role)) {
+                out.put("step", g.step());
+                Map<String, Object> plan = recommended(plans(c));
+                if (plan != null) out.put("recommendedPlan", Map.of("code", plan.get("code"),
+                    "amountMinor", plan.get("amountMinor"), "interval", "month"));
+                out.put("counts", Map.of("users", c.users(), "locations", c.locations(), "pieces", c.pieces()));
+            } else {
+                out.put("ownerName", ownerName(tenantId));
+                if (g.lastRemindedAt() != null) out.put("remindedAt", g.lastRemindedAt().toString());
+            }
+            return out;
+        }
+        if (g.applied() && g.shopifyAppliedAt() == null && g.hideAt().isAfter(now)
+                && ("owner".equals(role) || "manager".equals(role))) {
+            out.put("state", "scheduled");
+            out.put("hideAt", g.hideAt().toString());
+            out.put("heldPieces", heldPieces(tenantId));
+            out.put("canPay", "owner".equals(role));
+            return out;
+        }
+        return null;
+    }
+
+    public String ownerName(UUID tenantId) {
+        return jdbc.query("SELECT name FROM users WHERE tenant_id = ? AND role = 'owner' AND active "
+            + "ORDER BY created_at LIMIT 1", rs -> rs.next() ? rs.getString(1) : null, tenantId);
+    }
+
+    /** Pieces held by the plan right now — what Shopify goes down by at hide time. */
+    public long heldPieces(UUID tenantId) {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM pieces WHERE tenant_id = ? AND status = 'plan_held'",
+            Long.class, tenantId);
+        return n == null ? 0 : n;
+    }
+
+    /** "See which": per variant — held, what Traced counts at the main warehouse today, and after hide time. */
+    public List<Map<String, Object>> heldByVariant(UUID tenantId) {
+        UUID main = KeepPieceRules.mainLocation(jdbc, tenantId);
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT v.id AS variant_id, pr.title AS product_title, v.title AS variant_title, v.sku,
+                       count(*) FILTER (WHERE p.status = 'plan_held') AS held,
+                       count(*) FILTER (WHERE p.status IN ('available', 'plan_held') AND p.current_location_id = ?)
+                           AS at_main
+                  FROM pieces p JOIN variants v ON v.id = p.variant_id AND v.tenant_id = p.tenant_id
+                  JOIN products pr ON pr.id = v.product_id AND pr.tenant_id = v.tenant_id
+                 WHERE p.tenant_id = ? AND p.status IN ('available', 'plan_held')
+                 GROUP BY v.id, pr.title, v.title, v.sku
+                HAVING count(*) FILTER (WHERE p.status = 'plan_held') > 0
+                 ORDER BY held DESC, pr.title, v.title
+                """, main, tenantId);
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> r : rows) {
+            long held = ((Number) r.get("held")).longValue();
+            long today = ((Number) r.get("at_main")).longValue();
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("variantId", r.get("variant_id").toString());
+            m.put("productTitle", r.get("product_title"));
+            m.put("variantTitle", r.get("variant_title"));
+            m.put("sku", r.get("sku"));
+            m.put("held", held);
+            m.put("shopifyToday", today);
+            m.put("shopifyAfter", Math.max(0, today - held));
+            out.add(m);
+        }
+        return out;
+    }
+
+    // ── owner actions ───────────────────────────────────────────────────────────
+
+    /** Locks and returns the open gate, or throws GATE_NOT_OPEN. */
+    private Gate lockOpen(UUID tenantId) {
+        Gate g = current(tenantId);
+        if (g == null || !g.open()) throw new FreeGateException(FreeGateException.Code.GATE_NOT_OPEN);
+        jdbc.queryForList("SELECT 1 FROM billing_free_gates WHERE tenant_id = ? FOR UPDATE", tenantId);
+        return load(tenantId);
+    }
+
+    public void saveStep(UUID tenantId, int step) {
+        if (step < 1 || step > 4) throw new FreeGateException(FreeGateException.Code.INVALID_STEP);
+        lockOpen(tenantId);
+        jdbc.update("UPDATE billing_free_gates SET step = ?, updated_at = now() WHERE tenant_id = ?", step, tenantId);
+    }
+
+    /** Locations other than {@code kept} that can't be archived yet (open transfer / bazar). */
+    public List<UUID> busyOthers(UUID tenantId, UUID kept) {
+        return jdbc.queryForList("SELECT l.id FROM locations l WHERE l.tenant_id = ? AND l.archived_at IS NULL "
+            + "AND l.id IS DISTINCT FROM ? AND " + PlanKeep.LOCATION_BUSY_SQL, UUID.class, tenantId, kept);
+    }
+
+    /**
+     * Step 4: the owner confirms. Refused while a location to archive is busy, the piece choice doesn't fit Free or
+     * the box isn't ticked. Holds, sign-outs and archives apply now; Shopify only at hide time (now when it passed).
+     */
+    public Map<String, Object> confirm(UUID tenantId, UUID ownerId, boolean acknowledged) {
+        if (!acknowledged) throw new FreeGateException(FreeGateException.Code.ACK_REQUIRED);
+        Gate g = lockOpen(tenantId);
+        UUID kept = KeepPieceRules.keptLocation(jdbc, tenantId);
+        if (kept == null) throw new FreeGateException(FreeGateException.Code.NO_MAIN_WAREHOUSE);
+        if (!busyOthers(tenantId, kept).isEmpty()) throw new FreeGateException(FreeGateException.Code.LOCATION_BUSY);
+        Entitlements.Limits limits = freeLimits(tenantId);
+        long pieceLimit = limits.pieces() == null ? Long.MAX_VALUE : limits.pieces();
+        KeepPieceRules.Plan plan = KeepPieceRules.plan(jdbc, tenantId, pieceLimit);
+        if (!plan.fits()) throw new FreeGateException(FreeGateException.Code.CHOICE_DOES_NOT_FIT);
+        boolean shopifyNow = !clock.instant().isBefore(g.hideAt());
+        Set<String> aside = new LinkedHashSet<>(plan.aside());
+        aside.addAll(KeepPieceRules.availableElsewhere(jdbc, tenantId, kept));
+        PlanKeep.GateOutcome o = keep.applyGate(tenantId, "free_gate:" + g.freeSince().getEpochSecond() + ":confirm",
+            ownerId, kept, aside, shopifyNow);
+        jdbc.update("""
+                UPDATE billing_free_gates SET state = 'confirmed', confirmed_at = now(), confirmed_by = ?,
+                       kept_location_id = ?, shopify_applied_at = CASE WHEN ? THEN now() END, step = 4,
+                       updated_at = now()
+                 WHERE tenant_id = ? AND state = 'open'
+                """, ownerId, kept, shopifyNow, tenantId);
+        invalidate(tenantId);
+        log.info("free gate confirmed tenant={} held={} signed_out={} archived={} shopify={}", tenantId, o.held(),
+            o.deactivated(), o.archived(), shopifyNow ? "now" : "at " + g.hideAt());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("held", o.held());
+        out.put("signedOut", o.deactivated());
+        out.put("archived", o.archived());
+        out.put("hideAt", g.hideAt().toString());
+        out.put("shopifyNow", shopifyNow);
+        return out;
+    }
+
+    /**
+     * Settings › Billing on Free (after the gate): the changed piece choice is applied now — newly put-aside pieces
+     * held, pieces now kept released; Shopify follows only once hide time passed for this gate.
+     */
+    public Map<String, Object> reapply(UUID tenantId, UUID ownerId) {
+        Gate g = current(tenantId);
+        if (g == null || !g.applied()) throw new FreeGateException(FreeGateException.Code.GATE_NOT_APPLIED);
+        jdbc.queryForList("SELECT 1 FROM billing_free_gates WHERE tenant_id = ? FOR UPDATE", tenantId);
+        g = load(tenantId);
+        Entitlements.Limits limits = freeLimits(tenantId);
+        long pieceLimit = limits.pieces() == null ? Long.MAX_VALUE : limits.pieces();
+        KeepPieceRules.Plan plan = KeepPieceRules.plan(jdbc, tenantId, pieceLimit);
+        if (!plan.fits()) throw new FreeGateException(FreeGateException.Code.CHOICE_DOES_NOT_FIT);
+        UUID kept = plan.locationId();
+        Set<String> aside = new LinkedHashSet<>(plan.aside());
+        aside.addAll(KeepPieceRules.availableElsewhere(jdbc, tenantId, kept));
+        boolean shopifyNow = g.shopifyAppliedAt() != null;
+        PlanKeep.GateOutcome o = keep.applyGate(tenantId, "free_gate:reapply:" + UUID.randomUUID(), ownerId, kept,
+            aside, shopifyNow);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("held", o.held());
+        out.put("released", o.released());
+        out.put("heldPieces", heldPieces(tenantId));
+        return out;
+    }
+
+    // ── managers / workers ──────────────────────────────────────────────────────
+
+    /** "Remind the owner to pay" — once an hour per tenant at most; one email to the owners. */
+    public Map<String, Object> remind(UUID tenantId, UUID userId) {
+        Gate g = current(tenantId);
+        if (g == null || !g.open() || !over(tenantId, freeLimits(tenantId))) {
+            throw new FreeGateException(FreeGateException.Code.GATE_NOT_OPEN);
+        }
+        Instant now = clock.instant();
+        int n = jdbc.update("UPDATE billing_free_gates SET last_reminded_at = ?, updated_at = now() "
+            + "WHERE tenant_id = ? AND (last_reminded_at IS NULL OR last_reminded_at <= ?)",
+            ts(now), tenantId, ts(now.minus(REMIND_EVERY)));
+        if (n == 0) {
+            throw new FreeGateException(FreeGateException.Code.REMIND_RATE_LIMITED);
+        }
+        String name = jdbc.query("SELECT name FROM users WHERE id = ? AND tenant_id = ?",
+            rs -> rs.next() ? rs.getString(1) : null, userId, tenantId);
+        ObjectNode p = JSON.createObjectNode();
+        p.put("requested_by", name == null ? "" : name);
+        p.put("hide_at", g.hideAt().toString());
+        notices.queue(tenantId, "owner_reminder", "remind:" + (now.getEpochSecond() / 3600), mode(), p);
+        log.info("free gate owner reminder tenant={}", tenantId);
+        return Map.of("remindedAt", now.toString(), "nextAt", now.plus(REMIND_EVERY).toString());
+    }
+
+    // ── the job ─────────────────────────────────────────────────────────────────
+
+    /**
+     * One tenant, its own transaction work already open (caller): a confirmed gate past hide time claims its holds
+     * in Shopify; an open gate past its default time applies the default (owner, main warehouse, oldest pieces) with
+     * Shopify now. Returns what it did ("shopify", "default" or null).
+     */
+    public String runDue(UUID tenantId) {
+        if (!settings.enabled()) return null;
+        Gate g = current(tenantId);
+        if (g == null) return null;
+        Instant now = clock.instant();
+        jdbc.queryForList("SELECT 1 FROM billing_free_gates WHERE tenant_id = ? FOR UPDATE", tenantId);
+        g = load(tenantId);
+        if (g.applied() && g.shopifyAppliedAt() == null && !now.isBefore(g.hideAt())) {
+            int claimed = keep.claimGateHolds(tenantId);
+            jdbc.update("UPDATE billing_free_gates SET shopify_applied_at = now(), updated_at = now() WHERE tenant_id = ?",
+                tenantId);
+            log.info("free gate hide time tenant={} pieces claimed={}", tenantId, claimed);
+            return "shopify";
+        }
+        if (g.open() && !now.isBefore(g.defaultAt())) {
+            Entitlements.Limits limits = freeLimits(tenantId);
+            if (!over(tenantId, limits)) return null;
+            long pieceLimit = limits.pieces() == null ? Long.MAX_VALUE : limits.pieces();
+            KeepPieceRules.Plan plan = KeepPieceRules.defaultPlan(jdbc, tenantId, pieceLimit);
+            UUID owner = jdbc.query("SELECT id FROM users WHERE tenant_id = ? AND role = 'owner' AND active "
+                + "ORDER BY created_at LIMIT 1", rs -> rs.next() ? rs.getObject(1, UUID.class) : null, tenantId);
+            Set<String> aside = new LinkedHashSet<>(plan.aside());
+            aside.addAll(KeepPieceRules.availableElsewhere(jdbc, tenantId, plan.locationId()));
+            PlanKeep.GateOutcome o = keep.applyGate(tenantId, "free_gate:" + g.freeSince().getEpochSecond()
+                + ":default", owner, plan.locationId(), aside, true);
+            jdbc.update("""
+                    UPDATE billing_free_gates SET state = 'defaulted', kept_location_id = ?, shopify_applied_at = now(),
+                           updated_at = now() WHERE tenant_id = ? AND state = 'open'
+                    """, plan.locationId(), tenantId);
+            invalidate(tenantId);
+            log.info("free gate default applied tenant={} held={} signed_out={} archived={}", tenantId, o.held(),
+                o.deactivated(), o.archived());
+            return "default";
+        }
+        return null;
+    }
+
+    /** Tenants the job looks at (owner pool reads ids only — the job's caller passes them in). */
+    public static final String DUE_TENANTS_SQL =
+        "SELECT tenant_id FROM billing_free_gates WHERE state = 'open' "
+        + "OR (state IN ('confirmed', 'defaulted') AND shopify_applied_at IS NULL)";
+
+    private String mode() {
+        KashierProvider k = kashier == null ? null : kashier.getIfAvailable();
+        if (k == null || !k.available()) return "live";
+        return k.config().mode().name().toLowerCase(Locale.ROOT);
+    }
+
+    private static Timestamp ts(Instant i) {
+        return Timestamp.from(i);
+    }
+
+    private static Instant inst(Timestamp t) {
+        return t == null ? null : t.toInstant();
+    }
+}

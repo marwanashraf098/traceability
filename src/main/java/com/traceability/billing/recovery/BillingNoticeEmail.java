@@ -49,6 +49,7 @@ public final class BillingNoticeEmail {
             case "plan_restored" -> planRestored(prefix, payload, test, billingUrl);
             case "trial_reminder" -> trialReminder(prefix, payload, test, billingUrl);
             case "trial_ended" -> trialEnded(prefix, payload, test, billingUrl);
+            case "owner_reminder" -> ownerReminder(prefix, payload, test, billingUrl);
             default -> throw new IllegalArgumentException("unknown notice kind");
         };
     }
@@ -398,6 +399,26 @@ public final class BillingNoticeEmail {
                 "Nothing was deleted — your data and stock are all still there. Choose a plan any time from "
                         + "Settings → Billing.", en,
                 "اختار باقة", "Choose a plan", url));
+    }
+
+    /** Free plan gate — a manager / worker asked the owner to pay (payload: requested_by, hide_at). */
+    private static Rendered ownerReminder(String prefix, JsonNode p, boolean test, String url) {
+        String subject = prefix + "فريقك ينتظرك لمتابعة العمل على Traced / Your team is waiting to use Traced";
+        String who = text(p, "requested_by");
+        List<String[]> ar = new ArrayList<>();
+        List<String[]> en = new ArrayList<>();
+        if (!who.isEmpty()) { ar.add(row("طلب التذكير", who)); en.add(row("Asked by", who)); }
+        ar.add(row("الباقة الحالية", "Traced Free"));
+        en.add(row("Current plan", "Traced Free"));
+        return new Rendered(subject, page(subject, test,
+                "فريقك ينتظرك",
+                "انتقل متجرك إلى الباقة المجانية، ولا يستطيع فريقك استخدام Traced حتى تختار ما تحتفظ به أو تشترك.",
+                "أسرع طريقة للعودة: اشترك في باقة بدءًا من 999 جنيهًا شهريًا، وسيعود الجميع إلى العمل فورًا.", ar,
+                "Your team is waiting for you",
+                "Your store moved to the Free plan, and your team can't use Traced until you choose what to keep — "
+                        + "or subscribe.",
+                "The fastest way back: subscribe to a plan from EGP 999 / month, and everyone is back right away.", en,
+                "اشترك الآن", "Pay now", url));
     }
 
     private static LocalDate date(JsonNode p, String key) {

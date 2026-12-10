@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { KeepView, ServerMessageError, getKeepView, saveKeepChoice } from '../../api'
 import { Button, cn } from '../../components/ui'
 import { BillingError } from './billingUi'
+import KeepPiecesPicker from '../../components/freegate/KeepPiecesPicker'
+import FreeKeepPanel from './FreeKeepPanel'
 
 // Kashier S7b — "Choose what to keep". Shown in Settings › Billing only while a plan boundary is coming up (a scheduled
 // downgrade / cancel at the period end, or a past-due store's move to Free + 7 days) AND the new plan would put
@@ -49,6 +51,7 @@ export default function KeepPanel({ onSaved, onReady, bare = false }: {
     }
   }, [view, pieces, users, locations])
 
+  if (view && !view.boundary) return <FreeKeepPanel />
   if (!view || !view.boundary || !view.limits) return null
   const limits = view.limits
   const over = {
@@ -141,48 +144,15 @@ export default function KeepPanel({ onSaved, onReady, bare = false }: {
 
       {over.pieces && limits.pieces != null && view.pieces && (
         <div className="flex flex-col gap-2" data-testid="billing-keep-pieces">
-          <p className="flex justify-between gap-2 text-small font-semibold text-primary">
-            <span>{t('billing.keep.pieces.title')}</span>{' '}
-            <Count used={totals.pieces} limit={limits.pieces} />
-          </p>
+          <p className="text-small font-semibold text-primary">{t('freeGate.settings.title')}</p>
           {view.pieces.lostDestroyed > 0 && (
             <p className="text-caption text-muted" data-testid="billing-keep-lost-note">
               {t('billing.keep.pieces.lostDestroyed', { count: view.pieces.lostDestroyed })}
             </p>
           )}
-          <p className="text-caption text-muted">{t('billing.keep.pieces.notHoldable', { count: view.pieces.notHoldable })}</p>
-          <div className="overflow-x-auto rounded-xl border border-line">
-          <table className="w-full text-small">
-            <thead>
-              <tr className="text-caption uppercase tracking-wider text-muted text-start">
-                <th className="text-start font-medium px-3 py-2">{t('billing.keep.pieces.variant')}</th>
-                <th className="text-end font-medium px-3 py-2">{t('billing.keep.pieces.inStock')}</th>
-                <th className="text-end font-medium px-3 py-2">{t('billing.keep.pieces.keep')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {view.pieces.variants.map(v => (
-                <tr key={v.variantId} className="border-t border-line">
-                  <td className="px-3 py-1.5 text-primary">
-                    {v.productTitle}
-                    {v.variantTitle && v.variantTitle !== 'Default Title' && <span className="text-muted"> / {v.variantTitle}</span>}
-                  </td>
-                  <td className="px-3 py-1.5 text-end text-muted tabular-nums">{v.inStock}</td>
-                  <td className="px-3 py-1.5 text-end">
-                    <input type="number" inputMode="numeric" min={v.minKeep} max={v.inStock}
-                      aria-label={t('billing.keep.pieces.keepFor', { name: v.productTitle })}
-                      className="w-20 h-8 rounded-md border border-line bg-surface px-2 text-end"
-                      value={pieces[v.variantId] ?? v.keep}
-                      onChange={e => {
-                        const n = Math.max(v.minKeep, Math.min(v.inStock, Math.floor(Number(e.target.value) || 0)))
-                        setPieces(s => ({ ...s, [v.variantId]: n }))
-                      }} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          </div>
+          <p className="text-caption text-muted">{t('freeGate.settings.boundaryNote', { date: when })}</p>
+          {/* Free plan gate (2026-12-10): the same 3-method picker as the gate's step 3, saved as you go. */}
+          <KeepPiecesPicker />
         </div>
       )}
 
