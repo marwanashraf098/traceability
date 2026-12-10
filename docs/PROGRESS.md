@@ -4,6 +4,41 @@
 
 ## Current state
 
+**Soccer Corner Mystery kit void — one-off ops runner (2026-12-10; NO migration; branch `ops/mystery-kit-void`,
+worktree `~/Documents/traceability-mkvoid`, merged into main 2026-12-10, NOT deployed / run yet).** The owner confirmed
+the 3 "Mystery kit" products (12 variants × 1,000, all `available`, count-only receipt 75e9dc96, 11,999 unlabelled) are
+placeholder stock; every piece is voided and Shopify gets the normal −1 per piece. Must be live before the 03:00 Cairo
+Free move (11 Dec): billing count 12,731 → 731.
+- `inventory.MysteryKitVoidRunner` + `OpsMysteryKitVoidController` (`POST /api/v1/ops/mystery-kit-void {tenantId, step}`,
+  `GET` = status; X-Ops-Secret; 404 unless `TRACED_OPS_MYSTERY_KIT_VOID_ENABLED=true`, default false — switch it off
+  after the run; tenantId must be Soccer Corner's else 409 WRONG_TENANT; one step at a time, in the background; every
+  report also logged as `MYSTERY_KIT_VOID`). Tenant, the 3 product ids and the receipt are hard-coded.
+- `dry_run` (default): per variant in-scope / labelled / unlabelled / `countedAtMain` verdicts / Shopify −N, out-of-scope
+  pieces of the products, billing count now + after. Writes nothing.
+- `void` (Phase 1): 250 pieces per transaction — lock, re-check (available, receipt, product; else skipped), the existing
+  `claimPieceDeparture('void_correction', key piece id)`, `ledger.transition(available → voided)`, audit `piece_void`;
+  claim + transition in ONE transaction. Ops actor (null user; metadata actor ops, requested_by owner, reason other,
+  note "placeholder stock (Mystery kit), owner request 2026-12-10, ops one-off"). **Approved exception, this runner
+  only: no `UntaggedPieces.refuse`** (the public void keeps its label check). No after-commit push: claims stay queued.
+- `push` (Phase 2): the queued void_correction claims of the voided in-scope pieces, one at a time through the existing
+  `pushPieceClaimNow(manual=true)` → `pushVoidCorrection(−1)`, paced `TRACED_OPS_MYSTERY_KIT_VOID_PACE_MS` (500 = 2/s),
+  progress logged per variant every 250. THROTTLED (or HTTP 429) → back off 2 s doubling, cap 60 s, ≤ 10 per claim, same
+  claim re-sent (definite, fresh retry key). STOPS on failed_ambiguous, any other failure (userErrors / 4xx / not sent),
+  a skip, or updates held; re-run continues from the remaining queued claims.
+- Double send: the sweep and Phase 2 both go through pushPieceClaimNow's ONE conditional
+  `UPDATE … SET status = 'pending' WHERE id = ? AND (status = 'queued' OR (status = 'failed' AND …)) RETURNING` —
+  only one sender gets the row. **Between Phase 1 and Phase 2 the existing sweep (*/10 UTC, 50 per run) sends queued
+  claims older than 60 s too (~300 / h, unpaced but sequential, never re-sends an ambiguous one)** — expected; Phase 2
+  then finds fewer queued claims.
+- Tests: `MysteryKitVoidRunnerTest` m1–m6 (dry run writes nothing; wrong tenant / secret / flag off; other product and
+  receipt untouched; a piece changed mid-run skipped; partial Phase 1 + re-run; claim rolls back with the transition —
+  revert-checked: the claim in its own REQUIRES_NEW transaction fails m4 at :257; THROTTLED back-off; ambiguous stop +
+  re-run). Green, with NamedDecrementSetGuardTest, MainLevelInactiveGuardTest, RecurringJobZonesTest.
+- Endpoint registries (existing tests, edits approved 2026-12-10): `PortalOrderLeakTest` + `ShadowOrderLeakTest` register POST and GET `/api/v1/ops/mystery-kit-void` as `skip(R_OPS)` (2 lines each), `RlsCoverageTest` EXEMPT has the GET (1 entry). **The follow-up that removes the runner takes these 5 test lines out too.**
+- Prod order (Marawan runs, reviewed between steps): deploy --no-cache with the flag on → dry_run (expect 12 × 1,000,
+  all send, −12,000) → void (expect 731) → push (expect all applied, Shopify Main 0) → next Soccer Corner reconcile run
+  (expect no writes, no large_change_held) → flag off. Remove the runner afterwards.
+
 **No-save-card fallback, Phase A + configurable paid start date (2026-12-10; NO migration; branch `feat/no-save-card`,
 NOT merged — waiting for Marawan's OK).** Kashier's live account can't save cards yet (tokenization not enabled), so
 live hosted sessions that ask to save one fail.
