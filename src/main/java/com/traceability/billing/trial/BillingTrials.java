@@ -145,20 +145,37 @@ public class BillingTrials {
         }
     }
 
+    /** The key of a purged tenant's surviving claim (V292 billing_trial_claim_tombstones): sha256 hex of the shop. */
+    static String shopHash(String shop) {
+        try {
+            byte[] d = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(shop.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(d);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private Claim claimInTx(UUID tenantId, String shop) {
         if (!BillingRollout.includedTenant(jdbc, tenantId)) return Claim.SKIPPED;   // demo / review never claim
-        List<UUID> inserted = jdbc.queryForList("""
-                INSERT INTO billing_trial_claims (shop_domain, tenant_id) VALUES (?, ?)
-                ON CONFLICT (shop_domain) DO NOTHING RETURNING tenant_id
-                """, UUID.class, shop, tenantId);
-        if (!inserted.isEmpty()) {
-            log.info("billing trial claim recorded tenant={} shop={}", tenantId, shop);
-            return Claim.CLAIMED;
+        // A4a (D5): a purged tenant's claim survives as sha256(shop domain) — that shop already had its trial.
+        Boolean tombstoned = jdbc.queryForObject(
+            "SELECT EXISTS (SELECT 1 FROM billing_trial_claim_tombstones WHERE shop_hash = ?)", Boolean.class,
+            shopHash(shop));
+        if (!Boolean.TRUE.equals(tombstoned)) {
+            List<UUID> inserted = jdbc.queryForList("""
+                    INSERT INTO billing_trial_claims (shop_domain, tenant_id) VALUES (?, ?)
+                    ON CONFLICT (shop_domain) DO NOTHING RETURNING tenant_id
+                    """, UUID.class, shop, tenantId);
+            if (!inserted.isEmpty()) {
+                log.info("billing trial claim recorded tenant={} shop={}", tenantId, shop);
+                return Claim.CLAIMED;
+            }
+            // RLS shows only this tenant's own claims: visible = ours; invisible = another tenant's.
+            Integer own = jdbc.queryForObject("SELECT count(*) FROM billing_trial_claims WHERE shop_domain = ?",
+                Integer.class, shop);
+            if (own != null && own > 0) return Claim.ALREADY_OURS;
         }
-        // RLS shows only this tenant's own claims: visible = ours; invisible = another tenant's.
-        Integer own = jdbc.queryForObject("SELECT count(*) FROM billing_trial_claims WHERE shop_domain = ?",
-            Integer.class, shop);
-        if (own != null && own > 0) return Claim.ALREADY_OURS;
         List<UUID> subs = jdbc.queryForList(
             "SELECT id FROM billing_subscriptions WHERE tenant_id = ? AND state = 'trialing' FOR UPDATE", UUID.class,
             tenantId);

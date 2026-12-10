@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { adminApi, AdminApiError, type AdminSession, type AuditEvent, type Passkey } from './api'
 import { RegisterPasskey } from './auth'
 import { passkeyErrorMessage } from './webauthn'
+import { Actions } from './actions'
 import { Health } from './health'
 import { Merchants } from './merchants'
 import { Stock } from './stock'
@@ -19,7 +20,7 @@ export const NAV: NavItem[] = [
   { path: '/merchants', label: 'Merchants', ready: true },
   { path: '/health', label: 'Health', ready: true },
   { path: '/stock-sync', label: 'Stock sync', ready: true },
-  { path: '/actions', label: 'Actions', ready: false },
+  { path: '/actions', label: 'Actions', ready: true },
   { path: '/approvals', label: 'Approvals', ready: false },
   { path: '/support', label: 'Support', ready: false },
   { path: '/subscriptions', label: 'Subscriptions', ready: true },
@@ -87,6 +88,7 @@ export function Shell({ email, path, navigate, onSignedOut }: {
             : current.path === '/merchants' ? <Merchants navigate={navigate} />
             : current.path === '/health' ? <Health navigate={navigate} />
             : current.path === '/stock-sync' ? <Stock />
+            : current.path === '/actions' ? <Actions />
             : current.path === '/subscriptions' ? <Subscriptions navigate={navigate} />
             : current.path === '/audit' ? <AuditLog />
             : current.path === '/security' ? <Security onSignedOut={onSignedOut} />

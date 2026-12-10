@@ -285,6 +285,8 @@ failed "…because the product was deleted" (failed never_sent, 5 attempts, no r
 merges, and **Part B (deleted variants) moves to V289 or higher**. Rule: check the newest migration on main (and prod)
 right before renaming.
 
+**Super admin A4a — Step 0 (2026-12-08; DIAGNOSIS ONLY, no code / migration / commit; branch `admin-a4a`, worktree `~/Documents/traceability-admin-a4a`).** Report: `REPORT-A4A-STEP0.md`. Next free migration V287. No purge path exists in the app; past purges (10-02, Jumi 10-10, Dolt 10-23) were psql kits as postgres (kits in `~/Documents/traced-backups/`, 73-table lists — now 135 tenant_id tables, so the old kits would stop at their coverage check). Blockers found: `billing_events` trigger refuses DELETE even for the owner (every tenant gets ledger rows after 10 Dec); `billing_trial_claims` FK can't outlive its tenant; receipts are gap-free money records; 268 unindexed FK columns make parent deletes scan child tables per row (size cap from a rehearsal). Proposed hatch #20 (`admin_purge_preview` + `admin_purge_execute`, traced_admin only, one transaction, backup to `ops_backup.tenant_purge_rows`). Waiting on decisions D1–D8 before any code.
+
 R1 merged 2026-12-07 (513e482d), quiet release: SHOPIFY_NEW_SCOPES_NOTICE stays off until R3/R4 ship. Release order: `shopify app deploy --version traced-27` FIRST, then the server deploy straight after (main now carries the new scopes in application.yml — a server deploy before traced-27 asks Shopify for scopes the live app version lacks).
 
 Released 2026-12-07: traced-27 live in Shopify, server deployed from 4fc52a1b, SHOPIFY_NEW_SCOPES_NOTICE=false on prod. Test store marwan-nnrumxdy approved (write_orders + write_merchant_managed_fulfillment_orders granted). Turn the notice on when R3/R4 ship. Next: R3 Step 0.
@@ -2247,8 +2249,8 @@ corrections entry above (tracked-line definition, cancelled clears the old alert
   classes green incl. goldens (G2/G3/G4a/G4b). **4 existing tests need edits (awaiting approval):** RlsCoverageTest,
   PortalOrderLeakTest, ShadowOrderLeakTest (register the new endpoint), UnpackOrderTest.u9 (pins the old alert's unpack
   link on a matching packed order). Full suite NOT run (Marawan: wait for his go).
-- **Soccer Corner:** tenant 9f7a8481-6f33-40bb-813e-f24737c608b7 still exists on prod with ~90 orders (said purged
-  2026-11-23) — separate investigation, untouched.
+- **Soccer Corner:** WAS purged 2026-11-23. Tenant 9f7a8481-6f33-40bb-813e-f24737c608b7 is a fresh re-signup created
+  2026-11-23 10:53, after the purge (active, ~90 orders). Nothing to investigate (corrected 2026-12-08).
 
 **Shopify edit on a packed order → "repack needed" (ClickUp 123ru7v2cc2) — STEP 0 DIAGNOSIS ONLY (2026-12-01; no code,
 no migration, no commit).** The alert path already exists (FR-3.6 / V27): orders/updated → `ShopifyWebhookProcessorJob
