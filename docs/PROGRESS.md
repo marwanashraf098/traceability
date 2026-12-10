@@ -100,14 +100,26 @@ failed "…because the product was deleted" (failed never_sent, 5 attempts, no r
   33 / 30 / 25 / 6, sold Wide-Leg stays; 7da4263f's sync row pushed, location = Main, 8 excluded → the alert should
   name 8 pieces. TRACED_OPS_SECRET on prod NOT verified from here (no SSH key) — Marawan checks before the dry run.
 - **Next:** deploy → Allshades dry run (6 pairs) → Marawan applies → check transfer_stock_not_removed for
-  7da4263f → hs-sparkle dry run (3 pairs, NOT applied without approval) → Part B (V287, products/delete, deleted-variant
+  7da4263f → hs-sparkle dry run (3 pairs, NOT applied without approval) → Part B (V289+, products/delete, deleted-variant
   mark, 409 VARIANT_DELETED_IN_SHOPIFY, alert).
 
-**Migration V287 is taken (2026-12-09, ClickUp 123ru7v4jbe; branch `fix/v287-ssh-shipment-tenant-state-idx`, NOT
-merged).** `V287__shipment_status_history_shipment_tenant_state_idx` (CONCURRENTLY, `.conf`) is the repo catch-up of
-the index hotfixed on prod 2026-12-09 20:46 Cairo (Dolt.eg guided_unpack 70–108 s → ~74 ms); a no-op on prod.
-**Part B (deleted variants) moves to V288+**, and `origin/r4-shopify-exchange`'s `V287__shopify_exchange_hold.sql`
-must be renamed to the next free number before it merges.
+**Incident 2026-12-09 — Dolt.eg slowness (ClickUp 123ru7v4jbe).**
+- **Symptom:** Dolt.eg reported the app was slow. The `guided_unpack` Needs-attention query took 70–108 s (normally
+  ~20 s), and ~45 copies piled up within an hour from page loads.
+- **Cause:** for each of Dolt's ~4.5k candidate orders the planner combined (BitmapAnd)
+  `shipment_status_history_shipment_idx` with the ~14k-row tenant_state index (`shipment_status_history_tenant_state_idx`).
+- **Fix:** hotfix index `shipment_status_history_shipment_tenant_state_idx (shipment_id, tenant_id, internal_state)`,
+  created CONCURRENTLY on prod 2026-12-09 20:46 Cairo; the slow part went from ~100 s to ~74 ms. Repo catch-up: V287
+  (commit 53f9bbe7, `.conf` non-transactional, IF NOT EXISTS), deployed and recorded in Flyway on prod (a no-op there).
+- **Also seen:** the app restarted at ~22:30 → ~25 s of 502s for a merchant and for Shopify webhooks (Shopify retries
+  webhooks).
+- **Follow-ups (ClickUp):** asset caching 123ru7v4m8q, alert-query single-flight 123ru7v4m8u, reconcile query
+  123ru7v4m8r, `a.last_error` bug 123ru7v4m8v.
+
+**Migration numbers taken: V287 (the index above) and V288 (billing_customers reference per mode, applied on prod
+2026-12-10).** `origin/r4-shopify-exchange`'s `V287__shopify_exchange_hold.sql` must become **V289 or higher** before it
+merges, and **Part B (deleted variants) moves to V289 or higher**. Rule: check the newest migration on main (and prod)
+right before renaming.
 
 R1 merged 2026-12-07 (513e482d), quiet release: SHOPIFY_NEW_SCOPES_NOTICE stays off until R3/R4 ship. Release order: `shopify app deploy --version traced-27` FIRST, then the server deploy straight after (main now carries the new scopes in application.yml — a server deploy before traced-27 asks Shopify for scopes the live app version lacks).
 
