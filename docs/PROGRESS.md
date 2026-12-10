@@ -4,6 +4,21 @@
 
 ## Current state
 
+**Free plan gate + 3-method keep picker (2026-12-10; V289; branch `feat/free-gate`, merged into main
+2026-12-10, NOT deployed; the switch is off by default).** `TRACED_BILLING_FREE_GATE_ENABLED` (default false), `TRACED_BILLING_FREE_HIDE_DELAY_DAYS` (7). A store
+moved to Free and over a Free limit is gated (423 `FREE_PLAN_SETUP_REQUIRED` for every role — and for the embedded
+Shopify app's data reads — except auth / me / billing / free-gate, plus the owner's transfer / bazar resolve calls)
+until the owner confirms what to keep or pays; managers / workers see "Waiting for your store owner" (+ hourly
+remind). Confirm holds / signs out / archives at once; Shopify goes down only at hide time (existing `pushPlanHold`),
+by the held pieces Shopify actually counts (the bar's N — `FreeGates.shopifyReduction`, same rule as the claim). Never
+confirmed → the S7b default at the deadline. Settings › Billing uses the same picker. Full detail: CLAUDE.md "Free plan
+gate".
+- **Post-launch: let the owner pick the kept location** (today the main warehouse is always the one kept —
+  `KeepPiecesService.setLocation` refuses others with `LOCATION_NOT_KEEPABLE`; decided 2026-12-10 by Marawan).
+- Decisions to remember: unconfirmed deadline = max(hide_at, gate opened + delay); N = 0 (not linked / not counting /
+  plan-hold Shopify switch off) → no Shopify bar; Settings changes apply on "Apply my choice now"; one Shopify call per
+  keep run (a re-apply after hide time sends one more).
+
 **Soccer Corner Mystery kit void — one-off ops runner (2026-12-10; NO migration; branch `ops/mystery-kit-void`,
 worktree `~/Documents/traceability-mkvoid`, merged into main 2026-12-10, NOT deployed / run yet).** The owner confirmed
 the 3 "Mystery kit" products (12 variants × 1,000, all `available`, count-only receipt 75e9dc96, 11,999 unlabelled) are

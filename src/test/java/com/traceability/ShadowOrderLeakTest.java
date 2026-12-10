@@ -187,6 +187,19 @@ class ShadowOrderLeakTest {
         reg("POST /api/v1/billing/cancel",              skip("Kashier S7a — cancel at period end; owner-only billing, reads no order"));
         reg("GET /api/v1/billing/keep",                 skip("Kashier S7b — the \"choose what to keep\" view (users, locations, pieces per variant); owner-only billing, reads no order"));
         reg("PUT /api/v1/billing/keep",                 skip("Kashier S7b — save the owner's keep choice; owner-only billing, reads no order"));
+        reg("GET /api/v1/billing/keep/pieces",          skip("Free plan gate — the keep picker view (variants, scan counts); owner-only billing, reads pieces, no order"));
+        reg("PUT /api/v1/billing/keep/pieces/method",   skip("Free plan gate — the picker's method; owner-only billing, reads no order"));
+        reg("PUT /api/v1/billing/keep/pieces/location", skip("Free plan gate — the kept location (main warehouse); owner-only billing, reads no order"));
+        reg("PUT /api/v1/billing/keep/pieces/variants/{variantId}", skip("Free plan gate — tick / untick a whole variant; owner-only billing, reads pieces, no order"));
+        reg("POST /api/v1/billing/keep/pieces/scan",    skip("Free plan gate — scan a piece to keep / put aside; owner-only billing, reads pieces (its reserved order number only for the refusal message), no order list"));
+        reg("DELETE /api/v1/billing/keep/pieces/scans/{pieceId}", skip("Free plan gate — undo one scan; owner-only billing, reads no order"));
+        reg("DELETE /api/v1/billing/keep/pieces/scans", skip("Free plan gate — clear the picker's scans; owner-only billing, reads no order"));
+        reg("GET /api/v1/free-gate",                    skip("Free plan gate — the owner's setup view (users, locations, plans, counts); reads no order"));
+        reg("GET /api/v1/free-gate/held",               skip("Free plan gate — held pieces per variant (owner / manager); reads pieces, no order"));
+        reg("PUT /api/v1/free-gate/step",               skip("Free plan gate — save the owner's step (1–4); reads no order"));
+        reg("POST /api/v1/free-gate/confirm",           skip("Free plan gate — confirm the keep choice (holds, sign-outs, archive); reads no order"));
+        reg("POST /api/v1/free-gate/reapply",           skip("Free plan gate — re-apply the keep choice on Free; owner-only, reads no order"));
+        reg("POST /api/v1/free-gate/remind",            skip("Free plan gate — a manager / worker reminds the owner (one email, hourly); reads no order"));
         reg("POST /api/v1/locations/{id}/archive",       skip("Kashier S6b — archive a location (owner / manager); reads locations / pieces, no order"));
 
         // ── Overview ───────────────────────────────────────────────────────

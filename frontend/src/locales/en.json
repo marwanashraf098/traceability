@@ -8566,5 +8566,167 @@
       "trial_other": "{{plan}} free trial, {{count}} days left, open Billing",
       "ring": "Pieces {{pct}} percent used, open Billing"
     }
+  },
+  "freeGate": {
+    "topBar": {
+      "keep": "Keep everything from {{price}} / month",
+      "payNow": "Pay now",
+      "signOut": "Sign out"
+    },
+    "title": "Choose what to keep on Free",
+    "intro": "Your store is on the Free plan: {{users}} user, {{locations}} location and {{pieces}} pieces. Choose what stays — the rest is put aside until you subscribe. Nothing is deleted.",
+    "stepOf": "Step {{step}} of 4",
+    "steps": {
+      "users": "Users",
+      "location": "Location",
+      "pieces": "Pieces",
+      "confirm": "Confirm"
+    },
+    "deadline": "If you don't choose by {{date}}, Traced keeps you, your main warehouse and your oldest pieces.",
+    "skip": {
+      "title": "Skip all of this",
+      "body": "{{plan}} fits your store as it is today — {{users}} users, {{locations}} locations, {{pieces}} pieces. Nobody is signed out and nothing is held.",
+      "bodyNoFit": "{{plan}} is the largest plan. It keeps the most of what your store has today.",
+      "payNow": "Pay now — {{price}} / month",
+      "seeAll": "See all plans"
+    },
+    "plansDialog": {
+      "title": "Choose a plan",
+      "perMonth": "{{price}} / month",
+      "pay": "Pay {{price}}",
+      "limits": "{{users}} users · {{locations}} locations · {{pieces}} pieces",
+      "unlimited": "unlimited",
+      "close": "Close"
+    },
+    "users": {
+      "title": "Who can sign in",
+      "body": "Free has {{limit}} user: you. Everyone else is signed out until you subscribe — their accounts and history stay.",
+      "you": "You · keeps access",
+      "signedOut": "Signed out",
+      "nudge": "Plus has {{plus}} users, Pro has {{pro}}."
+    },
+    "location": {
+      "title": "Which location do you keep?",
+      "body": "Free has {{limit}} location. Your main warehouse stays — your Shopify stock is counted there. Every other location is archived with its pieces in place.",
+      "kept": "Kept",
+      "archived": "Archived",
+      "pieces": "{{count}} pieces",
+      "busy": "Can't be archived yet",
+      "transfer": "Transfer {{source}} → {{destination}} · {{count}} pieces",
+      "bazar": "Bazar “{{name}}” is still running",
+      "resolveTransfer": "Open the transfer",
+      "resolveBazar": "End the bazar",
+      "blocked": "Receive or cancel the open transfers, and end the running bazars, before you continue."
+    },
+    "pieces": {
+      "title": "Which pieces stay sellable?",
+      "body": "Free has {{limit}} pieces. {{alwaysKept}} are always kept (reserved, packed, damaged or lost), so there is room for {{room}} sellable pieces at {{location}}.",
+      "breakdown": "Always kept: {{reserved}} reserved · {{packed}} packed · {{damaged}} damaged · {{lost}} lost",
+      "methodsLabel": "How do you want to choose?",
+      "methods": {
+        "variants": "Pick whole variants",
+        "keep": "Scan what to keep",
+        "aside": "Scan what to put aside"
+      },
+      "methodHints": {
+        "variants": "Tick a variant to keep all its pieces.",
+        "keep": "Scan each piece you keep. Pieces you don't scan are put aside.",
+        "aside": "Scan each piece you put aside until enough are aside."
+      },
+      "keptCounter": "Kept {{kept}} / {{room}}",
+      "asideCounter": "Put aside {{aside}} / {{needed}}",
+      "fits": "This fits Free.",
+      "notFits": "Put aside {{count}} more pieces to fit Free.",
+      "elsewhere": "{{count}} pieces at other locations are put aside too.",
+      "inStock": "{{count}} in stock",
+      "keptOf": "{{kept}} of {{count}} kept",
+      "tooBig": "Too big for the room left.",
+      "scanPart": "Scan part of it",
+      "noRoom": "No room left — untick another",
+      "scanPlaceholder": "Scan a piece label",
+      "usePhone": "Use my phone",
+      "keepScanned": "{{count}} scanned to keep",
+      "asideScanned": "{{count}} scanned to put aside",
+      "clear": "Clear scans",
+      "undo": "Undo",
+      "done": "Done",
+      "toastKept": "Kept · {{name}}",
+      "toastAside": "Put aside · {{name}}",
+      "errors": {
+        "UNKNOWN_PIECE": "This label isn't a piece of your store.",
+        "ALWAYS_KEPT": "Already kept — this piece is {{status}}{{order}}.",
+        "CANT_PUT_ASIDE": "Can't be put aside — this piece is {{status}}{{order}}.",
+        "NOT_IN_STOCK": "This piece isn't in stock.",
+        "NOT_IN_KEPT_LOCATION": "This piece isn't at {{location}}.",
+        "ALREADY_SCANNED": "Already scanned.",
+        "NO_ROOM": "No room left — undo a scan or untick a variant first.",
+        "generic": "Something went wrong. Try again."
+      },
+      "orderSuffix": " for order {{number}}",
+      "status": {
+        "reserved": "reserved",
+        "packed": "packed",
+        "damaged": "damaged",
+        "lost": "lost",
+        "on_hold": "on hold",
+        "return_pending_inspection": "waiting for inspection",
+        "out_on_transfer": "out on a transfer",
+        "destroyed": "destroyed"
+      }
+    },
+    "confirm": {
+      "title": "Check and confirm",
+      "keep": "You keep",
+      "aside": "Put aside until you subscribe",
+      "keepUser": "You ({{name}})",
+      "keepLocation": "{{name}}",
+      "keepPieces": "{{count}} pieces ({{sellable}} sellable + {{always}} always kept)",
+      "usersOut": "{{count}} users signed out",
+      "locationsArchived": "{{count}} locations archived",
+      "piecesHeld": "{{count}} pieces held",
+      "shopify": "Shopify stock goes down by {{count}} on {{date}}",
+      "features": "Analytics and Bazar POS turned off",
+      "payTitle": "Or pay now and lose nothing",
+      "recommended": "Recommended",
+      "keepsAll": "Keeps everything",
+      "stillRemoves": "Would still remove: {{what}}",
+      "removeUsers": "{{count}} users",
+      "removeLocations": "{{count}} locations",
+      "removePieces": "{{count}} pieces",
+      "payBig": "Pay now — {{plan}}, {{price}} / month",
+      "ack": "I understand {{pieces}} pieces will be held and my Shopify stock goes down by {{pieces}} on {{date}}, and {{users}} users will be signed out.",
+      "back": "Back",
+      "continue": "Continue",
+      "payInstead": "Pay now instead",
+      "confirmContinue": "Confirm and continue"
+    },
+    "waiting": {
+      "title": "Waiting for your store owner",
+      "body": "Your store moved to the Free plan. {{owner}} needs to choose a plan or choose what to keep before anyone can continue.",
+      "bodyNoName": "Your store moved to the Free plan. The store owner needs to choose a plan or choose what to keep before anyone can continue.",
+      "remind": "Remind the owner to pay",
+      "reminded": "Reminder sent. You can send another after {{time}}.",
+      "rateLimited": "A reminder was sent less than an hour ago.",
+      "checkAgain": "Check again",
+      "signOut": "Sign out"
+    },
+    "bar": {
+      "text": "On {{date}}, your Shopify stock goes down by {{count}} pieces. Pay now to keep it.",
+      "payNow": "Pay now",
+      "seeWhich": "See which",
+      "dialogTitle": "Pieces held by the Free plan",
+      "dialogIntro": "{{held}} pieces are held in Traced. On {{date}}, Shopify's available stock goes down by {{down}} of them — the rest aren't counted in Shopify. Pay now and nothing changes.",
+      "variant": "Variant",
+      "held": "Held",
+      "shopify": "Shopify today → after",
+      "close": "Close"
+    },
+    "settings": {
+      "title": "Which pieces stay sellable",
+      "apply": "Apply my choice now",
+      "applied": "Applied: {{held}} pieces held, {{released}} released.",
+      "onFreeNote": "You're on Free: changing your choice holds and releases pieces right away.",
+      "boundaryNote": "Saved as you go. Nothing moves until {{date}}."
+    }
   }
 }

@@ -216,6 +216,12 @@ traced:
     # archived / held. dry-run: logs "plan keep DRY RUN … WOULD HOLD / DEACTIVATE / ARCHIVE" with counts, changes
     # nothing. Releases after an upgrade always run. plan-hold-shopify-enabled: a hold sends pushPlanHold (−N at the
     # Traced Main location); off = the claim is recorded 'skipped' and holds change Traced only.
+    # Free plan gate (FreeGates). enabled: a store on Free and over a Free limit is blocked (423
+    # FREE_PLAN_SETUP_REQUIRED, every role) until the owner chooses what to keep or pays. hide-delay-days: Shopify goes
+    # down by the held pieces this many days after the move to Free (a never-confirmed gate applies the default then).
+    free-gate:
+      enabled: ${TRACED_BILLING_FREE_GATE_ENABLED:false}
+      hide-delay-days: ${TRACED_BILLING_FREE_HIDE_DELAY_DAYS:7}
     keep:
       apply-enabled: ${TRACED_BILLING_KEEP_APPLY_ENABLED:false}
       dry-run: ${TRACED_BILLING_KEEP_DRY_RUN:true}

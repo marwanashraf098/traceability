@@ -7,6 +7,7 @@ import Layout from './components/Layout'
 import { StationProvider, useStation } from './components/StationProvider'
 import StationGate from './components/StationGate'
 import { PhoneScanProvider } from './phone/PhoneScanProvider'
+import FreeGateHost from './components/freegate/FreeGateHost'
 import { loadCapabilities } from './capabilities'
 import PhoneControl from './phone/PhoneControl'
 // StyleGuide is DEV-only — lazy import ensures Rollup dead-code-eliminates
@@ -208,7 +209,8 @@ export function RequireAuth({ children }: { children: React.ReactNode }) {
   // Phone as scanner: PhoneControl (renders nothing) tells PhoneScanProvider a signed-in page is
   // showing — full-screen scan screens included. The visible controls live in the scan screens'
   // headers (PhoneScanButton) and Layout's top bar (PhoneTopbarIcon, only while paired).
-  return <>{children}<PhoneControl /></>
+  // Free plan gate: while the store is gated the signed-in app is replaced by the full-screen gate (server: 423).
+  return <><FreeGateHost>{children}</FreeGateHost><PhoneControl /></>
 }
 
 /**

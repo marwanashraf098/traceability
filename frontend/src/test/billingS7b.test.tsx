@@ -1,6 +1,6 @@
 import { test, expect, describe, vi, beforeEach, afterEach } from 'vitest'
 import userEvent from '@testing-library/user-event'
-import { renderWithProviders, screen, waitFor, within, fireEvent } from './renderWithProviders'
+import { renderWithProviders, screen, waitFor, within } from './renderWithProviders'
 import { stubFetchWithShellDefaults } from './mockShellFetch'
 import * as api from '../api'
 import KeepPanel from '../pages/settings/KeepPanel'
@@ -17,6 +17,7 @@ vi.mock('../api', async (importOriginal) => {
   return {
     ...actual,
     getKeepView: vi.fn(),
+    getKeepPieces: vi.fn(),
     saveKeepChoice: vi.fn(),
     lookup: vi.fn(),
     getInventoryBreakdown: vi.fn(),
@@ -51,9 +52,27 @@ function view(over: Partial<api.KeepView> = {}): api.KeepView {
 
 const appFetch = vi.fn()
 
+/** Free plan gate (2026-12-10): the pieces section is the shared 3-method picker (KeepPiecesPicker). */
+function pickerView(): api.KeepPiecesView {
+  return {
+    target: { planCode: 'free', pieceLimit: 150, at: '2026-12-27T08:00:00Z', onFree: false },
+    location: { id: 'l-main', name: 'Main Warehouse' }, method: 'variants', limit: 150, alwaysKept: 3,
+    alwaysKeptBreakdown: { reserved: 0, packed: 0, damaged: 0, lost: 3, other: 0 },
+    room: 147, sellable: 160, kept: 147, aside: 13, asideElsewhere: 0, roomLeft: 0, stillToPutAside: 0, fits: true,
+    keepScans: 0, asideScans: 0,
+    variants: [
+      { variantId: 'vx', productTitle: 'Linen Shirt', variantTitle: 'White / M', sku: 'X', inStock: 100, kept: 100,
+        aside: 0, keepScanned: 0, asideScanned: 0, ticked: true, tooBig: false },
+      { variantId: 'vy', productTitle: 'Silk Scarf', variantTitle: 'Default Title', sku: 'Y', inStock: 60, kept: 47,
+        aside: 13, keepScanned: 0, asideScanned: 0, ticked: false, tooBig: true },
+    ],
+  }
+}
+
 describe('KeepPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(api.getKeepPieces).mockResolvedValue(pickerView())
     stubFetchWithShellDefaults(appFetch)
   })
   afterEach(() => vi.unstubAllGlobals())
@@ -80,7 +99,7 @@ describe('KeepPanel', () => {
     expect(screen.queryByTestId('billing-keep')).toBeNull()
   })
 
-  test('k2 over limits: owner + main locked, lost/destroyed note, running count, clamped keep, save sends the key', async () => {
+  test('k2 over limits: owner + main locked, lost/destroyed note, the 3-method picker, save sends the key', async () => {
     vi.mocked(api.getKeepView).mockResolvedValue(view())
     vi.mocked(api.saveKeepChoice).mockResolvedValue(view({ chosen: true }))
     const onSaved = vi.fn()
@@ -97,17 +116,11 @@ describe('KeepPanel', () => {
 
     expect(within(panel).getByTestId('billing-keep-lost-note')).toHaveTextContent('3 lost or destroyed pieces')
     const pieces = within(panel).getByTestId('billing-keep-pieces')
-    // 3 not holdable + 100 + 47 = 150
-    expect(within(pieces).getByTestId('billing-keep-count')).toHaveTextContent('150 of 150')
-
-    const scarf = within(pieces).getByRole('spinbutton', { name: /Silk Scarf/ })
-    fireEvent.change(scarf, { target: { value: '500' } })
-    expect(scarf).toHaveValue(60)            // clamped to in stock
-    expect(within(pieces).getByTestId('billing-keep-count')).toHaveTextContent('163 of 150')
-    fireEvent.change(scarf, { target: { value: '0' } })
-    expect(scarf).toHaveValue(2)             // clamped to minKeep (pieces that can't be held)
-    fireEvent.change(scarf, { target: { value: '47' } })
-    expect(scarf).toHaveValue(47)
+    // Free plan gate: the per-variant number boxes were replaced by the shared picker (whole variants / scan to keep /
+    // scan to put aside), loaded from /billing/keep/pieces and saved per action.
+    expect(await within(pieces).findByTestId('keep-pieces-picker')).toBeInTheDocument()
+    expect(within(pieces).getByTestId('keep-variant-vx')).toBeInTheDocument()
+    expect(within(pieces).queryByRole('spinbutton')).toBeNull()
 
     await userEvent.click(within(panel).getByRole('button', { name: 'Save my choice' }))
     await waitFor(() => expect(api.saveKeepChoice).toHaveBeenCalledTimes(1))

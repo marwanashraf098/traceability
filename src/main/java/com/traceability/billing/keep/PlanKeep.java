@@ -76,6 +76,8 @@ public class PlanKeep {
     public static final String TRIGGER_UPGRADE = "upgrade";
     /** Kashier S8 — a trial ended (or a no-row tenant reached its paid start date): the keep step 7 days later. */
     public static final String TRIGGER_TRIAL_END = "trial_end";
+    /** Free plan gate (2026-12-10): holds applied by the gate — confirm, the default at hide time, a re-apply. */
+    public static final String TRIGGER_FREE_GATE = "free_gate";
     /** Kashier S8 — the keep step after a trial end is due this long after the trial's end. */
     public static final Duration TRIAL_END_KEEP_DELAY = Duration.ofDays(7);
     public static final Duration PAST_DUE_KEEP_DELAY = Duration.ofDays(7);
@@ -104,6 +106,14 @@ public class PlanKeep {
         this.kashier = kashier;
         this.applyEnabled = applyEnabled;
         this.dryRun = dryRun;
+    }
+
+    /** Free plan gate — while on, a move to Free is kept by the gate (confirm / default), never by settle. */
+    private com.traceability.billing.freegate.FreeGateSettings freeGate;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setFreeGateSettings(com.traceability.billing.freegate.FreeGateSettings freeGate) {
+        this.freeGate = freeGate;
     }
 
     /** Tests only. */
@@ -160,6 +170,14 @@ public class PlanKeep {
         lock(tenantId);
         cancelOtherPending(tenantId, boundaryKey);
         Entitlements.Effective target = entitlements.effective(tenantId);
+        // Free plan gate: a move to Free is kept by the gate (the owner's confirm, or its default at hide time) —
+        // never by a boundary / pending keep run. Restores (upgrade) still run here.
+        if (freeGate != null && freeGate.enabled() && !TRIGGER_UPGRADE.equals(trigger)
+                && Entitlements.SOURCE_FREE.equals(target.source())) {
+            log.info("plan keep left to the Free plan gate tenant={} trigger={}", tenantId, trigger);
+            closePending(tenantId, boundaryKey);
+            return Outcome.NOTHING;
+        }
         Selection sel = selection(tenantId, boundaryKey);
         Decision d = decide(tenantId, target.limits(), sel, protectedOwner);
         boolean holdsWanted = d.anyHold();
@@ -552,21 +570,135 @@ public class PlanKeep {
         for (Map<String, Object> h : heldRows) {
             String pieceId = (String) h.get("id");
             UUID holdRun = h.get("hold_run") == null ? null : UUID.fromString((String) h.get("hold_run"));
-            try {
-                ledger.transition(pieceId, PieceStatus.PLAN_HELD, PieceStatus.AVAILABLE, "plan_release", null,
-                    new TransitionContext(null, null, (UUID) h.get("current_location_id"), null,
-                        "{\"keep_run_id\":\"" + holdRun + "\",\"release_run_id\":\"" + runId + "\"}"));
-            } catch (StateConflictException | PieceNotFoundException e) {
-                continue;
-            }
-            released++;
-            PlanHoldShopifySync.Release v = PlanHoldShopifySync.releaseVerdict(jdbc, tenantId, holdRun, pieceId);
-            if (v == PlanHoldShopifySync.Release.PUSHED && mainId != null && inventory != null) {
-                final UUID run = holdRun;
-                afterCommit(() -> inventory.onPlanRelease(tenantId, pieceId, run, mainId));
+            if (releaseOne(ledger, tenantId, pieceId, (UUID) h.get("current_location_id"), holdRun, runId, mainId)) {
+                released++;
             }
         }
         return new Release(released, reactivated, unarchived);
+    }
+
+    /** plan_held → available, and the +1 in Shopify only when this piece's hold reached it. */
+    private boolean releaseOne(InventoryLedger ledger, UUID tenantId, String pieceId, UUID locationId, UUID holdRun,
+                               UUID runId, UUID mainId) {
+        try {
+            ledger.transition(pieceId, PieceStatus.PLAN_HELD, PieceStatus.AVAILABLE, "plan_release", null,
+                new TransitionContext(null, null, locationId, null,
+                    "{\"keep_run_id\":\"" + holdRun + "\",\"release_run_id\":\"" + runId + "\"}"));
+        } catch (StateConflictException | PieceNotFoundException e) {
+            return false;
+        }
+        PlanHoldShopifySync.Release v = PlanHoldShopifySync.releaseVerdict(jdbc, tenantId, holdRun, pieceId);
+        if (v == PlanHoldShopifySync.Release.PUSHED && mainId != null && inventory != null) {
+            final UUID run = holdRun;
+            afterCommit(() -> inventory.onPlanRelease(tenantId, pieceId, run, mainId));
+        }
+        return true;
+    }
+
+    // ── Free plan gate ──────────────────────────────────────────────────────────
+
+    public record GateOutcome(UUID runId, int held, int released, int deactivated, int archived) {
+        static final GateOutcome NOTHING = new GateOutcome(null, 0, 0, 0, 0);
+    }
+
+    /** Locations that can't be archived now: an open transfer to / from it, or a bazar event in draft / live. */
+    public static final String LOCATION_BUSY_SQL =
+        "(EXISTS (SELECT 1 FROM transfers t WHERE t.tenant_id = l.tenant_id " +
+        "         AND (t.destination_location_id = l.id OR t.source_location_id = l.id) " +
+        "         AND t.status NOT IN ('closed', 'cancelled')) " +
+        " OR EXISTS (SELECT 1 FROM bazar_events b WHERE b.tenant_id = l.tenant_id AND b.location_id = l.id " +
+        "         AND b.status IN ('draft', 'live')))";
+
+    /**
+     * The Free plan gate's keep step, in the caller's transaction (FreeGates — confirm, the default at hide time, a
+     * re-apply from Settings): every active user but {@code keepOwner} is signed out (plan), every live location but
+     * {@code keepLocation} that isn't busy, the main warehouse or the default is archived (plan), every piece in
+     * {@code aside} that is available is held, and a plan-held piece at {@code keepLocation} that is NOT in
+     * {@code aside} is released (a changed choice). Shopify: only when {@code claimShopify} (hide time has passed) the
+     * holds are claimed now ({@link PlanHoldShopifySync#claim}); otherwise Shopify is untouched until
+     * {@link #claimGateHolds}. One billing_keep_runs row (trigger free_gate) per call; a repeated key does nothing.
+     */
+    public GateOutcome applyGate(UUID tenantId, String boundaryKey, UUID keepOwner, UUID keepLocation,
+                                 Collection<String> aside, boolean claimShopify) {
+        if (com.traceability.billing.BillingRollout.exempt(tenantId)) return GateOutcome.NOTHING;
+        lock(tenantId);
+        UUID runId = upsertRun(tenantId, TRIGGER_FREE_GATE, boundaryKey, entitlements.effective(tenantId), "applied");
+        if (runId == null) return GateOutcome.NOTHING;
+        cancelOtherPending(tenantId, boundaryKey);
+        int deactivated = 0, archived = 0, released = 0;
+        for (UUID u : jdbc.queryForList("SELECT id FROM users WHERE tenant_id = ? AND active AND id IS DISTINCT FROM ? "
+                + "ORDER BY created_at", UUID.class, tenantId, keepOwner)) {
+            if (users.deactivateForPlan(u, runId)) deactivated++;
+        }
+        archived += jdbc.update("UPDATE locations l SET archived_at = now(), archived_by = NULL, archive_reason = 'plan' "
+            + "WHERE l.tenant_id = ? AND l.archived_at IS NULL AND l.id IS DISTINCT FROM ? "
+            + "AND NOT l.is_fulfillment AND NOT l.is_default AND NOT " + LOCATION_BUSY_SQL, tenantId, keepLocation);
+        InventoryLedger ledger = new InventoryLedger(jdbc);
+        Set<String> asideSet = new LinkedHashSet<>(aside);
+        List<String> heldIds = new ArrayList<>();
+        if (!asideSet.isEmpty()) {
+            List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, variant_id, current_location_id FROM pieces "
+                + "WHERE tenant_id = ? AND status = 'available' AND id = ANY(?) ORDER BY created_at, id",
+                tenantId, asideSet.toArray(new String[0]));
+            for (Map<String, Object> r : rows) {
+                PieceRef p = new PieceRef((String) r.get("id"), (UUID) r.get("variant_id"),
+                    (UUID) r.get("current_location_id"));
+                if (hold(ledger, p, runId)) heldIds.add(p.id());
+            }
+        }
+        UUID mainId = jdbc.query("SELECT id FROM locations WHERE tenant_id = ? AND is_fulfillment",
+            rs -> rs.next() ? rs.getObject(1, UUID.class) : null, tenantId);
+        List<Map<String, Object>> heldHere = jdbc.queryForList(
+            "SELECT p.id::text AS id, p.current_location_id, " +
+            "       (SELECT pe.metadata->>'keep_run_id' FROM piece_events pe WHERE pe.piece_id = p.id " +
+            "          AND pe.tenant_id = p.tenant_id AND pe.to_status = 'plan_held'::piece_status " +
+            "        ORDER BY pe.occurred_at DESC, pe.id DESC LIMIT 1) AS hold_run " +
+            "FROM pieces p WHERE p.tenant_id = ? AND p.status = 'plan_held' AND p.current_location_id = ? " +
+            "ORDER BY p.created_at, p.id", tenantId, keepLocation);
+        for (Map<String, Object> h : heldHere) {
+            String pieceId = (String) h.get("id");
+            if (asideSet.contains(pieceId)) continue;
+            UUID holdRun = h.get("hold_run") == null ? null : UUID.fromString((String) h.get("hold_run"));
+            if (releaseOne(ledger, tenantId, pieceId, (UUID) h.get("current_location_id"), holdRun, runId, mainId)) {
+                released++;
+            }
+        }
+        if (claimShopify && !heldIds.isEmpty()) holdSync.claim(jdbc, tenantId, runId, heldIds);
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("plan_code", "free");
+        details.put("shopify", claimShopify ? "now" : "at_hide_time");
+        updateCounts(runId, tenantId, heldIds.size(), deactivated, archived, released, 0, 0, details);
+        ledgerEvent(tenantId, "plan_keep_applied", runId, TRIGGER_FREE_GATE, heldIds.size(), deactivated, archived,
+            new Release(released, 0, 0));
+        log.info("free gate keep tenant={} run={} held={} released={} deactivated={} archived={} shopify={}", tenantId,
+            runId, heldIds.size(), released, deactivated, archived, claimShopify ? "now" : "at_hide_time");
+        return new GateOutcome(runId, heldIds.size(), released, deactivated, archived);
+    }
+
+    /**
+     * Hide time: every free_gate run that has no Shopify claim yet claims the pieces it still holds — one
+     * {@link PlanHoldShopifySync#claim} per run (the −N goes out after commit). Caller's transaction. Returns the
+     * pieces claimed (before Shopify's own per-piece exclusions).
+     */
+    public int claimGateHolds(UUID tenantId) {
+        if (com.traceability.billing.BillingRollout.exempt(tenantId)) return 0;
+        lock(tenantId);
+        List<UUID> runs = jdbc.queryForList("SELECT r.id FROM billing_keep_runs r WHERE r.tenant_id = ? "
+            + "AND r.trigger = 'free_gate' AND r.status = 'applied' AND NOT EXISTS (SELECT 1 FROM plan_hold_shopify_syncs s "
+            + "WHERE s.tenant_id = r.tenant_id AND s.keep_run_id = r.id) ORDER BY r.created_at", UUID.class, tenantId);
+        int claimed = 0;
+        for (UUID run : runs) {
+            List<String> pieces = jdbc.queryForList(
+                "SELECT p.id FROM pieces p WHERE p.tenant_id = ? AND p.status = 'plan_held' AND " +
+                "(SELECT pe.metadata->>'keep_run_id' FROM piece_events pe WHERE pe.piece_id = p.id " +
+                "   AND pe.tenant_id = p.tenant_id AND pe.to_status = 'plan_held'::piece_status " +
+                " ORDER BY pe.occurred_at DESC, pe.id DESC LIMIT 1) = ? ORDER BY p.created_at, p.id",
+                String.class, tenantId, run.toString());
+            if (pieces.isEmpty()) continue;
+            holdSync.claim(jdbc, tenantId, run, pieces);
+            claimed += pieces.size();
+        }
+        return claimed;
     }
 
     // ── runs, selection, notices ────────────────────────────────────────────────
@@ -640,7 +772,16 @@ public class PlanKeep {
         List<Map<String, Object>> rows = jdbc.queryForList(
             "SELECT user_ids, location_ids, pieces::text AS pieces, chosen_by, chosen_at FROM billing_keep_selections "
             + "WHERE tenant_id = ? AND boundary_key = ?", tenantId, boundaryKey);
-        if (rows.isEmpty()) return null;
+        // Free plan gate's keep picker (shared with Settings › Billing): when the owner picked pieces there, its
+        // kept count per variant is THE piece choice (KeepPieceRules — never re-derived here).
+        Map<UUID, Integer> picker = com.traceability.billing.freegate.KeepPieceRules.anyChoice(jdbc, tenantId)
+            ? com.traceability.billing.freegate.KeepPieceRules.plan(jdbc, tenantId, 0).keptByVariant() : null;
+        if (rows.isEmpty()) {
+            if (picker == null) return null;
+            Instant at = jdbc.queryForObject("SELECT COALESCE((SELECT updated_at FROM billing_keep_piece_choices "
+                + "WHERE tenant_id = ?), now())", Timestamp.class, tenantId).toInstant();
+            return new Selection(new LinkedHashSet<>(), new LinkedHashSet<>(), picker, null, at);
+        }
         Map<String, Object> r = rows.get(0);
         Map<UUID, Integer> pieces = new LinkedHashMap<>();
         try {
@@ -652,8 +793,8 @@ public class PlanKeep {
             log.warn("plan keep: selection unreadable tenant={} — default rule", tenantId);
             return null;
         }
-        return new Selection(uuidSet(r.get("user_ids")), uuidSet(r.get("location_ids")), pieces,
-            (UUID) r.get("chosen_by"), instant(r.get("chosen_at")));
+        return new Selection(uuidSet(r.get("user_ids")), uuidSet(r.get("location_ids")),
+            picker != null ? picker : pieces, (UUID) r.get("chosen_by"), instant(r.get("chosen_at")));
     }
 
     private static Set<UUID> uuidSet(Object arr) {

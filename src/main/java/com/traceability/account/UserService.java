@@ -80,6 +80,15 @@ public class UserService {
         this.paidStartDay = paidStartDay;
     }
 
+    /** Free plan gate — /me's {@code freeGate} key. Optional like billingRollout. */
+    private com.traceability.billing.freegate.FreeGates freeGates;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    void setFreeGates(com.traceability.billing.freegate.FreeGates freeGates) {
+        this.freeGates = freeGates;
+    }
+
     /** Kashier S8 — /me's {@code billingTrial} key. Optional like billingRollout. */
     private com.traceability.billing.trial.BillingTrials billingTrials;
 
@@ -239,6 +248,13 @@ public class UserService {
         if (paidStartDay != null) {
             Map<String, Object> day = paidStartDay.forMe(tenantId, userId, (String) self.get("role"));
             if (day != null) self.put(com.traceability.billing.PaidStartDay.ME_KEY, day);
+        }
+        // Free plan gate — {state: setup | waiting | scheduled, …} while the tenant is gated (owner: setup; manager /
+        // worker: waiting) or from the confirm until hide time (owner / manager: scheduled). Absent otherwise (switch
+        // off, not on Free, within the Free limits, exempt / demo / review). FreeGates is the one rule.
+        if (freeGates != null) {
+            Map<String, Object> gate = freeGates.forMe(tenantId, userId, (String) self.get("role"));
+            if (gate != null) self.put(com.traceability.billing.freegate.FreeGates.ME_KEY, gate);
         }
         return self;
     }
