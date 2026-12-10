@@ -56,6 +56,14 @@ public class ExceptionService {
         this.shippedInShopifyAlertEnabled = on;
     }
 
+    /** C2 (2026-12-10): whether Main reconcile writes for the tenant's store — the transfer_stock_not_removed wording. */
+    private MainReconcileService mainReconcile;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setMainReconcile(@org.springframework.context.annotation.Lazy MainReconcileService mainReconcile) {
+        this.mainReconcile = mainReconcile;
+    }
+
     public ExceptionService(JdbcTemplate jdbc, Clock clock, ShipmentLinkService shipmentLinkService) {
         this.jdbc                = jdbc;
         this.clock               = clock;
@@ -2100,7 +2108,7 @@ public class ExceptionService {
      * Shopify, then resolve. One alert per transfer.
      */
     private List<Map<String, Object>> detectTransferStockNotRemoved(UUID tid) {
-        return jdbc.queryForList(
+        List<Map<String, Object>> rows = jdbc.queryForList(
             "SELECT 'transfer_stock_not_removed' AS type, 'HIGH' AS severity, 'transfer' AS subject_type, " +
             "       y.transfer_id, dl.name AS destination_name, " +
             "       string_agg(pc.barcode, ', ' ORDER BY pc.barcode) AS barcodes, COUNT(*) AS piece_count, " +
@@ -2121,6 +2129,12 @@ public class ExceptionService {
             "        AND er.subject_key = 'transfer_stock_not_removed:' || y.transfer_id) " +
             "GROUP BY y.transfer_id, dl.name",
             tid);
+        if (rows.isEmpty()) return rows;
+        // 2026-12-10 (C2): where Main reconcile WRITES for the store, it counts these pieces at Main (their departure
+        // never left Shopify) — a hand change in Shopify would be put back by the next run. The wording follows.
+        boolean reconcileWrites = mainReconcile != null && mainReconcile.writesFor(tid);
+        for (Map<String, Object> r : rows) r.put("reconcile_writes", reconcileWrites);
+        return rows;
     }
 
     /**
@@ -3428,13 +3442,26 @@ public class ExceptionService {
                 String dest = str(item, "destination_name");
                 String barcodes = str(item, "barcodes");
                 Object n = item.get("piece_count");
-                item.put("descriptionEn", "Transfer to " + dest + ": Shopify still counts " + n + " piece(s) at the main "
-                    + "warehouse that are away (" + barcodes + ") — their arrival reached Shopify after the transfer was "
-                    + "sent. Lower them in Shopify by hand, then resolve.");
-                item.put("descriptionAr", "النقل إلى " + dest + ": لا يزال شوبيفاي يحتسب " + n + " قطعة في المستودع الرئيسي "
-                    + "وهي خارجه (" + barcodes + ") — وصل استلامها إلى شوبيفاي بعد إرسال النقل. اخفضها يدوياً في "
-                    + "شوبيفاي ثم أغلق التنبيه.");
-                item.put("suggestedAction", "verify_shopify_inventory");
+                if (Boolean.TRUE.equals(item.get("reconcile_writes"))) {
+                    // Main reconcile writes for this store: a hand change in Shopify would be undone — never ask for one.
+                    item.put("descriptionEn", "Transfer to " + dest + ": Shopify still counts " + n + " piece(s) at the main "
+                        + "warehouse that are away (" + barcodes + ") — their arrival reached Shopify after the transfer was "
+                        + "sent. Don't change Shopify by hand: Traced keeps your main warehouse in Shopify in step and would "
+                        + "add them back. This settles when the pieces return — resolve it, or contact support.");
+                    item.put("descriptionAr", "النقل إلى " + dest + ": لا يزال شوبيفاي يحتسب " + n + " قطعة في المستودع الرئيسي "
+                        + "وهي خارجه (" + barcodes + ") — وصل استلامها إلى شوبيفاي بعد إرسال النقل. لا تعدّل شوبيفاي يدوياً: "
+                        + "يحافظ Traced على تطابق مستودعك الرئيسي في شوبيفاي وسيعيد إضافتها. يُسوّى هذا عند عودة القطع — "
+                        + "أغلق التنبيه، أو تواصل مع الدعم.");
+                    item.put("suggestedAction", "settles_on_return");
+                } else {
+                    item.put("descriptionEn", "Transfer to " + dest + ": Shopify still counts " + n + " piece(s) at the main "
+                        + "warehouse that are away (" + barcodes + ") — their arrival reached Shopify after the transfer was "
+                        + "sent. Lower them in Shopify by hand, then resolve.");
+                    item.put("descriptionAr", "النقل إلى " + dest + ": لا يزال شوبيفاي يحتسب " + n + " قطعة في المستودع الرئيسي "
+                        + "وهي خارجه (" + barcodes + ") — وصل استلامها إلى شوبيفاي بعد إرسال النقل. اخفضها يدوياً في "
+                        + "شوبيفاي ثم أغلق التنبيه.");
+                    item.put("suggestedAction", "verify_shopify_inventory");
+                }
                 item.put("actionUrl", "/transfers/" + item.get("transfer_id"));
             }
             case "warehouse_address_push_failed" -> {

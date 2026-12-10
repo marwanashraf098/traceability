@@ -4,6 +4,20 @@
 
 ## Current state
 
+**Allshades Shopify-fulfilled-unpacked diagnosis + C2 (2026-12-10; NO migration; branch
+`fix/transfer-stock-alert-wording`).** Step 0 (read-only, prod): committed (`VariantStockService.COMMITTED_SQL`), the
+pick queue and the scan guards never read `shopify_fulfilled` — all 40 Main-fulfilled Allshades orders with a 'created'
+waybill are committed, in the queue and scannable; Main reconcile has all 297 variants in sync (it subtracts them via
+`fulfilled_unpicked` / E). Proposals A (committed rule) and B (queue) were dropped as not needed. The real gap: 8
+showroom pieces on transfer 7da4263f — left out of the 5 Dec send (`arrival_not_counted`, dead variants), their +N reached
+Main through the PR #18 remap, so Shopify Main counts them. Decision C2: no Shopify change; it settles on return (no +1,
+reconcile stays in sync). **Code:** the `transfer_stock_not_removed` alert no longer tells a store where Main reconcile
+WRITES (`MainReconcileService.writesFor`) to lower Shopify by hand — reconcile counts those pieces at Main and would put a
+hand change back; it says it settles when the pieces return, or to contact support (EN + AR, `suggestedAction`
+`settles_on_return`); report-only stores keep the old wording. Test `TransferStockAlertWordingTest` (w1 write store,
+w2 excluded store; revert-checked). Not done: the Committed tooltip (needs a new per-variant count through VariantStock —
+not a few lines). Pending: resolving the prod alert for 7da4263f (only user is the merchant owner — attribution decision).
+
 **Free plan gate + 3-method keep picker (2026-12-10; V289; branch `feat/free-gate`, merged into main
 2026-12-10, NOT deployed; the switch is off by default).** `TRACED_BILLING_FREE_GATE_ENABLED` (default false), `TRACED_BILLING_FREE_HIDE_DELAY_DAYS` (7). A store
 moved to Free and over a Free limit is gated (423 `FREE_PLAN_SETUP_REQUIRED` for every role — and for the embedded
