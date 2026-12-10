@@ -154,3 +154,14 @@ export function UsageGrid({ usage }: { usage: BillingUsage }) {
     </div>
   )
 }
+
+/** Billing exemption (TRACED_BILLING_EXEMPT_TENANTS): the whole Billing tab — no plans, no checkout. */
+export function ComplimentaryBillingCard() {
+  const { t } = useTranslation()
+  return (
+    <BillingCard data-testid="billing-complimentary">
+      <h2 className="text-body font-semibold text-primary">{t('settings.billing.complimentary.title')}</h2>
+      <p className="mt-1 text-small text-muted">{t('settings.billing.complimentary.body')}</p>
+    </BillingCard>
+  )
+}

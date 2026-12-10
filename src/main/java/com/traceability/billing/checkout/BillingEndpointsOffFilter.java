@@ -55,6 +55,13 @@ public class BillingEndpointsOffFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
+        if (exemptCaller()) {   // TRACED_BILLING_EXEMPT_TENANTS — before the body is read
+            response.setStatus(HttpServletResponse.SC_CONFLICT);
+            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+            response.getWriter().write("{\"code\":\"BILLING_EXEMPT\",\"message\":\"Your plan is complimentary — "
+                + "no payment needed.\",\"messageAr\":\"باقتك مجانية — لا حاجة إلى الدفع.\"}");
+            return;
+        }
         if (!on()) {
             response.setStatus(HttpServletResponse.SC_NOT_FOUND);
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
@@ -62,6 +69,12 @@ public class BillingEndpointsOffFilter extends OncePerRequestFilter {
             return;
         }
         chain.doFilter(request, response);
+    }
+
+    private static boolean exemptCaller() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.getPrincipal() instanceof CustomUserDetails u && u.tenantId() != null
+            && BillingRollout.exempt(u.tenantId());
     }
 
     private boolean on() {

@@ -961,6 +961,18 @@ active card) hides Change card, the saved-card Pay now and immediate upgrades; P
 answer 409 while off. **Phase B (a no-card renewal → past_due + Pay now) must ship before the first live renewal
 (10 Jan 2027)** — until then a no-card renewal is skipped `no_payment_method` and stays active.
 
+**Billing exemption (2026-12-10, no migration) — `TRACED_BILLING_EXEMPT_TENANTS`** (comma-separated tenant ids,
+`traced.billing.exempt-tenants`, default empty, a bad entry stops startup, logged at startup as a COUNT only).
+`BillingRollout.exempt(tenant)` is THE rule; it is folded into both `BillingRollout.on` and `includedTenant`, so an
+exempt tenant is treated like the demo tenant everywhere: Entitlements unlimited (source `exempt`), no announcement /
+paid-start day / trial / plan-limit / past-due bars, skipped by the trial-end and paid-start 03:00 move (no Free row),
+renewals, downgrade, notices. Belt-and-braces guards: `PlanKeep.settle` (nothing held / released, no plan-hold
+Shopify claim) and `BillingScheduledChangeJob.end` (no period-end Free move). Its subscription row, if any, is never
+written. Every `/api/v1/billing/**` endpoint answers 409 `BILLING_EXEMPT` before the body (`BillingEndpointsOffFilter`);
+/me sends `billingExempt: true` to the owner only → Settings › Billing shows `ComplimentaryBillingCard` (billingUi.tsx).
+Removing a tenant from the list returns it to normal billing at the next restart (a row-less tenant: its paid start
+rule applies from that moment). Tests: BillingExemptHttpAppUserTest, frontend billingExempt.test.tsx.
+
 **Billing restyle (2026-12-07, no migration):**
 - /me `planUsage` (pieces only) is cached per tenant for 60 s (`traced.billing.plan-usage-cache-seconds`, TTL only);
   the over-limit notice (`planLimitNotice`) never reads that cache — it always counts fresh.

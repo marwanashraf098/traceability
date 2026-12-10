@@ -136,6 +136,10 @@ traced:
   billing:
     enabled: ${TRACED_BILLING_ENABLED:false}
     tenants: ${TRACED_BILLING_TENANTS:}
+    # Billing exemption (BillingRollout.exempt, 2026-12-10): comma-separated tenant ids that are never billed —
+    # unlimited entitlements, no bars / popups / checkout (409 BILLING_EXEMPT), skipped by every billing job; their
+    # subscription row (if any) is left untouched. Logged at startup as a count only.
+    exempt-tenants: ${TRACED_BILLING_EXEMPT_TENANTS:}
     # Paid plans announcement (PaidPlansAnnouncement): the top bar + once-per-user login popup announcing the paid
     # start date (BillingLaunch.paidStartDate). Off by default; independent of enabled / tenants above.
     announcement-enabled: ${TRACED_BILLING_ANNOUNCEMENT_ENABLED:false}

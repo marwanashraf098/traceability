@@ -206,6 +206,10 @@ public class UserService {
             ? OnboardingProgressService.setupIntro(jdbc, tenantId) : null);
         // Kashier S4 — Settings › Billing. Owner only, and only while billing is on for this tenant (BillingRollout,
         // this transaction's tenant): sent as true or not at all, so every other /me is unchanged.
+        // Billing exemption (TRACED_BILLING_EXEMPT_TENANTS): Settings › Billing shows "complimentary" — owner only.
+        if ("owner".equals(self.get("role")) && com.traceability.billing.BillingRollout.exempt(tenantId)) {
+            self.put("billingExempt", true);
+        }
         if ("owner".equals(self.get("role")) && billingRollout != null && billingRollout.on(tenantId)) {
             self.put("billing", true);
             // Kashier S6a — the past_due bar (absent unless past_due and Pay now is switched on).

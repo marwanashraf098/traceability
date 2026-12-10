@@ -3252,6 +3252,10 @@
         "trialing": "تجربة مجانية",
         "free": "مجانية",
         "from": "{{plan}} من {{date}}"
+      },
+      "complimentary": {
+        "title": "باقتك: مجانية",
+        "body": "لا حاجة إلى الدفع."
       }
     },
     "sections": {
