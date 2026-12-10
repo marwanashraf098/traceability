@@ -442,7 +442,10 @@ public class ApiExceptionHandler {
     // DataIntegrityViolationException and BadSqlGrammarException have their own handlers above.
     @ExceptionHandler(DataAccessException.class)
     ResponseEntity<DbErrorBody> handleDataAccess(DataAccessException ex) {
-        log.error("Unexpected database error: {}", ex.getMostSpecificCause().getMessage());
+        // The full stack trace (prod 2026-12-09: the message alone didn't say WHICH query found no row). Spring's DAO
+        // messages carry SQL with ? placeholders, never the bound values; this handler never sees an integrity
+        // violation (its own handler above), whose Detail line can quote a key value.
+        log.error("Unexpected database error: {}", ex.getMostSpecificCause().getMessage(), ex);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
             .body(new DbErrorBody("DATABASE_ERROR", "Unexpected database error — contact support"));
     }

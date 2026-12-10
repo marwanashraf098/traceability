@@ -627,7 +627,10 @@ chain; an embedded Shopify principal → 404). `/me` carries `billing: true` onl
 - **Checkout (`BillingCheckoutService`):** tx 1 (tenant advisory lock) → none / free / trialing only (else 409
   ALREADY_SUBSCRIBED; a trial's remainder is dropped), an open checkout for the SAME plan whose session is still good is
   reused, any other in-flight first attempt → 409 (CHECKOUT_IN_PROGRESS / CHECKOUT_UNDER_REVIEW); the
-  `billing_customers` row (`CustomerReferences`: `trcc-` + base32(tenant)) and the attempt ('pending', kind 'first',
+  `billing_customers` row (`CustomerReferences`: `trcc-` + base32(tenant) — the SAME reference in test and live; unique
+  per (mode, reference) since V288, and every insert names `ON CONFLICT (tenant_id, mode)` — never a bare
+  `ON CONFLICT DO NOTHING` there: prod 2026-12-09 the first live checkout 500ed when V251's cross-mode key swallowed
+  the live row) and the attempt ('pending', kind 'first',
   plan + `MerchantOrderIds` reference). NO transaction: `createSession` (30 min, no customer email). tx 2: session id /
   URL / expiry stored. Kashier refused / didn't answer → attempt 'failed' (nobody holds a link to that reference) + 502.
 - **V258:** attempts carry plan_code / interval / plan_version, kashier_session_id / session_url / session_expires_at,
