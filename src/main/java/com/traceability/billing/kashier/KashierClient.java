@@ -179,7 +179,8 @@ public class KashierClient {
 
     /**
      * POST {api}/v3/payment/sessions — the hosted card page for the first payment: saveCard forced, a MONTHLY
-     * RECURRING agreement, 3DS on, interactionSource RECURRING, the configured webhook and redirect URLs. Returns
+     * RECURRING agreement, 3DS on, interactionSource RECURRING, the configured webhook and redirect URLs (without the
+     * card-saving fields while KASHIER_SAVE_CARD_ENABLED is false). Returns
      * only the session id ({@code _id}) and its URL (must be https on kashier.io). Throws {@link KashierException}.
      */
     public Session createSession(SessionRequest r) {
@@ -236,6 +237,9 @@ public class KashierClient {
         ObjectNode customer = b.putObject("customer");   // Kashier: "customer" is required
         customer.put("reference", r.customerReference());
         if (r.customerEmail() != null && !r.customerEmail().isBlank()) customer.put("email", r.customerEmail());
+        // KASHIER_SAVE_CARD_ENABLED=false: a plain one-time payment — no card saved, no agreement (the four fields
+        // below are left out, everything above is unchanged).
+        if (!config.saveCardEnabled()) return b;
         b.put("saveCard", "forced");
         b.put("retrieveSavedCard", false);
         b.put("interactionSource", "RECURRING");

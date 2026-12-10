@@ -28,7 +28,18 @@ public record KashierConfig(KashierMode mode,
                             URI serverWebhookUrl,
                             URI merchantRedirectUrl,
                             Duration connectTimeout,
-                            Duration readTimeout) {
+                            Duration readTimeout,
+                            boolean saveCardEnabled) {
+
+    /**
+     * Without the save-card switch (every caller before 2026-12-10): saving the card is ON — the hosted page asks Kashier
+     * to tokenise the card (saveCard forced + a RECURRING agreement).
+     */
+    public KashierConfig(KashierMode mode, String merchantId, String paymentApiKey, String secretKey, long maxAmountMinor,
+                         URI serverWebhookUrl, URI merchantRedirectUrl, Duration connectTimeout, Duration readTimeout) {
+        this(mode, merchantId, paymentApiKey, secretKey, maxAmountMinor, serverWebhookUrl, merchantRedirectUrl,
+                connectTimeout, readTimeout, true);
+    }
 
     static final String P = "traced.billing.kashier.";
     public static final String MODE = P + "mode";
@@ -38,6 +49,12 @@ public record KashierConfig(KashierMode mode,
     public static final String MERCHANT_REDIRECT_URL = P + "merchant-redirect-url";
     public static final String CONNECT_TIMEOUT = P + "connect-timeout";
     public static final String READ_TIMEOUT = P + "read-timeout";
+    /**
+     * KASHIER_SAVE_CARD_ENABLED (default true). False = the fallback while Kashier hasn't enabled tokenisation on the
+     * account: the hosted page takes a one-time payment and saves no card (no saveCard / retrieveSavedCard /
+     * interactionSource / agreement in the session); a PAID session without a card then activates normally.
+     */
+    public static final String SAVE_CARD_ENABLED = P + "save-card-enabled";
 
     /** Where Traced receives Kashier's server webhooks (S3, KashierWebhookController). */
     public static final String WEBHOOK_PATH = "/api/v1/billing/kashier/webhook";
@@ -61,7 +78,8 @@ public record KashierConfig(KashierMode mode,
                 URI.create(env.getProperty(SERVER_WEBHOOK_URL).trim()),
                 URI.create(env.getProperty(MERCHANT_REDIRECT_URL).trim()),
                 duration(env.getProperty(CONNECT_TIMEOUT), Duration.ofSeconds(5)),
-                duration(env.getProperty(READ_TIMEOUT), Duration.ofSeconds(20)));
+                duration(env.getProperty(READ_TIMEOUT), Duration.ofSeconds(20)),
+                !"false".equalsIgnoreCase(env.getProperty(SAVE_CARD_ENABLED, "true").trim()));
     }
 
     /**

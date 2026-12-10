@@ -724,7 +724,7 @@ period open, subscription untouched, ledger `renewal_ops_resolved` (actor ops) �
 run claims the same period with a NEW reference; lookup ambiguous / error / order in progress → refused, nothing
 changed. Never calls payWithToken. Attempts settled by it carry settled_by 'ops'.
 
-**Paid plans announcement (2026-12-02, V262).** `billing.BillingLaunch.paidStartDate` = max(2026-12-10, signup date in
+**Paid plans announcement (2026-12-02, V262).** `billing.BillingLaunch.paidStartDate` = max(`BillingLaunch.paidPlansStart()` — `traced.billing.paid-start-date` / `TRACED_BILLING_PAID_START_DATE`, default 2026-12-10, set by `BillingLaunchConfig` before any bean (EnvironmentPostProcessor); never a hard-coded date — signup date in
 Africa/Cairo + 14) is THE paid start date — the announcement shows it and S8 (trial) must use the same function. The
 top bar (every role) and once-per-user login popup (owner / manager) come from /me's `paidPlansAnnouncement`
 (`billing.PaidPlansAnnouncement`, the one writer of `paid_plans_announcement_state`), off unless
@@ -951,6 +951,15 @@ Tests: PaidStartDayTest, PaidStartDayHttpAppUserTest, frontend paidStartDay.test
 `card_verify` hosted session, KEPT (no VOID / refund), with a `card_check` receipt, settled only by
 `BillingActivationService.settle`; that settle HOLDS while a renewal / proration is pending or failed_ambiguous, and
 `BillingTokenDeletion` skips any card an open attempt (pending / failed_ambiguous / needs_review) still references.
+
+**No-save-card fallback, Phase A (2026-12-10, no migration) — `KASHIER_SAVE_CARD_ENABLED`
+(`traced.billing.kashier.save-card-enabled`, default true, `KashierConfig.saveCardEnabled`).** False: the hosted
+session sends no saveCard / retrieveSavedCard / interactionSource / agreement; a PAID first / recovery session with no
+card activates with NO payment-method row (no card replaced or deleted; reference, amount and PAID still checked — a
+card_verify still needs its card); GET /billing `noSavedCard` (`save_card_off` | `no_card` for a paid store with no
+active card) hides Change card, the saved-card Pay now and immediate upgrades; POST /billing/card and /billing/pay-now
+answer 409 while off. **Phase B (a no-card renewal → past_due + Pay now) must ship before the first live renewal
+(10 Jan 2027)** — until then a no-card renewal is skipped `no_payment_method` and stays active.
 
 **Billing restyle (2026-12-07, no migration):**
 - /me `planUsage` (pieces only) is cached per tenant for 60 s (`traced.billing.plan-usage-cache-seconds`, TTL only);

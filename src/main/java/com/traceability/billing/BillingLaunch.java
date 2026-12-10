@@ -13,7 +13,10 @@ import java.util.UUID;
 
 /**
  * Paid plans launch — the ONE definition of the date paid plans start for a tenant (approved 2026-12-02):
- * {@code paidStartDate = max(2026-12-10, signup date in Africa/Cairo + 14 days)}. Signed up in October → 10 Dec;
+ * {@code paidStartDate = max(paidPlansStart, signup date in Africa/Cairo + 14 days)}, where {@code paidPlansStart} is
+ * {@code traced.billing.paid-start-date} (env TRACED_BILLING_PAID_START_DATE, default 2026-12-10 — set once at startup
+ * by {@link BillingLaunchConfig}, logged; changing it moves every existing merchant's banner, unlimited time and 03:00
+ * move together). Signed up in October → 10 Dec;
  * 1 Dec → 15 Dec; 8 Dec → 22 Dec. The signup date is {@code tenants.created_at} taken as a CAIRO calendar date (never
  * UTC: 23:30 Cairo on 30 Nov is still the 30th). The announcement (top bar, login popup) shows this date, and S8
  * (trial) must use this same function so what we announce is what billing does.
@@ -21,17 +24,31 @@ import java.util.UUID;
 public final class BillingLaunch {
 
     public static final ZoneId CAIRO = ZoneId.of("Africa/Cairo");
-    /** The day paid plans start for everyone who signed up early enough. */
-    public static final LocalDate PAID_PLANS_START = LocalDate.of(2026, 12, 10);
+    /** The default day paid plans start for everyone who signed up early enough. */
+    public static final LocalDate DEFAULT_PAID_PLANS_START = LocalDate.of(2026, 12, 10);
+    /** The configured day ({@code traced.billing.paid-start-date}); set only by {@link BillingLaunchConfig}. */
+    private static volatile LocalDate paidPlansStart = DEFAULT_PAID_PLANS_START;
     /** A tenant gets at least this many days after its signup day. */
     public static final int MIN_DAYS_AFTER_SIGNUP = 14;
 
     private BillingLaunch() {}
 
+    /** The day paid plans start for everyone who signed up early enough (configured; default 2026-12-10). */
+    public static LocalDate paidPlansStart() {
+        return paidPlansStart;
+    }
+
+    /** {@link BillingLaunchConfig} only (startup, and back to the default when its context closes). */
+    static void configure(LocalDate date) {
+        if (date == null) throw new IllegalArgumentException("paid start date required");
+        paidPlansStart = date;
+    }
+
     /** The date paid plans start for a tenant that signed up at {@code signedUpAt}. */
     public static LocalDate paidStartDate(Instant signedUpAt) {
         LocalDate fromSignup = signedUpAt.atZone(CAIRO).toLocalDate().plusDays(MIN_DAYS_AFTER_SIGNUP);
-        return fromSignup.isAfter(PAID_PLANS_START) ? fromSignup : PAID_PLANS_START;
+        LocalDate start = paidPlansStart;
+        return fromSignup.isAfter(start) ? fromSignup : start;
     }
 
     /** The tenant's date, from its own row (caller's transaction + tenant context); null when the row isn't visible. */

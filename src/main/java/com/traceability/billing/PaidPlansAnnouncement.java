@@ -87,6 +87,7 @@ public class PaidPlansAnnouncement {
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("paidStartDate", date.toString());
+        out.put("launchDate", BillingLaunch.paidPlansStart().toString());   // "start on" vs "for your account on"
         out.put("showBar", showBar);
         out.put("showPopup", showPopup);
         if (showPopup && !supportContact.isEmpty()) out.put("supportContact", supportContact);

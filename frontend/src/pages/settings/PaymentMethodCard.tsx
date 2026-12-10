@@ -26,7 +26,9 @@ export default function PaymentMethodCard({ data }: { data: BillingOverview }) {
 
   const sub = data.subscription
   const card = data.card
-  const update = data.cardUpdate
+  // No-save-card fallback: no Change card while no card can be saved / charged (the server also sends no cardUpdate
+  // while KASHIER_SAVE_CARD_ENABLED is false).
+  const update = data.noSavedCard ? undefined : data.cardUpdate
   const active = sub.state === 'active'
   const pastDue = sub.state === 'past_due'
   const label = card ? `${card.brand ?? t('settings.billing.history.cardFallback')} •••• ${card.last4 ?? '????'}` : ''

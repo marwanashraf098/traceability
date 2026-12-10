@@ -1437,6 +1437,8 @@ export interface BillingNotice {
 /** The tenant's paid start date (YYYY-MM-DD, BillingLaunch.paidStartDate) and what this user should see. */
 export interface PaidPlansAnnouncement {
   paidStartDate: string
+  /** The configured launch date (TRACED_BILLING_PAID_START_DATE) — same date = "start on", else "for your account on". */
+  launchDate?: string
   showBar: boolean
   /** Owner / manager only, until they press "Got it" (once per user, any device). */
   showPopup: boolean
@@ -5785,6 +5787,10 @@ export interface BillingOverview {
   card?: { brand?: string; last4?: string; expMonth?: number; expYear?: number; expiringSoon: boolean }
   /** Change card — present only while TRACED_BILLING_CARD_UPDATE_ENABLED is on. */
   cardUpdate?: { available: boolean; processing: boolean; amountMinor: number }
+  /** No-save-card fallback (2026-12-10): present while no saved card can be charged — 'save_card_off'
+   *  (KASHIER_SAVE_CARD_ENABLED=false) or 'no_card' (a paid subscription with no card). Hides Change card, the
+   *  saved-card Pay now and immediate upgrades. */
+  noSavedCard?: 'save_card_off' | 'no_card'
 }
 
 export interface BillingUsage {

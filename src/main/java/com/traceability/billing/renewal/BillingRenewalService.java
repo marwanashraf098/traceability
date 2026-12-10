@@ -800,6 +800,8 @@ public class BillingRenewalService {
      */
     public Outcome payNow(UUID tenantId, UUID userId) {
         if (!provider.available()) throw new BillingException(BillingException.Code.PAY_NOW_UNAVAILABLE);
+        // No-save-card fallback: no saved-card charge while KASHIER_SAVE_CARD_ENABLED is false (the screen hides it).
+        if (!provider.config().saveCardEnabled()) throw new BillingException(BillingException.Code.PAY_NOW_UNAVAILABLE);
         String mode = runningMode();
         UUID attemptId = TenantContext.runAs(tenantId, () -> tx.execute(s -> claimPayNow(tenantId, userId, mode)));
         log.info("billing pay now claimed tenant={} attempt={}", tenantId, attemptId);

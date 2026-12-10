@@ -142,6 +142,9 @@ traced:
     # Paid-start day (PaidStartDay, 2026-12-09): /me's paidStartDay bar + once-per-day popup on a row-less tenant's paid
     # start day (until 03:00 Cairo the next day). Only the /me key — the 03:00 move itself is the rule, not switched.
     paid-start-day-enabled: ${TRACED_BILLING_PAID_START_DAY_ENABLED:false}
+    # The paid start date for existing merchants (BillingLaunch, YYYY-MM-DD): banner day D, Free at 03:00 Cairo on D + 1;
+    # later signups get max(this, signup + 14). Logged at startup.
+    paid-start-date: ${TRACED_BILLING_PAID_START_DATE:2026-12-10}
     # Kashier (S2, KashierConfig). Checked at startup ONLY while billing can be on (enabled=true or a tenant listed):
     # mode test | live (hosts come from the mode, never configured); live only with TRACED_ENVIRONMENT=production;
     # test in production only with KASHIER_ALLOW_TEST_IN_PRODUCTION=true; only the current mode's three keys are read;
@@ -158,6 +161,9 @@ traced:
         payment-api-key: ${KASHIER_LIVE_PAYMENT_API_KEY:}
         secret-key: ${KASHIER_LIVE_SECRET_KEY:}
       max-amount-egp: ${KASHIER_MAX_AMOUNT_EGP:30000}
+      # false = fallback while tokenisation isn't enabled on the Kashier account: one-time hosted payment, no saved card
+      # (KashierConfig.SAVE_CARD_ENABLED). Logged at startup.
+      save-card-enabled: ${KASHIER_SAVE_CARD_ENABLED:true}
       server-webhook-url: ${KASHIER_SERVER_WEBHOOK_URL:${shopify.webhook-base-url}/api/v1/billing/kashier/webhook}
       merchant-redirect-url: ${KASHIER_MERCHANT_REDIRECT_URL:${shopify.app-url}/billing/return}
       connect-timeout: ${KASHIER_CONNECT_TIMEOUT:5s}

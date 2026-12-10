@@ -87,7 +87,7 @@ public class BillingTrialOpsController {
         int created = 0;
         for (Map<String, Object> r : rows) {
             Instant signedUp = BillingTrials.instant(r.get("created_at"));
-            if (!BillingLaunch.paidStartDate(signedUp).isAfter(BillingLaunch.PAID_PLANS_START)) continue;
+            if (!BillingLaunch.paidStartDate(signedUp).isAfter(BillingLaunch.paidPlansStart())) continue;
             Instant end = BillingLaunch.trialEndsAt(signedUp);
             if (!now.isBefore(end)) continue;
             UUID tenantId = (UUID) r.get("id");

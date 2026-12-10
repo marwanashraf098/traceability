@@ -11,7 +11,7 @@ import PaymentHistory from './PaymentHistory'
 import PlanChangePanel, { CancelRow, PlanChangeBanner, PlanChangeDialog, usePlanChange } from './PlanChangePanel'
 import KeepPanel from './KeepPanel'
 import PaymentMethodCard from './PaymentMethodCard'
-import { BillingCard, BillingError, IntervalToggle, PAID, PlanCard, UsageGrid, cairoDate, egp } from './billingUi'
+import { BillingCard, BillingError, IntervalToggle, PAID, PlanCard, SUPPORT_PHONE, UsageGrid, cairoDate, egp } from './billingUi'
 
 // Kashier S4 — Settings › Billing (owner only; the tab exists only while billing is on for the store).
 // Current plan + the paid plans + Subscribe. Subscribe asks the server for a Kashier hosted page and leaves for it
@@ -25,7 +25,7 @@ import { BillingCard, BillingError, IntervalToggle, PAID, PlanCard, UsageGrid, c
 export { egp }
 
 /** Plan changes and cancel from a past_due store, and the plan-changes-off note: who to call. */
-export const SUPPORT_PHONE = '+20 122 165 0074'
+export { SUPPORT_PHONE } from './billingUi'
 
 export default function BillingTab() {
   const { t, i18n } = useTranslation()
@@ -221,7 +221,7 @@ export default function BillingTab() {
 
           {/* Payment method — the saved card of an active / past_due subscription always; with Change card on
               (cardUpdate sent) also the "no card" note. The Change card button itself needs cardUpdate. */}
-          {(data.cardUpdate || (data.card && (sub.state === 'active' || sub.state === 'past_due')))
+          {((data.cardUpdate && !data.noSavedCard) || (data.card && (sub.state === 'active' || sub.state === 'past_due')))
             && <PaymentMethodCard data={data} />}
 
           {/* ── Plans ─────────────────────────────────────────────────────── */}
@@ -250,7 +250,7 @@ export default function BillingTab() {
               {error && !errorInPastDue && <BillingError>{error}</BillingError>}
             </section>
           )}
-          {showPlanChange && planChange && <PlanChangePanel pc={pc} plans={data.plans} />}
+          {showPlanChange && planChange && <PlanChangePanel pc={pc} plans={data.plans} upgradesOff={!!data.noSavedCard} />}
           {sub.state === 'active' && planChangeLoaded && !planChange && (
             <LockedNote id="plans" testId="billing-plan-changes-off">
               {t('settings.billing.changesOff')} <span dir="ltr" className="font-semibold whitespace-nowrap">{SUPPORT_PHONE}</span>
