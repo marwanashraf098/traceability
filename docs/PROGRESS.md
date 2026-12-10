@@ -4,6 +4,21 @@
 
 ## Current state
 
+**Plan keep resolves busy locations itself (2026-12-10; NO migration; branch `fix/free-gate-auto-resolve`).** Live on
+tenant 9051048a (gate off in prod) step 2 stranded the owner: a Preparing transfer's actions were 423'd and "zamalek bazar
+· Can't be archived yet" showed no reason. **Zamalek cause (from code, no prod reads):** `BazarService.delete` cancels the
+bazar's transfer and sets `deleted_at` but leaves status 'draft'; the busy check (`PlanKeep.LOCATION_BUSY_SQL`, and
+`rankedLocations`' must_keep) counted `status IN ('draft','live')` without `deleted_at IS NULL`, so a deleted draft kept
+the location busy forever, while the step-2 row only listed open transfers — none. **New rule** (`LocationBlockers`, every
+keep step: gate confirm / default / re-apply AND paid downgrades at the period end, trial end, past-due Free move): every
+non-kept location is archived; preparing transfers cancelled (pieces back, reason free_gate / plan), running bazars ended
+(`endForPlan`), drafts deleted; in-transit-to pieces held on arrival (`TransferArrivalHook`); in-transit-from untouched.
+Step 2 never blocks; confirm lists the actions; the Settings keep panel lets the owner untick a busy location ("Archived on
+<date> — …"). The filter's owner transfer / bazar exceptions and `LOCATION_BUSY` are gone. Tests:
+PlanKeepAutoResolveHttpAppUserTest (r1–r6, d1 Pro → Plus), LocationBlockersCopyTest, freeGateAutoResolve /
+keepPanelBlockers (frontend). **Gap:** an archived location whose bazar ends later still has open bazar days — day close
+works after the end; not auto-closed.
+
 **Allshades Shopify-fulfilled-unpacked diagnosis + C2 (2026-12-10; NO migration; branch
 `fix/transfer-stock-alert-wording`).** Step 0 (read-only, prod): committed (`VariantStockService.COMMITTED_SQL`), the
 pick queue and the scan guards never read `shopify_fulfilled` — all 40 Main-fulfilled Allshades orders with a 'created'

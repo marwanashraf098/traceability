@@ -102,6 +102,36 @@ public class BazarEndService {
         return out;
     }
 
+    /**
+     * Plan keep (approved 2026-12-10): Traced ends a bazar whose location the plan archives — the same end as
+     * {@link #end} (live → ended, its transfer sent → reconciling, leftovers brought home later by scan back), with no
+     * actor ({@code ended_by} NULL) and nothing that can refuse it: a top-up batch still being listed is discarded
+     * (nothing on it ever moved) and business days still open stay open — they can still be closed after the end.
+     * A transfer still preparing is left to the caller (cancelled with the location's other preparing transfers).
+     * Not live → nothing, false. Caller's transaction.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public boolean endForPlan(UUID eventId) {
+        UUID tenantId = TenantContext.require();
+        List<Map<String, Object>> rows = jdbc.queryForList(
+            "SELECT e.status, e.transfer_id, t.status AS transfer_status FROM bazar_events e " +
+            "LEFT JOIN transfers t ON t.id = e.transfer_id AND t.tenant_id = e.tenant_id " +
+            "WHERE e.id = ? AND e.tenant_id = ? AND e.deleted_at IS NULL FOR UPDATE OF e", eventId, tenantId);
+        if (rows.isEmpty() || !"live".equals(rows.get(0).get("status"))) return false;
+        UUID transferId = (UUID) rows.get(0).get("transfer_id");
+        if (transferId != null) {
+            // The same write as discardBatchForBazar (whose one caller stays BazarService): the list only, nothing moved.
+            jdbc.update("UPDATE transfer_send_batches SET status = 'discarded', discarded_at = now(), discarded_by = NULL " +
+                "WHERE transfer_id = ? AND tenant_id = ? AND status = 'open'", transferId, tenantId);
+        }
+        jdbc.update("UPDATE bazar_events SET status = 'ended', ended_at = now(), ended_by = NULL, updated_at = now() " +
+            "WHERE id = ? AND tenant_id = ? AND status = 'live'", eventId, tenantId);
+        if (transferId != null && "sent".equals(rows.get(0).get("transfer_status"))) {
+            transfers.beginReconcileForBazar(transferId, null);
+        }
+        return true;
+    }
+
     /** Days with any money row that are open or changed after their close — the End event block. */
     @SuppressWarnings("unchecked")
     private List<Map<String, Object>> daysNeedingClose(UUID eventId, BazarSaleService.Actor actor) {

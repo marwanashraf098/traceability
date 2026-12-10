@@ -8450,8 +8450,8 @@
         "pieces_one": "{{count}} piece",
         "pieces_other": "{{count}} pieces",
         "main": "main warehouse",
-        "busy": "in use by a transfer or bazar",
-        "note": "Locations you don't keep are archived with their pieces in place; their pieces are held."
+        "note": "Locations you don't keep are archived with their pieces in place; their pieces are held.",
+        "archivedOn": "Archived on {{date}} — {{text}}"
       },
       "pieces": {
         "title": "Pieces in stock",
@@ -8611,12 +8611,7 @@
       "kept": "Kept",
       "archived": "Archived",
       "pieces": "{{count}} pieces",
-      "busy": "Can't be archived yet",
-      "transfer": "Transfer {{source}} → {{destination}} · {{count}} pieces",
-      "bazar": "Bazar “{{name}}” is still running",
-      "resolveTransfer": "Open the transfer",
-      "resolveBazar": "End the bazar",
-      "blocked": "Receive or cancel the open transfers, and end the running bazars, before you continue."
+      "archivedNote": "Archived — {{text}}"
     },
     "pieces": {
       "title": "Which pieces stay sellable?",

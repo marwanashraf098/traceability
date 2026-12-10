@@ -13,9 +13,6 @@ import FreeGateWaiting from './FreeGateWaiting'
 
 /** Pages that must render while gated: Kashier's return page (it settles the payment that lifts the gate). */
 const PASS_THROUGH = ['/billing/return']
-/** The owner only (the gate's location step links here): receiving / cancelling open transfers, ending a bazar. The
- *  server allows exactly those calls for the owner (FreeGateFilter.OWNER). */
-const OWNER_PASS_THROUGH = ['/transfers/', '/bazar/']
 
 let cache: { token: string; promise: Promise<FreeGateMe | null> } | null = null
 
@@ -59,7 +56,6 @@ export default function FreeGateHost({ children }: { children: ReactNode }) {
   }, [])
 
   if (PASS_THROUGH.some(p => pathname.startsWith(p))) return <>{children}</>
-  if (gate?.state === 'setup' && OWNER_PASS_THROUGH.some(p => pathname.startsWith(p))) return <>{children}</>
   if (gate?.state === 'setup') return <FreeGateOwner onCleared={recheck} />
   if (gate?.state === 'waiting') return <FreeGateWaiting gate={gate} onCheck={recheck} />
   return <>{children}</>

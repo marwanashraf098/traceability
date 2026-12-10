@@ -43,9 +43,11 @@ import java.util.*;
  *       revoked). Kept first: the protected owner (who scheduled the change, else the oldest active owner), then the
  *       owner's choice, then — the default rule — owners, most recent sign-in, newest.</li>
  *   <li><b>Locations</b> over the limit → archived (reason 'plan', pieces left in place) and their available pieces
- *       held. Always kept: the main warehouse, the default location, and a location an open transfer or a draft / live
- *       bazar uses (archiving one would strand it — the store may stay over its location limit: S6b's restricted
- *       state). Then the owner's choice, then most counted pieces, then latest activity.</li>
+ *       held. Always kept: the main warehouse and the default location. A busy location (an open transfer or a draft /
+ *       live bazar) is NOT kept for being busy (2026-12-10): it is archived and {@link LocationBlockers} resolves its
+ *       blockers first — preparing transfers cancelled, bazars ended / drafts deleted, in-transit pieces held when
+ *       they come back ({@link #arrivedGood}). Then the owner's choice, then most counted pieces, then latest
+ *       activity.</li>
  *   <li><b>Pieces</b> over the limit → {@code available → plan_held}. Only available pieces; at the main warehouse at
  *       most {@link VariantStockService}'s available per variant (never committed stock). The owner's "keep N of
  *       variant X" first (the oldest N kept), then the default rule: keep the oldest, hold the newest. A piece another
@@ -65,7 +67,7 @@ import java.util.*;
  * {@link PlanKeepJob}).
  */
 @Service
-public class PlanKeep {
+public class PlanKeep implements com.traceability.inventory.TransferArrivalHook {
 
     private static final Logger log = LoggerFactory.getLogger(PlanKeep.class);
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -114,6 +116,14 @@ public class PlanKeep {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setFreeGateSettings(com.traceability.billing.freegate.FreeGateSettings freeGate) {
         this.freeGate = freeGate;
+    }
+
+    /** Plan keep (2026-12-10): a busy location is archived and its blockers resolved — the shared rule. */
+    private LocationBlockers blockers;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setLocationBlockers(LocationBlockers blockers) {
+        this.blockers = blockers;
     }
 
     /** Tests only. */
@@ -213,19 +223,33 @@ public class PlanKeep {
         }
         int deactivated = 0, archived = 0, held = 0;
         Map<UUID, Integer> heldByVariant = new LinkedHashMap<>();
+        Map<String, Object> resolvedDetails = null;
+        List<UUID> archivedLocationIds = List.of();
         if (holdsWanted) {
             List<String> heldIds = new ArrayList<>();
             for (UUID u : d.deactivate()) if (users.deactivateForPlan(u, runId)) deactivated++;
+            // 2026-12-10: blockers first (preparing transfers cancelled — their pieces back where they left from —,
+            // bazars ended, drafts deleted), then archive whatever is busy.
+            LocationBlockers.Resolved resolved = blockers.resolve(jdbc, tenantId, d.archive(), runId, "plan",
+                protectedOwner);
+            resolvedDetails = resolved.details();
+            List<UUID> archivedIds = new ArrayList<>();
             for (UUID l : d.archive()) {
-                archived += jdbc.update("UPDATE locations SET archived_at = now(), archived_by = NULL, archive_reason = 'plan' "
+                int n = jdbc.update("UPDATE locations SET archived_at = now(), archived_by = NULL, archive_reason = 'plan' "
                     + "WHERE id = ? AND tenant_id = ? AND archived_at IS NULL AND NOT is_fulfillment AND NOT is_default",
                     l, tenantId);
+                archived += n;
+                if (n > 0) archivedIds.add(l);
             }
+            archivedLocationIds = archivedIds;
             InventoryLedger ledger = new InventoryLedger(jdbc);
-            for (PieceRef p : d.holdAtArchived()) {
+            // Re-read: a cancelled transfer may have put pieces back at a location being archived — held with it.
+            List<PieceRef> atArchived = d.archive().isEmpty() ? List.of() : availableAt(tenantId, d.archive());
+            for (PieceRef p : atArchived) {
                 if (hold(ledger, p, runId)) { heldIds.add(p.id()); heldByVariant.merge(p.variantId(), 1, Integer::sum); }
             }
-            int need = d.hold().size();
+            // Those extra pieces were already counted: they lower what still has to be held elsewhere.
+            int need = Math.max(0, d.hold().size() - Math.max(0, atArchived.size() - d.holdAtArchived().size()));
             for (PieceRef p : candidatesWithSpares(tenantId, d, target.limits(), sel)) {
                 if (need <= 0) break;
                 if (hold(ledger, p, runId)) {
@@ -242,6 +266,8 @@ public class PlanKeep {
         details.put("plan_code", target.planCode());
         details.put("lost_destroyed", d.lostDestroyed());
         details.put("short", d.piecesShort());
+        if (!archivedLocationIds.isEmpty()) details.put("archived_location_ids", ids(archivedLocationIds));
+        if (resolvedDetails != null) details.put("resolved", resolvedDetails);
         updateCounts(runId, tenantId, held, deactivated, archived, r.pieces(), r.users(), r.locations(), details);
         ledgerEvent(tenantId, held + deactivated + archived > 0 ? "plan_keep_applied" : "plan_keep_restored", runId,
             trigger, held, deactivated, archived, r);
@@ -427,12 +453,9 @@ public class PlanKeep {
             "          AND " + PlanUsage.countedPieceSql("p") + ") AS pieces, " +
             "       (SELECT max(pe.occurred_at) FROM piece_events pe " +
             "         WHERE pe.tenant_id = l.tenant_id AND pe.location_id = l.id) AS last_activity, " +
-            "       (l.is_fulfillment OR l.is_default " +
-            "        OR EXISTS (SELECT 1 FROM transfers t WHERE t.tenant_id = l.tenant_id " +
-            "                   AND (t.destination_location_id = l.id OR t.source_location_id = l.id) " +
-            "                   AND t.status NOT IN ('closed', 'cancelled')) " +
-            "        OR EXISTS (SELECT 1 FROM bazar_events b WHERE b.tenant_id = l.tenant_id AND b.location_id = l.id " +
-            "                   AND b.status IN ('draft', 'live'))) AS must_keep " +
+            // 2026-12-10: only the main warehouse and the default are always kept — a busy location is archived
+            // with its blockers resolved (LocationBlockers), never kept for being busy.
+            "       (l.is_fulfillment OR l.is_default) AS must_keep " +
             "FROM locations l WHERE l.tenant_id = ? AND l.archived_at IS NULL", tenantId));
         rows.sort(Comparator
             .comparing((Map<String, Object> r) -> Boolean.TRUE.equals(r.get("must_keep")) ? 0 : 1)
@@ -601,19 +624,12 @@ public class PlanKeep {
         static final GateOutcome NOTHING = new GateOutcome(null, 0, 0, 0, 0);
     }
 
-    /** Locations that can't be archived now: an open transfer to / from it, or a bazar event in draft / live. */
-    public static final String LOCATION_BUSY_SQL =
-        "(EXISTS (SELECT 1 FROM transfers t WHERE t.tenant_id = l.tenant_id " +
-        "         AND (t.destination_location_id = l.id OR t.source_location_id = l.id) " +
-        "         AND t.status NOT IN ('closed', 'cancelled')) " +
-        " OR EXISTS (SELECT 1 FROM bazar_events b WHERE b.tenant_id = l.tenant_id AND b.location_id = l.id " +
-        "         AND b.status IN ('draft', 'live')))";
-
     /**
      * The Free plan gate's keep step, in the caller's transaction (FreeGates — confirm, the default at hide time, a
      * re-apply from Settings): every active user but {@code keepOwner} is signed out (plan), every live location but
-     * {@code keepLocation} that isn't busy, the main warehouse or the default is archived (plan), every piece in
-     * {@code aside} that is available is held, and a plan-held piece at {@code keepLocation} that is NOT in
+     * {@code keepLocation} that isn't the main warehouse or the default is archived (plan) — busy or not: its
+     * blockers are resolved first ({@link LocationBlockers}, 2026-12-10) —, every piece in {@code aside} and every
+     * available piece at a location archived here is held, and a plan-held piece at {@code keepLocation} that is NOT in
      * {@code aside} is released (a changed choice). Shopify: only when {@code claimShopify} (hide time has passed) the
      * holds are claimed now ({@link PlanHoldShopifySync#claim}); otherwise Shopify is untouched until
      * {@link #claimGateHolds}. One billing_keep_runs row (trigger free_gate) per call; a repeated key does nothing.
@@ -630,11 +646,22 @@ public class PlanKeep {
                 + "ORDER BY created_at", UUID.class, tenantId, keepOwner)) {
             if (users.deactivateForPlan(u, runId)) deactivated++;
         }
-        archived += jdbc.update("UPDATE locations l SET archived_at = now(), archived_by = NULL, archive_reason = 'plan' "
-            + "WHERE l.tenant_id = ? AND l.archived_at IS NULL AND l.id IS DISTINCT FROM ? "
-            + "AND NOT l.is_fulfillment AND NOT l.is_default AND NOT " + LOCATION_BUSY_SQL, tenantId, keepLocation);
+        List<UUID> toArchive = jdbc.queryForList("SELECT l.id FROM locations l WHERE l.tenant_id = ? "
+            + "AND l.archived_at IS NULL AND l.id IS DISTINCT FROM ? AND NOT l.is_fulfillment AND NOT l.is_default "
+            + "ORDER BY l.created_at, l.id", UUID.class, tenantId, keepLocation);
+        LocationBlockers.Resolved resolved = blockers.resolve(jdbc, tenantId, toArchive, runId, TRIGGER_FREE_GATE,
+            keepOwner);
+        List<UUID> archivedIds = new ArrayList<>();
+        for (UUID l : toArchive) {
+            int n = jdbc.update("UPDATE locations SET archived_at = now(), archived_by = NULL, archive_reason = 'plan' "
+                + "WHERE id = ? AND tenant_id = ? AND archived_at IS NULL", l, tenantId);
+            archived += n;
+            if (n > 0) archivedIds.add(l);
+        }
         InventoryLedger ledger = new InventoryLedger(jdbc);
         Set<String> asideSet = new LinkedHashSet<>(aside);
+        // Pieces a cancelled transfer put back at a location archived here are held with it.
+        for (PieceRef p : toArchive.isEmpty() ? List.<PieceRef>of() : availableAt(tenantId, toArchive)) asideSet.add(p.id());
         List<String> heldIds = new ArrayList<>();
         if (!asideSet.isEmpty()) {
             List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, variant_id, current_location_id FROM pieces "
@@ -667,6 +694,8 @@ public class PlanKeep {
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("plan_code", "free");
         details.put("shopify", claimShopify ? "now" : "at_hide_time");
+        if (!archivedIds.isEmpty()) details.put("archived_location_ids", ids(archivedIds));
+        details.put("resolved", resolved.details());
         updateCounts(runId, tenantId, heldIds.size(), deactivated, archived, released, 0, 0, details);
         ledgerEvent(tenantId, "plan_keep_applied", runId, TRIGGER_FREE_GATE, heldIds.size(), deactivated, archived,
             new Release(released, 0, 0));
@@ -699,6 +728,65 @@ public class PlanKeep {
             claimed += pieces.size();
         }
         return claimed;
+    }
+
+    // ── arrival holds ───────────────────────────────────────────────────────────
+
+    /**
+     * 2026-12-10 — a piece came back good from a returning transfer (TransferService, same transaction, the Shopify
+     * +1 decision already made as usual). When the transfer's destination is a location the plan archived, the piece
+     * is held on arrival (available → plan_held) until an upgrade un-archives that location: a transfer that was
+     * in transit, or a bazar Traced ended, when the keep step ran. The hold is its own keep run (key
+     * {@code arrival:<transfer>:<piece>}, the trigger of the run that archived the location) so it gets its own
+     * Shopify claim: now, unless the Free gate's hide time hasn't come (then {@link #claimGateHolds} claims it).
+     * Untouched: a transfer INTO a kept location, or one whose destination was un-archived.
+     */
+    @Override
+    public void arrivedGood(UUID tenantId, UUID transferId, String pieceId) {
+        if (com.traceability.billing.BillingRollout.exempt(tenantId)) return;
+        UUID dest = jdbc.query("SELECT t.destination_location_id FROM transfers t JOIN locations l "
+                + "ON l.id = t.destination_location_id AND l.tenant_id = t.tenant_id "
+                + "WHERE t.id = ? AND t.tenant_id = ? AND l.archived_at IS NOT NULL AND l.archive_reason = 'plan'",
+            rs -> rs.next() ? rs.getObject(1, UUID.class) : null, transferId, tenantId);
+        if (dest == null) return;
+        List<Map<String, Object>> parents = jdbc.queryForList("SELECT id, trigger FROM billing_keep_runs "
+            + "WHERE tenant_id = ? AND status = 'applied' AND trigger <> 'upgrade' "
+            + "AND jsonb_exists(details -> 'archived_location_ids', ?) ORDER BY created_at DESC, id DESC LIMIT 1",
+            tenantId, dest.toString());
+        if (parents.isEmpty()) {
+            parents = jdbc.queryForList("SELECT id, trigger FROM billing_keep_runs WHERE tenant_id = ? AND status = 'applied' "
+                + "AND trigger <> 'upgrade' AND archived_locations > 0 ORDER BY created_at DESC, id DESC LIMIT 1", tenantId);
+        }
+        if (parents.isEmpty()) {
+            log.warn("plan keep arrival not held (no keep run archived the location) tenant={} transfer={}", tenantId,
+                transferId);
+            return;
+        }
+        UUID parent = (UUID) parents.get(0).get("id");
+        String trigger = (String) parents.get(0).get("trigger");
+        UUID runId = upsertRun(tenantId, trigger, "arrival:" + transferId + ":" + pieceId,
+            entitlements.effective(tenantId), "applied");
+        if (runId == null) return;
+        Map<String, Object> p = jdbc.queryForMap("SELECT variant_id, current_location_id FROM pieces WHERE id = ? "
+            + "AND tenant_id = ?", pieceId, tenantId);
+        PieceRef ref = new PieceRef(pieceId, (UUID) p.get("variant_id"), (UUID) p.get("current_location_id"));
+        if (!hold(new InventoryLedger(jdbc), ref, runId)) return;
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("arrival", true);
+        details.put("parent_run_id", parent.toString());
+        details.put("transfer_id", transferId.toString());
+        details.put("location_id", dest.toString());
+        updateCounts(runId, tenantId, 1, 0, 0, 0, 0, 0, details);
+        boolean shopifyNow = !TRIGGER_FREE_GATE.equals(trigger) || Boolean.TRUE.equals(jdbc.query(
+            "SELECT shopify_applied_at IS NOT NULL FROM billing_free_gates WHERE tenant_id = ?",
+            rs -> rs.next() ? rs.getBoolean(1) : null, tenantId));
+        if (shopifyNow) holdSync.claim(jdbc, tenantId, runId, List.of(pieceId));
+        log.info("plan keep held on arrival tenant={} transfer={} run={} shopify={}", tenantId, transferId, runId,
+            shopifyNow ? "now" : "at_hide_time");
+    }
+
+    private static List<String> ids(List<UUID> ids) {
+        return ids.stream().map(UUID::toString).toList();
     }
 
     // ── runs, selection, notices ────────────────────────────────────────────────

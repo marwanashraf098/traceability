@@ -1,5 +1,7 @@
 package com.traceability.billing.freegate;
 
+import com.traceability.billing.keep.LocationBlockers;
+
 import com.traceability.billing.entitlements.Entitlements;
 import com.traceability.identity.CustomUserDetails;
 import com.traceability.tenancy.TenantContext;
@@ -75,8 +77,8 @@ public class FreeGateController {
         out.put("users", users);
 
         UUID kept = KeepPieceRules.keptLocation(jdbc, tenantId);
-        List<UUID> busy = gates.busyOthers(tenantId, kept);
         List<Map<String, Object>> locations = new ArrayList<>();
+        List<UUID> others = new ArrayList<>();
         for (Map<String, Object> l : jdbc.queryForList("SELECT l.id, l.name, l.is_fulfillment, "
                 + "(SELECT count(*) FROM pieces p WHERE p.tenant_id = l.tenant_id AND p.current_location_id = l.id "
                 + " AND p.status IN ('available', 'reserved', 'packed', 'awaiting_pickup', 'damaged', 'on_hold', "
@@ -90,12 +92,16 @@ public class FreeGateController {
             m.put("pieces", ((Number) l.get("pieces")).longValue());
             m.put("main", Boolean.TRUE.equals(l.get("is_fulfillment")));
             m.put("kept", id.equals(kept));
-            m.put("busy", busy.contains(id));
-            if (busy.contains(id)) m.put("transfers", transfersAt(tenantId, id));
+            // 2026-12-10: never blocks — a busy location is archived at confirm; its blockers say what Traced does.
+            if (!id.equals(kept)) {
+                List<Map<String, Object>> bl = new ArrayList<>();
+                for (LocationBlockers.Blocker b : LocationBlockers.find(jdbc, tenantId, id)) bl.add(LocationBlockers.json(b));
+                if (!bl.isEmpty()) m.put("blockers", bl);
+                others.add(id);
+            }
             locations.add(m);
         }
         out.put("locations", locations);
-        out.put("locationsBlocked", !busy.isEmpty());
 
         long pieceLimit = free.pieces() == null ? Long.MAX_VALUE : free.pieces();
         KeepPieceRules.Plan plan = KeepPieceRules.plan(jdbc, tenantId, pieceLimit);
@@ -111,39 +117,9 @@ public class FreeGateController {
         confirm.put("archived", Math.max(0, locations.size() - 1));
         confirm.put("held", plan.aside().size() + elsewhere);
         confirm.put("fits", plan.fits());
+        confirm.put("actions", LocationBlockers.actions(jdbc, tenantId, others));
         out.put("confirm", confirm);
         out.put("now", Instant.now().toString());
-        return out;
-    }
-
-    private List<Map<String, Object>> transfersAt(UUID tenantId, UUID locationId) {
-        List<Map<String, Object>> out = new ArrayList<>();
-        for (Map<String, Object> t : jdbc.queryForList("""
-                SELECT t.id, src.name AS source, dst.name AS destination,
-                       (SELECT count(*) FROM transfer_pieces tp WHERE tp.transfer_id = t.id AND tp.tenant_id = t.tenant_id)
-                           AS pieces,
-                       (SELECT b.id FROM bazar_events b WHERE b.transfer_id = t.id AND b.tenant_id = t.tenant_id
-                          AND b.status IN ('draft', 'live')) AS bazar_id,
-                       (SELECT b.name FROM bazar_events b WHERE b.transfer_id = t.id AND b.tenant_id = t.tenant_id
-                          AND b.status IN ('draft', 'live')) AS bazar_name
-                  FROM transfers t
-                  LEFT JOIN locations src ON src.id = t.source_location_id AND src.tenant_id = t.tenant_id
-                  LEFT JOIN locations dst ON dst.id = t.destination_location_id AND dst.tenant_id = t.tenant_id
-                 WHERE t.tenant_id = ? AND (t.source_location_id = ? OR t.destination_location_id = ?)
-                   AND t.status NOT IN ('closed', 'cancelled')
-                 ORDER BY t.created_at
-                """, tenantId, locationId, locationId)) {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("id", t.get("id").toString());
-            m.put("source", t.get("source"));
-            m.put("destination", t.get("destination"));
-            m.put("pieces", ((Number) t.get("pieces")).longValue());
-            if (t.get("bazar_id") != null) {
-                m.put("bazarId", t.get("bazar_id").toString());
-                m.put("bazarName", t.get("bazar_name"));
-            }
-            out.add(m);
-        }
         return out;
     }
 

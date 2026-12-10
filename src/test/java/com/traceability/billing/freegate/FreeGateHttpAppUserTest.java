@@ -74,15 +74,14 @@ import static org.mockito.Mockito.when;
  *       03:00 move (a row-less tenant past its deadline) — /me.freeGate setup (owner) / waiting (manager, worker)
  *   t2  never: exempt tenant, within the Free limits, billing off for the tenant, switch off, a paid store
  *   b1  423 FREE_PLAN_SETUP_REQUIRED for every role on a blocked endpoint, before the body is read
- *   b2  allowed: auth / me / billing / free-gate for all; owner-only transfer / bazar / location reads and the
- *       transfer + bazar end actions (a manager / worker still gets 423 there)
+ *   b2  allowed: auth / me / billing / free-gate for all; owner-only the location list; transfer / bazar calls are
+ *       423 for every role (since 2026-12-10 Traced resolves them at confirm)
  *   b3  webhooks / public endpoints / jobs unaffected (no user principal → never gated)
  *   p1  pick whole variants: tick keeps all, too big refused, no room left refused; untick
  *   p2  scan to keep: every refusal (unknown + other tenant same code, always kept with its order, not in stock,
  *       not in the kept location, already scanned, no room) + undo
  *   p3  scan to put aside: refusals (packed / damaged / lost can't go aside), counter, fits once enough are aside
  *   p4  mixing methods: ticked variant + aside scans inside it + a keep scan
- *   l1  an open transfer at another location blocks confirm (LOCATION_BUSY); resolved → confirm works
  *   c1  confirm: users signed out (sessions revoked), other locations archived, pieces held now, gate clears for
  *       everyone, held pieces can't be reserved / transferred; NO Shopify claim before hide time
  *   c2  refusals: ack missing 400, choice doesn't fit 409, manager / worker 403
@@ -324,19 +323,19 @@ class FreeGateHttpAppUserTest {
             .isEqualTo(200);
         assertThat(send(t, t.owner(), "owner", HttpMethod.GET, "/api/v1/billing/keep/pieces", null)
             .getStatusCode().value()).isEqualTo(200);
-        // Owner only: transfer / bazar / location reads and the resolving actions.
+        // Owner only: the location list. Transfers / bazars are 423 since 2026-12-10 — Traced resolves them at confirm.
         assertThat(send(t, t.owner(), "owner", HttpMethod.GET, "/api/v1/transfers", null).getStatusCode().value())
-            .isEqualTo(200);
+            .isEqualTo(423);
         assertThat(send(t, t.owner(), "owner", HttpMethod.GET, "/api/v1/transfers/" + transfer, null)
-            .getStatusCode().value()).isEqualTo(200);
+            .getStatusCode().value()).isEqualTo(423);
         assertThat(send(t, t.owner(), "owner", HttpMethod.GET, "/api/v1/locations", null).getStatusCode().value())
             .isEqualTo(200);
         assertThat(send(t, t.owner(), "owner", HttpMethod.GET, "/api/v1/bazar-events", null).getStatusCode().value())
-            .isEqualTo(200);
+            .isEqualTo(423);
         assertThat(send(t, t.owner(), "owner", HttpMethod.POST, "/api/v1/transfers/" + transfer + "/cancel", "{}")
-            .getStatusCode().value()).isNotEqualTo(423);
+            .getStatusCode().value()).isEqualTo(423);
         assertThat(send(t, t.owner(), "owner", HttpMethod.POST, "/api/v1/bazar-events/" + UUID.randomUUID() + "/end",
-            "{}").getStatusCode().value()).isNotEqualTo(423);
+            "{}").getStatusCode().value()).isEqualTo(423);
         // …but not other transfer writes, and not for a manager / worker.
         assertThat(send(t, t.owner(), "owner", HttpMethod.POST, "/api/v1/transfers", "{}").getStatusCode().value())
             .isEqualTo(423);
@@ -489,26 +488,6 @@ class FreeGateHttpAppUserTest {
     }
 
     // ── l / c: location step and confirm ───────────────────────────────────────
-
-    @Test
-    void l1_openTransferBlocksArchiving() {
-        T t = tenant(null);
-        UUID showroom = location(t, "Showroom");
-        UUID transfer = openTransfer(t, showroom);
-        JsonNode view = json(send(t, t.owner(), "owner", HttpMethod.GET, "/api/v1/free-gate", null).getBody());
-        assertThat(view.path("locationsBlocked").asBoolean()).isTrue();
-        JsonNode row = rowById(view.path("locations"), showroom);
-        assertThat(row.path("busy").asBoolean()).isTrue();
-        assertThat(row.path("transfers").get(0).path("id").asText()).isEqualTo(transfer.toString());
-        assertThat(rowById(view.path("locations"), t.main()).path("kept").asBoolean()).isTrue();
-        ResponseEntity<String> res = confirm(t, true);
-        assertThat(res.getStatusCode().value()).isEqualTo(409);
-        assertThat(json(res.getBody()).path("code").asText()).isEqualTo("LOCATION_BUSY");
-        pg.update("UPDATE transfers SET status = 'closed', closed_at = now() WHERE id = ?", transfer);
-        assertThat(confirm(t, true).getStatusCode().value()).isEqualTo(200);
-        assertThat(pg.queryForObject("SELECT archive_reason FROM locations WHERE id = ?", String.class, showroom))
-            .isEqualTo("plan");
-    }
 
     @Test
     void c1_confirm_appliesNow_shopifyNotYet() {

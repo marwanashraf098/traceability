@@ -89,6 +89,18 @@ public class TransferService {
         this.shopifyInventory = shopifyInventory;
     }
 
+    /** Plan keep (2026-12-10): a piece back good from a location the plan archived is held on arrival. */
+    private TransferArrivalHook arrivalHook;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setArrivalHook(@org.springframework.context.annotation.Lazy TransferArrivalHook arrivalHook) {
+        this.arrivalHook = arrivalHook;
+    }
+
+    private void arrivedGood(UUID tenantId, UUID transferId, String pieceId) {
+        if (arrivalHook != null) arrivalHook.arrivedGood(tenantId, transferId, pieceId);
+    }
+
     // ── Create ────────────────────────────────────────────────────────────────
 
     /** Bazar POS B1 (V231): the transfer linked to a bazar event. Created and driven ONLY by the bazar service
@@ -1537,6 +1549,53 @@ public class TransferService {
         if (rows == 0) throw statusRaceConflict();
     }
 
+    /**
+     * Plan keep (approved 2026-12-10): a PREPARING transfer that touches a location the plan archives is cancelled by
+     * Traced — any mode, bazar transfers included, even with pieces scanned on. Every piece still on it goes back
+     * exactly as a removed-from-send piece does ({@link #unsend}): its transfer_pieces row deleted, out_on_transfer →
+     * available (→ damaged for a piece that left damaged; a bring-back's piece → transferred_out) through the ledger, event removed_from_transfer with
+     * metadata {transfer_id, reason, keep_run_id, by: system}, back at the place it left from; the lines go. No Shopify
+     * write: nothing reaches Shopify before Mark sent. Not preparing (any more) → nothing, 0. Caller's transaction.
+     * Returns the pieces sent back. ONE caller: billing.keep.LocationBlockers.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public int cancelForPlan(UUID transferId, String reason, UUID keepRunId) {
+        UUID tenantId = TenantContext.require();
+        Map<String, Object> transfer = lockTransfer(transferId, tenantId);
+        if (!"preparing".equals(transfer.get("status"))) return 0;
+        boolean bringBack = "relocate_return".equals(transfer.get("transfer_mode"));
+        UUID main = fulfillmentLocationId(tenantId);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("transfer_id", transferId.toString());
+        m.put("reason", reason);
+        m.put("keep_run_id", keepRunId == null ? null : keepRunId.toString());
+        m.put("by", "system");
+        String meta = writeJson(m);
+        List<Map<String, Object>> rows = jdbc.queryForList(
+            "SELECT id, piece_id, from_location_id, status_at_send FROM transfer_pieces " +
+            "WHERE transfer_id = ? AND tenant_id = ? AND outcome IS NULL ORDER BY id", transferId, tenantId);
+        int back = 0;
+        for (Map<String, Object> r : rows) {
+            String pieceId = (String) r.get("piece_id");
+            UUID to = r.get("from_location_id") != null ? (UUID) r.get("from_location_id") : main;
+            // A bring-back (relocate_return) piece goes back to what it was at the place it was moved to — moved
+            // (transferred_out) or, moved damaged, damaged; every other mode's piece left available or damaged.
+            PieceStatus target = "damaged".equals(r.get("status_at_send")) ? PieceStatus.DAMAGED
+                : bringBack ? PieceStatus.TRANSFERRED_OUT : PieceStatus.AVAILABLE;
+            jdbc.update("DELETE FROM transfer_pieces WHERE id = ? AND tenant_id = ?", r.get("id"), tenantId);
+            ledger.transition(pieceId, PieceStatus.OUT_ON_TRANSFER, target, "removed_from_transfer", null,
+                new TransitionContext(null, null, to, null, meta));
+            jdbc.update("UPDATE pieces SET current_location_id = ? WHERE id = ? AND tenant_id = ?", to, pieceId, tenantId);
+            back++;
+        }
+        jdbc.update("DELETE FROM transfer_lines tl WHERE tl.transfer_id = ? AND tl.tenant_id = ? " +
+            "AND NOT EXISTS (SELECT 1 FROM transfer_pieces tp WHERE tp.line_id = tl.id)", transferId, tenantId);
+        int n = jdbc.update("UPDATE transfers SET status = 'cancelled', cancelled_at = now(), cancelled_by = NULL " +
+            "WHERE id = ? AND tenant_id = ? AND status = 'preparing'", transferId, tenantId);
+        if (n == 0) throw statusRaceConflict();
+        return back;
+    }
+
     /** Any piece ever scanned onto this transfer — including ones taken back off the send (their rows are deleted). */
     private boolean everScannedOut(UUID transferId, UUID tenantId) {
         Boolean b = jdbc.queryForObject(
@@ -1747,6 +1806,7 @@ public class TransferService {
             if (good) {
                 ShopifyInventoryService.afterCommit(() ->
                     shopifyInventory.onTransferReturn(tenantId, pieceId, transferId, fulfillmentLocationId));
+                arrivedGood(tenantId, transferId, pieceId);
             }
         }
 
@@ -1797,6 +1857,7 @@ public class TransferService {
             if (claimId != null) {
                 ShopifyInventoryService.afterCommit(() -> shopifyInventory.pushPieceClaim(tenantId, claimId));
             }
+            arrivedGood(tenantId, transferId, pieceId);
         } else {
             ledger.transition(pieceId, PieceStatus.OUT_ON_TRANSFER, PieceStatus.DAMAGED, RETURNED_DAMAGED_EVENT,
                 actorUserId, new TransitionContext(null, null, mainId, null, writeJson(m)));

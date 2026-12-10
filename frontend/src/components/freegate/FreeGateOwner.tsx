@@ -156,33 +156,23 @@ export default function FreeGateOwner({ onCleared }: { onCleared: () => Promise<
                   {view.locations.map(l => (
                     <li key={l.id} data-testid={`free-gate-location-${l.id}`}
                       className={cn('rounded-xl border px-4 py-3 flex flex-col gap-1.5',
-                        l.kept ? 'border-trace-blue bg-trace-blue/[0.06]' : l.busy ? 'border-warning/50 bg-warning/[0.06]' : 'border-line')}>
+                        l.kept ? 'border-trace-blue bg-trace-blue/[0.06]' : (l.blockers?.length ?? 0) > 0 ? 'border-warning/50 bg-warning/[0.06]' : 'border-line')}>
                       <div className="flex items-center gap-3">
                         <input type="radio" checked={l.kept} readOnly disabled aria-label={l.name} />
                         <span className="flex-1 text-small font-semibold text-primary"><bdi>{l.name}</bdi></span>
                         <span className="text-caption text-muted">{t('freeGate.location.pieces', { count: l.pieces })}</span>
-                        <span className={cn('text-caption font-semibold', l.kept ? 'text-trace-blue' : l.busy ? 'text-warning-text' : 'text-muted')}>
-                          {l.kept ? t('freeGate.location.kept') : l.busy ? t('freeGate.location.busy') : t('freeGate.location.archived')}
+                        <span className={cn('text-caption font-semibold', l.kept ? 'text-trace-blue' : 'text-muted')}>
+                          {l.kept ? t('freeGate.location.kept') : t('freeGate.location.archived')}
                         </span>
                       </div>
-                      {!l.kept && (l.transfers ?? []).map(tr => (
-                        <p key={tr.id} className="text-caption text-primary flex flex-wrap gap-x-2">
-                          <span>{tr.bazarName ? t('freeGate.location.bazar', { name: tr.bazarName })
-                            : t('freeGate.location.transfer', { source: tr.source ?? '', destination: tr.destination ?? '', count: tr.pieces })}</span>
-                          <a className="underline text-trace-blue font-semibold" data-testid={`free-gate-resolve-${tr.id}`}
-                            href={tr.bazarId ? `/bazar/${tr.bazarId}` : `/transfers/${tr.id}`} target="_blank" rel="noreferrer">
-                            {tr.bazarId ? t('freeGate.location.resolveBazar') : t('freeGate.location.resolveTransfer')}
-                          </a>
+                      {!l.kept && (l.blockers ?? []).map((b, n) => (
+                        <p key={n} className="text-caption text-primary" data-testid={`free-gate-blocker-${l.id}-${n}`}>
+                          {t('freeGate.location.archivedNote', { text: lang === 'ar' ? b.textAr : b.textEn })}
                         </p>
                       ))}
                     </li>
                   ))}
                 </ul>
-                {view.locationsBlocked && (
-                  <p role="alert" className="text-small text-warning-text" data-testid="free-gate-locations-blocked">
-                    {t('freeGate.location.blocked')}
-                  </p>
-                )}
               </div>
             )}
 
@@ -204,7 +194,7 @@ export default function FreeGateOwner({ onCleared }: { onCleared: () => Promise<
               <div className="flex items-center justify-between gap-3 pt-2 border-t border-line">
                 <Button variant="secondary" onClick={() => go(step - 1)} disabled={step === 1}>{t('freeGate.confirm.back')}</Button>
                 <Button onClick={() => go(step + 1)}
-                  disabled={(step === 2 && view.locationsBlocked) || (step === 3 && !(pieces?.fits ?? false))}>
+                  disabled={step === 3 && !(pieces?.fits ?? false)}>
                   {t('freeGate.confirm.continue')}
                 </Button>
               </div>
@@ -325,6 +315,9 @@ function Confirm({ view, date, priceOf, recommended, paying, onPay, onBack, onPl
           <ul className="text-small text-primary flex flex-col gap-1 list-disc ps-5">
             {c.signedOut > 0 && <li>{t('freeGate.confirm.usersOut', { count: c.signedOut })}</li>}
             {c.archived > 0 && <li>{t('freeGate.confirm.locationsArchived', { count: c.archived })}</li>}
+            {(c.actions ?? []).map((a, n) => (
+              <li key={`a${n}`} data-testid={`free-gate-action-${n}`}>{i18n.language === 'ar' ? a.textAr : a.textEn}</li>
+            ))}
             {c.held > 0 && <li>{t('freeGate.confirm.piecesHeld', { count: c.held })}</li>}
             {c.held > 0 && <li>{t('freeGate.confirm.shopify', { count: c.held, date })}</li>}
             <li>{t('freeGate.confirm.features')}</li>
@@ -366,7 +359,7 @@ function Confirm({ view, date, priceOf, recommended, paying, onPay, onBack, onPl
         <Button variant="secondary" onClick={onBack}>{t('freeGate.confirm.back')}</Button>
         <div className="flex flex-wrap gap-2">
           <Button variant="secondary" onClick={onPlans}>{t('freeGate.confirm.payInstead')}</Button>
-          <Button onClick={confirm} disabled={!ack || busy || !c.fits || view.locationsBlocked} loading={busy}>
+          <Button onClick={confirm} disabled={!ack || busy || !c.fits} loading={busy}>
             {t('freeGate.confirm.confirmContinue')}
           </Button>
         </div>

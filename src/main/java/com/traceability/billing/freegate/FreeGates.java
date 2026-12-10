@@ -407,22 +407,17 @@ public class FreeGates {
         jdbc.update("UPDATE billing_free_gates SET step = ?, updated_at = now() WHERE tenant_id = ?", step, tenantId);
     }
 
-    /** Locations other than {@code kept} that can't be archived yet (open transfer / bazar). */
-    public List<UUID> busyOthers(UUID tenantId, UUID kept) {
-        return jdbc.queryForList("SELECT l.id FROM locations l WHERE l.tenant_id = ? AND l.archived_at IS NULL "
-            + "AND l.id IS DISTINCT FROM ? AND " + PlanKeep.LOCATION_BUSY_SQL, UUID.class, tenantId, kept);
-    }
-
     /**
-     * Step 4: the owner confirms. Refused while a location to archive is busy, the piece choice doesn't fit Free or
-     * the box isn't ticked. Holds, sign-outs and archives apply now; Shopify only at hide time (now when it passed).
+     * Step 4: the owner confirms. Refused while the piece choice doesn't fit Free or the box isn't ticked — never for
+     * a busy location (2026-12-10): every other location is archived and its blockers resolved (LocationBlockers —
+     * preparing transfers cancelled, bazars ended, in-transit pieces held on arrival). Holds, sign-outs and archives
+     * apply now; Shopify only at hide time (now when it passed).
      */
     public Map<String, Object> confirm(UUID tenantId, UUID ownerId, boolean acknowledged) {
         if (!acknowledged) throw new FreeGateException(FreeGateException.Code.ACK_REQUIRED);
         Gate g = lockOpen(tenantId);
         UUID kept = KeepPieceRules.keptLocation(jdbc, tenantId);
         if (kept == null) throw new FreeGateException(FreeGateException.Code.NO_MAIN_WAREHOUSE);
-        if (!busyOthers(tenantId, kept).isEmpty()) throw new FreeGateException(FreeGateException.Code.LOCATION_BUSY);
         Entitlements.Limits limits = freeLimits(tenantId);
         long pieceLimit = limits.pieces() == null ? Long.MAX_VALUE : limits.pieces();
         KeepPieceRules.Plan plan = KeepPieceRules.plan(jdbc, tenantId, pieceLimit);

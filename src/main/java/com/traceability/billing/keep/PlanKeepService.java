@@ -141,7 +141,17 @@ public class PlanKeepService {
             l.put("pieces", ((Number) r.get("pieces")).longValue());
             l.put("keep", !archive.contains((UUID) r.get("id")));
             if (Boolean.TRUE.equals(r.get("is_fulfillment"))) l.put("main", true);
-            if (Boolean.TRUE.equals(r.get("must_keep"))) l.put("locked", true);
+            if (Boolean.TRUE.equals(r.get("must_keep"))) {
+                l.put("locked", true);
+            } else {
+                // 2026-12-10: a busy location can be left out — on the switch date Traced archives it and resolves
+                // these blockers itself (LocationBlockers), exactly as the Free gate's confirm.
+                List<Map<String, Object>> bl = new ArrayList<>();
+                for (LocationBlockers.Blocker blk : LocationBlockers.find(jdbc, tenantId, (UUID) r.get("id"))) {
+                    bl.add(LocationBlockers.json(blk));
+                }
+                if (!bl.isEmpty()) l.put("blockers", bl);
+            }
             locations.add(l);
         }
         out.put("locations", locations);

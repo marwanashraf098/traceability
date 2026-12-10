@@ -52,14 +52,9 @@ public class FreeGateFilter extends OncePerRequestFilter {
 
     private static final String ID = "[^/]+";
 
-    /** The owner only: "METHOD path-regex". */
+    /** The owner only: "METHOD path-regex". No transfer / bazar action (2026-12-10): confirm resolves those itself
+     *  (LocationBlockers) — step 2 never sends the owner to Transfers or Bazar. */
     static final List<String[]> OWNER = List.of(
-        new String[] {"GET", "^/api/v1/transfers(/.*)?$"},
-        new String[] {"POST", "^/api/v1/transfers/" + ID + "/(cancel|begin-reconcile|scan-back|classify|close|close-one-way)$"},
-        new String[] {"GET", "^/api/v1/bazar-events(/.*)?$"},
-        new String[] {"DELETE", "^/api/v1/bazar-events/" + ID + "$"},
-        new String[] {"POST", "^/api/v1/bazar-events/" + ID + "/(end|scan-back|mark-lost|close-transfer|bring-back-by-count|bring-home-damaged)$"},
-        new String[] {"POST", "^/api/v1/bazar-events/" + ID + "/days/" + ID + "/close$"},
         new String[] {"GET", "^/api/v1/locations$"},
         new String[] {"GET", "^/api/v1/exceptions/count$"},
         new String[] {"*", "^/api/v1/station/pairings(/.*)?$"},

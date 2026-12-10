@@ -5984,7 +5984,8 @@ export interface KeepView {
   chosen?: boolean
   chosenAt?: string
   users?: { id: string; name: string; role: string; keep: boolean; locked?: boolean }[]
-  locations?: { id: string; name: string; pieces: number; keep: boolean; main?: boolean; locked?: boolean }[]
+  locations?: { id: string; name: string; pieces: number; keep: boolean; main?: boolean; locked?: boolean
+                blockers?: PlanBlocker[] }[]
   pieces?: {
     counted: number
     notHoldable: number
@@ -6054,13 +6055,15 @@ export interface FreeGatePlan {
   fits: boolean
 }
 
-export interface FreeGateTransfer {
-  id: string
-  source: string | null
-  destination: string | null
-  pieces: number
+/** 2026-12-10 — what keeps a location busy and what Traced does about it when the plan archives it (server copy). */
+export interface PlanBlocker {
+  kind: 'preparing_transfer' | 'bazar_live' | 'bazar_draft' | 'in_transit_to' | 'in_transit_from'
+  transferId?: string
   bazarId?: string
-  bazarName?: string
+  name?: string
+  pieces: number
+  textEn: string
+  textAr: string
 }
 
 /** GET /free-gate for the owner while gated (state setup). */
@@ -6074,11 +6077,11 @@ export interface FreeGateOwnerView {
   plans: FreeGatePlan[]
   recommendedPlan: string | null
   users: { id: string; name: string; role: 'owner' | 'manager' | 'worker'; keeps: boolean }[]
-  locations: { id: string; name: string; pieces: number; main: boolean; kept: boolean; busy: boolean
-               transfers?: FreeGateTransfer[] }[]
-  locationsBlocked: boolean
+  locations: { id: string; name: string; pieces: number; main: boolean; kept: boolean; blockers?: PlanBlocker[] }[]
   confirm: { keptLocation: string | null; sellableKept: number; alwaysKept: number; total: number
-             limit: number | null; signedOut: number; archived: number; held: number; fits: boolean }
+             limit: number | null; signedOut: number; archived: number; held: number; fits: boolean
+             /** What Traced does by itself at confirm (cancel transfers, end bazars, …). */
+             actions?: { kind: PlanBlocker['kind']; textEn: string; textAr: string }[] }
 }
 
 export type FreeGateView = FreeGateOwnerView | (FreeGateMe & { state: 'waiting' | 'scheduled' }) | { state: 'none' }

@@ -17,7 +17,6 @@ import { FREE_GATE_EVENT, request, type FreeGateOwnerView, type KeepPiecesView, 
 //   h2 a 423 FREE_PLAN_SETUP_REQUIRED from any call re-reads /me and switches to the gate
 //   w1 manager / worker: "Waiting for your store owner", remind once (then the hour note), 429 → message,
 //      Check again lets them in once the gate is gone
-//   l1 location step: a busy location blocks Continue and links to the transfer / bazar
 //   v1 picker, whole variants: tick sends PUT; too big → disabled + "Scan part of it" switches to scanning
 //   s1 picker, scanning: ok → toast + Undo (DELETE); every refusal shows its message (status + order for kept)
 //   c1 confirm: the tick box is required; Confirm posts {acknowledged: true} and re-reads /me
@@ -89,10 +88,9 @@ function ownerView(over: Partial<FreeGateOwnerView> = {}): FreeGateOwnerView {
       { id: 'u3', name: 'Walid Worker', role: 'worker', keeps: false },
     ],
     locations: [
-      { id: 'l1', name: 'Main Warehouse', pieces: 170, main: true, kept: true, busy: false },
-      { id: 'l2', name: 'Showroom', pieces: 10, main: false, kept: false, busy: false },
+      { id: 'l1', name: 'Main Warehouse', pieces: 170, main: true, kept: true },
+      { id: 'l2', name: 'Showroom', pieces: 10, main: false, kept: false },
     ],
-    locationsBlocked: false,
     confirm: { keptLocation: 'Main Warehouse', sellableKept: 140, alwaysKept: 10, total: 150, limit: 150,
                signedOut: 2, archived: 1, held: 30, fits: true },
     ...over,
@@ -276,22 +274,6 @@ function gatedOwner(view: FreeGateOwnerView, picker = pickerView(), extra: Handl
 }
 
 describe('owner steps', () => {
-  test('l1 a busy location blocks Continue and links to what to resolve', async () => {
-    gatedOwner(ownerView({ step: 2, locationsBlocked: true, locations: [
-      { id: 'l1', name: 'Main Warehouse', pieces: 170, main: true, kept: true, busy: false },
-      { id: 'l2', name: 'Showroom', pieces: 10, main: false, kept: false, busy: true,
-        transfers: [{ id: 't1', source: 'Main Warehouse', destination: 'Showroom', pieces: 6 },
-                    { id: 't2', source: 'Main Warehouse', destination: 'Showroom', pieces: 4, bazarId: 'b1', bazarName: 'Winter' }] },
-    ] }))
-    renderHost()
-    const step = await screen.findByTestId('free-gate-step-location')
-    expect(within(step).getByTestId('free-gate-location-l2')).toHaveTextContent("Can't be archived yet")
-    expect(within(step).getByTestId('free-gate-resolve-t1')).toHaveAttribute('href', '/transfers/t1')
-    expect(within(step).getByTestId('free-gate-resolve-t2')).toHaveAttribute('href', '/bazar/b1')
-    expect(screen.getByTestId('free-gate-locations-blocked')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
-  })
-
   test('v1 whole variants: tick → PUT; too big → disabled + Scan part of it → scanning', async () => {
     gatedOwner(ownerView({ step: 3 }))
     renderHost()

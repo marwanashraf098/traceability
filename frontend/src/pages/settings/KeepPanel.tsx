@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { KeepView, ServerMessageError, getKeepView, saveKeepChoice } from '../../api'
 import { Button, cn } from '../../components/ui'
-import { BillingError } from './billingUi'
+import { BillingError, cairoDate } from './billingUi'
 import KeepPiecesPicker from '../../components/freegate/KeepPiecesPicker'
 import FreeKeepPanel from './FreeKeepPanel'
 
@@ -128,13 +128,21 @@ export default function KeepPanel({ onSaved, onReady, bare = false }: {
             <Count used={totals.locations} limit={limits.locations} />
           </legend>
           {(view.locations ?? []).map(l => (
-            <label key={l.id} className="flex items-center gap-2.5 min-h-[36px] border-b border-line last:border-b-0 text-small text-primary">
-              <input type="checkbox" checked={locations[l.id] ?? l.keep} disabled={l.locked}
-                onChange={e => setLocations(s => ({ ...s, [l.id]: e.target.checked }))} />
-              <span className="flex-1 min-w-0 truncate">{l.name}{' '}
-                <span className="text-muted">· {t('billing.keep.locations.pieces', { count: l.pieces })}</span></span>
-              {l.locked && <span className="text-caption text-muted">{t(l.main ? 'billing.keep.locations.main' : 'billing.keep.locations.busy')}</span>}
-            </label>
+            <div key={l.id} className="flex flex-col border-b border-line last:border-b-0">
+              <label className="flex items-center gap-2.5 min-h-[36px] text-small text-primary">
+                <input type="checkbox" checked={locations[l.id] ?? l.keep} disabled={l.locked}
+                  onChange={e => setLocations(s => ({ ...s, [l.id]: e.target.checked }))} />
+                <span className="flex-1 min-w-0 truncate">{l.name}{' '}
+                  <span className="text-muted">· {t('billing.keep.locations.pieces', { count: l.pieces })}</span></span>
+                {l.locked && <span className="text-caption text-muted">{t('billing.keep.locations.main')}</span>}
+              </label>
+              {!(locations[l.id] ?? l.keep) && (l.blockers ?? []).map((b, n) => (
+                <p key={n} className="text-caption text-warning-text ps-6 pb-1.5" data-testid={`billing-keep-blocker-${l.id}-${n}`}>
+                  {t('billing.keep.locations.archivedOn', { date: cairoDate(view.boundary!.at, i18n.language),
+                    text: i18n.language === 'ar' ? b.textAr : b.textEn })}
+                </p>
+              ))}
+            </div>
           ))}
           <p className="text-caption text-muted">{t('billing.keep.locations.note')}</p>
         </fieldset>

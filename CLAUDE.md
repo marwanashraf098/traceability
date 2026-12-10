@@ -984,17 +984,17 @@ or `BillingLaunch.paidStartDeadline` for a row-less store); `hide_at` = free_sin
 opened_at + delay); any non-free subscription state clears it ('paid'). `/me` writes it lazily through
 `FreeGates.writing` (REQUIRES_NEW when the caller's transaction is read-only).
 - **Blocking: `FreeGateFilter`** answers 423 `FREE_PLAN_SETUP_REQUIRED` (EN + AR) for every role on every `/api/v1/**`
-  call except `ALWAYS` (auth, /me, billing, free-gate) and, for the OWNER only, `OWNER` (transfers receive / cancel,
-  bazar end, locations list, phone-scanner pairing). The embedded Shopify app's principal gets the same 423 on every
+  call except `ALWAYS` (auth, /me, billing, free-gate) and, for the OWNER only, `OWNER` (locations list, exception
+  count, phone-scanner pairing — no transfer / bazar exception since 2026-12-10: Traced resolves them itself). The embedded Shopify app's principal gets the same 423 on every
   `/embedded/**` data read; only `EMBEDDED_ALLOWED` (token-exchange, setup, stores/status, onboarding) passes — the
   embedded app then shows its Free plan card. Fails open; "not gated" cached 30 s per tenant, a gated answer never.
   Jobs and webhooks are never filtered (no bearer principal).
 - **Owner flow** (`FreeGateController` `/api/v1/free-gate`, `KeepPiecesController` `/api/v1/billing/keep/pieces`,
-  owner only): users info → location (the MAIN warehouse is the one kept — `LOCATION_NOT_KEEPABLE`; a location with an
-  open transfer / running bazar blocks Continue) → pieces (`KeepPieceRules` + `KeepPiecesService`: room = limit −
+  owner only): users info → location (the MAIN warehouse is the one kept — `LOCATION_NOT_KEEPABLE`; a busy location never
+  blocks Continue — each row lists its `LocationBlockers` with "Archived — <what Traced will do>") → pieces (`KeepPieceRules` + `KeepPiecesService`: room = limit −
   always-kept (every counted piece not available), candidates = available / plan_held at the kept location; ticked
   variants ∪ keep scans − aside scans when anything is explicitly kept, else candidates − aside scans; available pieces
-  elsewhere are always aside) → confirm (`acknowledged` required). Scan refusals are 200 bodies with a code; an unknown
+  elsewhere are always aside) → confirm (`acknowledged` required; `confirm.actions` lists every automatic action). Scan refusals are 200 bodies with a code; an unknown
   piece and another tenant's piece answer the same `UNKNOWN_PIECE`.
 - **Confirm** → `PlanKeep.applyGate(…, claimShopify = false)`: users not kept deactivated (reason plan, sessions
   revoked), other locations archived, put-aside pieces `plan_held` NOW; Shopify untouched until `hide_at` (confirm after
@@ -1003,12 +1003,26 @@ opened_at + delay); any non-free subscription state clears it ('paid'). `/me` wr
   decrement). Never confirmed → at `default_at` the S7b default applies (owner, main warehouse, oldest pieces first)
   with the Shopify claim in the same run, gate `defaulted`. While the gate is on, `PlanKeep.settle` defers every
   non-upgrade boundary that targets Free to the gate.
+- **Busy locations are resolved, never kept (2026-12-10) — `billing.keep.LocationBlockers` is THE rule**, used by every
+  keep step (`PlanKeep.applyGate` — gate confirm / default / re-apply — and `PlanKeep.settle` — paid downgrades at the
+  period end, trial end, past-due Free move): every non-kept location is archived and its blockers resolved in the same
+  transaction. A transfer being PREPARED → `TransferService.cancelForPlan` (scanned pieces back where they were through
+  the ledger, event `removed_from_transfer` metadata reason free_gate / plan + keep_run_id, by system; a bring-back's
+  piece → transferred_out); a RUNNING bazar → `BazarEndService.endForPlan` (same end as "End bazar", ended_by NULL, open
+  top-up batches discarded, its transfer to reconciling; unsold pieces stay there and are held when scanned back); a
+  DRAFT bazar → its transfer cancelled + soft-deleted; a transfer IN TRANSIT TO it → left alone, each piece scanned back
+  good is held on arrival (`PlanKeep` is the `inventory.TransferArrivalHook`: child keep run `arrival:<transfer>:<piece>`,
+  Shopify claimed at once, or at hide time for a free_gate run before `shopify_applied_at`); IN TRANSIT FROM it to the
+  kept location → untouched. A deleted draft bazar (status stays 'draft', deleted_at set) is NOT a blocker — the old
+  busy check missed `deleted_at IS NULL` and stranded prod tenant 9051048a's "zamalek bazar". Only main / default are
+  locked as kept; the Settings › Billing keep panel shows a busy unticked location "Archived on <switch date> — …".
+  Every `Kind` has EN + AR copy and (except IN_TRANSIT_FROM) an action line (`LocationBlockersCopyTest`). Pay now
+  restores locations / holds; cancelled transfers and ended bazars stay so. Tests: PlanKeepAutoResolveHttpAppUserTest.
 - **Pay now / upgrade** → the unchanged `PlanKeepHook.upgraded` restore + the gate cleared 'paid' (release +1 only
   for holds already pushed — `releaseVerdict`). Held pieces stay held on Free; no automatic swap-in.
 - **Managers / workers:** "Waiting for your store owner"; `POST /free-gate/remind` → `billing_notices` kind
   `owner_reminder` (V289 widens the CHECK), at most once per hour per tenant (429 `REMIND_RATE_LIMITED`).
-- **Frontend:** `FreeGateHost` (inside RequireAuth; /billing/return always passes; /transfers/, /bazar/ for the owner
-  in setup) re-reads /me on any 423 (`FREE_GATE_EVENT`); `FreeGateOwner` / `FreeGateWaiting`; the shared picker
+- **Frontend:** `FreeGateHost` (inside RequireAuth; /billing/return always passes) re-reads /me on any 423 (`FREE_GATE_EVENT`); `FreeGateOwner` / `FreeGateWaiting`; the shared picker
   `KeepPiecesPicker` (gate step 3, Settings › Billing KeepPanel and `FreeKeepPanel` + `POST /free-gate/reapply` on
   Free); `FreeGateBar` = billing bar priority 2 (after a failed payment), owner + manager, until `hide_at`. Its N is
   `FreeGates.shopifyReduction` — the held pieces Shopify counts today (`PieceShopifyRules.countedAtMain`, the rule
