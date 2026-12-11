@@ -1,5 +1,5 @@
 -- ============================================================
--- V290 — Returns → Shopify R4 (approved 2026-12-08): a portal / Lookup exchange's replacement exists in Shopify as
+-- V291 — Returns → Shopify R4 (approved 2026-12-08): a portal / Lookup exchange's replacement exists in Shopify as
 -- the return's EXCHANGE LINE and is put aside at the Traced Main location from submit until Traced ships it.
 --
 -- tenants.shopify_exchange_hold_enabled / _since — the per-tenant switch (default OFF). Only exchange requests

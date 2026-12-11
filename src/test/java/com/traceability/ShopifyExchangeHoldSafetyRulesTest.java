@@ -35,7 +35,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 /**
- * Returns → Shopify R4a — the safety rules a Traced exchange line needs before any R4 write exists (V290). Every rule
+ * Returns → Shopify R4a — the safety rules a Traced exchange line needs before any R4 write exists (V291). Every rule
  * keys off {@code shopify_exchange_holds} / a Traced-created mirrored return; without them each case is today's
  * behaviour (the controls).
  * <ul>
