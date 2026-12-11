@@ -47,8 +47,9 @@ webhook); renewal date unchanged. Contents:
   20:40): Monthly / Yearly toggle in every plan picker, singular / plural limit copy (EN + AR), upgrades without a saved
   card via Kashier's hosted page for the prorated difference (immediate upgrades are live — plan changes on, not dry
   run).
-- **Paying stores as of 11 Dec 21:00:** Plus — SXTEEN, MAVIS (over its users / locations limits, NOT marked
-  keep-required — decision pending), Soccer Corner, Allura; Pro — Nuvira, Allshades; Max — Storm Denim.
+- **Paying stores as of 11 Dec 21:00 (8 stores, 9,892 EGP / month):** Plus — SXTEEN, MAVIS (over its users /
+  locations limits, NOT marked keep-required — decision pending), Soccer Corner, Allura, Tirenti (paid 11 Dec 15:06);
+  Pro — Nuvira, Allshades; Max — Storm Denim.
 - **Open items, in priority order:**
   1. Kashier to enable save card / tokenization → flip `KASHIER_SAVE_CARD_ENABLED=true` and verify upgrades, Change
      card and renewals.
@@ -70,10 +71,7 @@ webhook); renewal date unchanged. Contents:
   12. Deleted-draft-bazar transfer link 404 (`TransferService.java:2398`, `:2418`).
   13. Entitlement notice emails (off — Resend volume).
   14. Mode-blind first-attempt rule.
-  15. `BazarSellersTest.noNewSecurityDefinerHatch` red on main since A4a (`d013e31d`): its definer list
-      (`BazarSellersTest.java:619`) lacks hatch #20's `admin_purge_preview` / `admin_purge_execute` — two names to add
-      (needs OK, existing test).
-  16. Flaky tests seen under load: PackScanFetchAfterCommitTest, BazarSellByProductTest, BazarBringBackByCountTest,
+  15. Flaky tests seen under load: PackScanFetchAfterCommitTest, BazarSellByProductTest, BazarBringBackByCountTest,
       BostaPollJobTest.p6, bazarC1, printJobs, MainReconcileSweepTest (context load after 29 min, 11 Dec full run on
       ff204ba3 — green alone), frontend fulfillmentActivationCard (green alone).
 - **Watch dates:** 17 Dec — first hide_at Shopify drops (tenant A test at 17 Dec 17:00); 10 Jan 2027 — first live

@@ -629,7 +629,9 @@ class BazarSellersTest {
             // Hatch #18 (V269, super admin A2a, approved 2026-12-02): EXECUTE traced_admin only.
             "admin_resolve", "admin_tenant_list",
             // Hatch #19 (V283, super admin A3b platform health, pre-approved 2026-12-05): EXECUTE traced_admin only.
-            "admin_platform_health");
+            "admin_platform_health",
+            // Hatch #20 (V292, super admin A4a tenant purge, approved 2026-12-08): EXECUTE traced_admin only.
+            "admin_purge_preview", "admin_purge_execute");
         // app_user can set a PIN under RLS (the first-open screen needs no hatch).
         assertThat(jdbc.queryForObject("SELECT has_column_privilege('app_user', 'users', 'pin_code', 'UPDATE')",
             Boolean.class)).isTrue();
