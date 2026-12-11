@@ -1,7 +1,7 @@
 # REPORT — Super admin A4a: actions + guided tenant purge
 
-ClickUp 123ru7v4fja (epic 123ru7v3bxy). **Merged, deployed 2026-12-11 (prod V292).** Main fast-forwarded to d013e31d;
-prod migrated to V292 on 2026-12-11 (~22:30). The `admin-a4a` branch and worktree are removed.
+ClickUp 123ru7v4fja (epic 123ru7v3bxy). **Merged, deployed 2026-12-11 (prod V292), prod rehearsal passed.** Main fast-forwarded to d013e31d;
+deployed by Marawan 2026-12-11 ~22:30 Cairo (prod V292). The `admin-a4a` branch and worktree are removed.
 
 ## Migration number: V292 (not V287)
 
@@ -168,7 +168,7 @@ asked for the migration tests). It was run after the deploy, below.
 | `ExchangeBackfillTest` | Allowed (expected red). |
 | `ShopifyNativeReturnsMirrorTest.z1_golden` | Allowed (known red on main, `Expecting actual: "[]"`, ClickUp 123ru7v47tq). |
 | `inventory.ReturnUnitLinkTest` | **Infra.** Its Spring context never started: Flyway couldn't connect to its Postgres container ("error occurred while setting up the SSL connection"). Green alone, 11/11. |
-| `FlexibleLabelingRolloutTest` n1, n2 | **Flake to watch.** `POST /api/v1/auth/signup` answered 404 "not found" in 0.011 s. Nothing in the app writes that lowercase body, so the request probably reached something else on the port under load (not proven). Green alone, 2/2. If it shows up again, open a ticket. |
+| `FlexibleLabelingRolloutTest` n1, n2 | **Flake to watch.** `POST /api/v1/auth/signup` answered 404 "not found" in 0.011 s. Nothing in the app writes that lowercase body, so the request probably reached something else on the port under load (not proven). Green alone, 2/2. Tracked in ClickUp 123ru7v4qwx. |
 
 **Frontend: 350 files, 2901 tests, all passing.**
 
@@ -176,9 +176,26 @@ asked for the migration tests). It was run after the deploy, below.
 #20's two functions. Another session fixed it on main in 996b38e9 (the commit the suites ran on). The pre-merge
 targeted runs didn't include that test.
 
+## Prod checks + rehearsal (2026-12-11)
+
+**Checks after the deploy (Marawan):** V292 applied OK. `admin_purge_preview` / `admin_purge_execute` are SECURITY
+DEFINER, owner postgres, search_path fixed, EXECUTE traced_admin only (app_user / anon / authenticated can't). The
+helper functions are not definer. 19 definer functions in total. `ops_backup.tenant_purge_rows` is unreachable by
+app_user / traced_admin / anon (no schema USAGE). `admin_action_runs` and the trial-claim tables are RLS + FORCE.
+
+**Rehearsal PASSED** on throwaway tenant `5a7158ff-dc8f-4302-915c-069678be7eb2`:
+- `sign_out` run 23:09 (1 user deactivated); `purge` run 23:41, after the 30-minute wait: status done, 3.0 s.
+- 11 rows deleted across 10 tables, 11 backup rows: the counts match. The `billing_events` row was deleted, so the D2
+  trigger path works on prod.
+- A sweep of every public table with `tenant_id`: 0 rows left (only `admin_action_runs` kept, by design).
+- Audit trail complete: find / draft / confirm / done for both runs.
+
 ## Not done / follow-ups
 
-- **Rehearsal on prod** with a throwaway signup: steps in `docs/runbooks/admin-a4a-rollout.md` §3, after the deploy.
+- **Next in the admin panel:** A5b (subscription money actions through the A4a action framework); A4b (the remaining
+  actions, then retire `/api/v1/ops/*`); FK indexes for faster purges (ClickUp 123ru7v4fkc).
+- **Lesson:** merging before the full suite let the `BazarSellersTest` miss through. The full suite stays mandatory
+  before every merge.
 - **"Anonymise paid merchant"** (keeps billing records) is a later action. A paid tenant can't be purged.
 - **Restore from a backup** has no in-app path; a reviewed script per case within the 30 days.
 - **The `admin_purge_tables()` maintenance rule** is in CLAUDE.md: every new tenant table must join it in its own

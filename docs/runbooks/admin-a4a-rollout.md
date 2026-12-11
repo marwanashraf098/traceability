@@ -2,6 +2,9 @@
 
 ClickUp 123ru7v4fja (epic 123ru7v3bxy). Migration V292. Hatch #20 (`admin_purge_preview` + `admin_purge_execute`).
 
+**Status: DEPLOYED 2026-12-11 ~22:30 Cairo (prod V292). §2 checks and the §3 rehearsal PASSED the same night** (results at
+the end of §3).
+
 Nothing here sends anything to a merchant. The Arabic message on the purge's done screen is copy only.
 
 ## 0. Before the deploy
@@ -77,7 +80,18 @@ DELETE FROM billing_events WHERE id = (SELECT id FROM billing_events LIMIT 1); R
    (`feedback_prod_heavy_queries`).
 7. Sign in as the rehearsal owner: it must fail (no such account).
 
+**Result (2026-12-11, tenant `5a7158ff-dc8f-4302-915c-069678be7eb2`): PASSED.** sign_out 23:09 (1 user deactivated);
+purge 23:41 after the 30-minute wait, done in 3.0 s; 11 rows deleted across 10 tables = 11 backup rows; the
+`billing_events` row deleted (the D2 trigger path works); a sweep of every public table with `tenant_id` found 0 rows
+(only `admin_action_runs` kept, by design); audit find / draft / confirm / done for both runs. §2 also passed:
+preview / execute DEFINER, owner postgres, search_path fixed, EXECUTE traced_admin only, helpers not definer, 19
+definer functions, `ops_backup.tenant_purge_rows` unreachable by app_user / traced_admin / anon, admin_action_runs +
+trial-claim tables RLS + FORCE.
+
 ## 4. A real purge
+
+**Before each real purge:** check the tenant's total row count against `admin_purge_row_limit()` (150,000), and that
+it has never paid. Both are read-only checks.
 
 Use the same flow. Refusals are deliberate. Never get around them with SQL:
 
