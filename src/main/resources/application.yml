@@ -499,6 +499,9 @@ shopify:
 # Incident 2026-11-21: the shipped_without_scan detector (ExceptionService.detectShippedWithoutScanCapped) runs under
 # its own statement cap, once at a time per tenant; a timeout drops only its rows. enabled=false switches it off.
 exceptions:
+  # Needs-attention count (GET /exceptions/count): one run of the alert checks at a time per tenant, its answer kept
+  # this many seconds (OpenExceptionCountCache, ClickUp 123ru7v4m8u). 0 = never kept (still one run at a time).
+  count-cache-seconds: ${EXCEPTIONS_COUNT_CACHE_SECONDS:60}
   shipped-without-scan:
     enabled: ${EXCEPTIONS_SHIPPED_WITHOUT_SCAN_ENABLED:true}
     timeout-ms: ${EXCEPTIONS_SHIPPED_WITHOUT_SCAN_TIMEOUT_MS:10000}
