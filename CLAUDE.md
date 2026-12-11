@@ -890,8 +890,8 @@ locations=…`), `TRACED_BILLING_PLAN_HOLD_SHOPIFY_ENABLED` (false → the hold'
   Lookup adjust → 409 `PIECE_PLAN_HELD`; no ledger edge to reserved / transfer / bazar / sold. Lost / destroyed keep
   counting and can't be held (Q8) — a store may stay over its limit.
 - **Users not kept** → `UserService.deactivateForPlan` (`deactivated_reason = 'plan'`, sessions revoked); **locations
-  not kept** → archived `archive_reason = 'plan'` with their pieces in place, their sellable pieces held (busy
-  locations — an open transfer / bazar — are never archived). An upgrade restores up to the new limits ONLY what the
+  not kept** → archived `archive_reason = 'plan'` with their pieces in place, their sellable pieces held; a busy
+  location is archived too, its transfers / bazars resolved by `LocationBlockers` (see the Free plan gate section). An upgrade restores up to the new limits ONLY what the
   plan put aside — a hand-deactivated user / hand-archived location is never touched.
 - **Shopify — the tenth named decrement `pushPlanHold` (Q11, approved 2026-12-05):** ONE claim per keep run
   (`plan_hold_shopify_syncs`, claim-before-call in the keep transaction, per-piece `PieceShopifyRules.countedAtMain`,
@@ -994,7 +994,7 @@ opened_at + delay); any non-free subscription state clears it ('paid'). `/me` wr
 `FreeGates.writing` (REQUIRES_NEW when the caller's transaction is read-only).
 - **Blocking: `FreeGateFilter`** answers 423 `FREE_PLAN_SETUP_REQUIRED` (EN + AR) for every role on every `/api/v1/**`
   call except `ALWAYS` (auth, /me, billing, free-gate) and, for the OWNER only, `OWNER` (locations list, exception
-  count, phone-scanner pairing — no transfer / bazar exception since 2026-12-10: Traced resolves them itself). The embedded Shopify app's principal gets the same 423 on every
+  count, phone-scanner pairing; transfers / bazars are never exempt — `LocationBlockers` resolves them at confirm). The embedded Shopify app's principal gets the same 423 on every
   `/embedded/**` data read; only `EMBEDDED_ALLOWED` (token-exchange, setup, stores/status, onboarding) passes — the
   embedded app then shows its Free plan card. Fails open; "not gated" cached 30 s per tenant, a gated answer never.
   Jobs and webhooks are never filtered (no bearer principal).

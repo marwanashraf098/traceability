@@ -4,6 +4,39 @@
 
 ## Current state
 
+**Billing go-live 10–11 Dec (2026-12-11) — PROD state.**
+- **Deployed:** main `770d8781`, 11 Dec ~01:55 Cairo. Migrations up to V290.
+- **Prod `.env` billing switches:** `KASHIER_MODE=live`, `KASHIER_SAVE_CARD_ENABLED=false`,
+  `TRACED_BILLING_ENABLED=true`, `TRACED_BILLING_EXEMPT_TENANTS` = 1 tenant (moshpits),
+  `TRACED_BILLING_PAID_START_DAY_ENABLED=true`, `TRACED_BILLING_FREE_GATE_ENABLED=true`,
+  `TRACED_BILLING_FREE_HIDE_DELAY_DAYS=7`, `TRACED_ENTITLEMENTS_ENFORCED=true`, `TRACED_ENTITLEMENTS_DRY_RUN=false`,
+  `TRACED_ENTITLEMENTS_NOTICES_ENABLED=false`, `TRACED_PLAN_FEATURES_ENFORCED` unset (default true),
+  `TRACED_BILLING_TRIAL_END_DRY_RUN=false`, all S10 switches on, paid start date unset (default 2026-12-10).
+- **What shipped for go-live:** live first-checkout fix (V288); no-save-card Phase A; configurable paid start date;
+  paid-start-day banner + popup (every page load); billing exemption list; Free plan gate + 3-method keep picker +
+  Shopify drop at hide_at; busy-location auto-resolve at confirm (every keep step); paid plan gate for too-small plans
+  + fit badges + ops keep-required; Finances / Bazar POS lock on Free / Plus; plan limit enforcement on.
+- **Paying stores as of 11 Dec 02:00:** SXTEEN (Plus), Nuvira (Pro), MAVIS (Plus, over its users / locations limits,
+  NOT marked keep-required — decision pending).
+- **Open items, in priority order:**
+  1. Kashier to enable save card / tokenization → flip `KASHIER_SAVE_CARD_ENABLED=true` and verify upgrades, Change
+     card and renewals.
+  2. Phase B (no-card renewal → past_due + Pay now, grace, wording) BEFORE 10 Jan 2027, unless (1) lands first.
+  3. Upgrades via a hosted payment page for the difference, if Kashier is slow.
+  4. Owner notification when a gate opens (email / WhatsApp at open, reminders on day 3 and day 6).
+  5. MAVIS keep-required decision.
+  6. Owner picks the kept location.
+  7. Trial paid-early option (b).
+  8. Card update while gated.
+  9. Deleted-draft-bazar transfer link 404 (`TransferService.java:2398`, `:2418`).
+  10. Entitlement notice emails (off — Resend volume).
+  11. Mode-blind first-attempt rule.
+  12. Flaky tests seen under load: PackScanFetchAfterCommitTest, BazarSellByProductTest, BazarBringBackByCountTest,
+      BostaPollJobTest.p6, bazarC1, printJobs.
+- **Watch dates:** 17 Dec — first hide_at Shopify drops (tenant A test at 17 Dec 17:00); 10 Jan 2027 — first live
+  renewals; Dec 2027 — Kashier key expiry.
+- Ops procedures: `docs/runbooks/billing-ops.md`.
+
 **Analytics / Bazar POS plan lock fixed (2026-12-10; NO migration; branch `fix/analytics-plan-gate`, merged to main).**
 Live bug: a Free store saw Finances with real data. Cause: `EntitlementGuard.allows` / `requireFeature` and /me
 `planFeatures` refused a missing feature only while the LIMIT switches refused (`TRACED_ENTITLEMENTS_ENFORCED` + dry
