@@ -1,7 +1,7 @@
 # REPORT — Super admin A4a: actions + guided tenant purge
 
-ClickUp 123ru7v4fja (epic 123ru7v3bxy). Branch `admin-a4a`, worktree `~/Documents/traceability-admin-a4a`. One local
-commit, rebased on origin/main (ce8d82ee, 2026-12-10). **Not pushed and not merged.**
+ClickUp 123ru7v4fja (epic 123ru7v3bxy). **Merged, deployed 2026-12-11 (prod V292).** Main fast-forwarded to d013e31d;
+prod migrated to V292 on 2026-12-11 (~22:30). The `admin-a4a` branch and worktree are removed.
 
 ## Migration number: V292 (not V287)
 
@@ -156,8 +156,25 @@ in `target/classes` from before the renumber ("more than one migration with vers
 overloaded by c2's suite starting at the same time (~80 containers, "Container startup failed"), and
 RecurringJobZonesTest.z1, which needed the new daily job in its list (edit approved).
 
-**The full backend suite was NOT run after the rebase.** Other worktrees' suites kept Docker busy, and the merge
-instruction (2026-12-11) asked for the migration tests. Run it on main before deploying.
+The full backend suite was not run before the merge (other worktrees' suites kept Docker busy; the merge instruction
+asked for the migration tests). It was run after the deploy, below.
+
+### Full suites after the deploy (2026-12-11, origin/main 996b38e9, no other suite running)
+
+**Backend: 6283 tests, 5 red in the full run, none of them A4a's:**
+
+| Red | Verdict |
+|---|---|
+| `ExchangeBackfillTest` | Allowed (expected red). |
+| `ShopifyNativeReturnsMirrorTest.z1_golden` | Allowed (known red on main, `Expecting actual: "[]"`, ClickUp 123ru7v47tq). |
+| `inventory.ReturnUnitLinkTest` | **Infra.** Its Spring context never started: Flyway couldn't connect to its Postgres container ("error occurred while setting up the SSL connection"). Green alone, 11/11. |
+| `FlexibleLabelingRolloutTest` n1, n2 | **Flake to watch.** `POST /api/v1/auth/signup` answered 404 "not found" in 0.011 s. Nothing in the app writes that lowercase body, so the request probably reached something else on the port under load (not proven). Green alone, 2/2. If it shows up again, open a ticket. |
+
+**Frontend: 350 files, 2901 tests, all passing.**
+
+**A4a miss found by the full suite:** `BazarSellersTest`'s list of allowed SECURITY DEFINER functions didn't name hatch
+#20's two functions. Another session fixed it on main in 996b38e9 (the commit the suites ran on). The pre-merge
+targeted runs didn't include that test.
 
 ## Not done / follow-ups
 
