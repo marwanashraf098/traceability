@@ -66,6 +66,10 @@ import static org.mockito.Mockito.*;
  *       parent is still needed (its own EXC leg isn't "Traced's own" there) → catch-up WOULD_IMPORT_PARENT, then
  *       MATCHED_PRE_CONNECT (unmatched → matched); the ignore rule still treats the AWB as Traced's (kept); a
  *       CRP whose AWB is a return leg on an order stays Traced's own (no parent)
+ *   s10 MagRina's own-system shape "CS2973-#MG18363" (and a re-booking "CS2973-#MG18363-r1"): a SEND links to order
+ *       #MG18363 as its forward leg through tryMatchDelivery (reference, not phone+COD); an uppercase "-R1" CS
+ *       reference never links forward; a CS reference naming two orders never guesses. Revert check:
+ *       BostaReferenceParser.csOrderName → null makes every link here fail.
  * </pre>
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
@@ -367,6 +371,46 @@ class ExchangeReferenceShapesTest {
             "VALUES (?, ?, 'bosta', ?, 'created', 'return')", s.tenant, other, crp);
         assertThat(needsParent(s, BostaDelivery.fromRaw(crp, raw(crp, 25, "Customer Return Pickup", "wjwy1a-ia:#4811", AFTER))))
             .isFalse();
+    }
+
+    // ── s10 ──────────────────────────────────────────────────────────────────
+
+    @Test
+    void s10_csPrefixedOwnSystemReference_linksForward() {
+        Shop s = new Shop("s10");
+        UUID first = s.order("#MG18363");
+        UUID rebooked = s.order("#MG18400");
+        assertThat(OrderReference.resolve(jdbc, s.tenant, "CS2973-#MG18363", null)).containsExactly(first);
+
+        String awb = tn();
+        BostaDelivery send = BostaDelivery.fromRaw(awb, raw(awb, 10, "Send", "CS2973-#MG18363", AFTER));
+        ShipmentLinkService.LinkResult r = s.as(() -> tx.execute(t ->
+            links.tryMatchDelivery(s.tenant, awb, send, stateMapper.map(10, "SEND"))));
+        assertThat(r.orderId()).isEqualTo(first);
+        assertThat(jdbc.queryForObject("SELECT shipment_leg FROM shipments WHERE tenant_id = ? AND tracking_number = ?",
+            String.class, s.tenant, awb)).isEqualTo("forward");
+
+        String awb2 = tn();
+        BostaDelivery again = BostaDelivery.fromRaw(awb2, raw(awb2, 10, "Send", "CS2973-#MG18400-r1", AFTER));
+        ShipmentLinkService.LinkResult r2 = s.as(() -> tx.execute(t ->
+            links.tryMatchDelivery(s.tenant, awb2, again, stateMapper.map(10, "SEND"))));
+        assertThat(r2.orderId()).as("lowercase -r<n> is a re-booking of the same order").isEqualTo(rebooked);
+
+        UUID returned = s.order("#MG18500");
+        String awb3 = tn();
+        BostaDelivery ret = BostaDelivery.fromRaw(awb3, raw(awb3, 10, "Send", "CS2973-#MG18500-R1", AFTER));
+        ShipmentLinkService.LinkResult r3 = s.as(() -> tx.execute(t ->
+            links.tryMatchDelivery(s.tenant, awb3, ret, stateMapper.map(10, "SEND"))));
+        assertThat(r3.orderId()).as("uppercase -R1 is Shopify's Return name, never a forward leg").isNull();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM shipments WHERE order_id = ?", Integer.class, returned)).isZero();
+
+        s.order("#MG18600");
+        s.order("MG18600");
+        String awb4 = tn();
+        BostaDelivery two = BostaDelivery.fromRaw(awb4, raw(awb4, 10, "Send", "CS2973-#MG18600", AFTER));
+        ShipmentLinkService.LinkResult r4 = s.as(() -> tx.execute(t ->
+            links.tryMatchDelivery(s.tenant, awb4, two, stateMapper.map(10, "SEND"))));
+        assertThat(r4.orderId()).as("two orders fit: never guessed").isNull();
     }
 
     // ── fixtures ─────────────────────────────────────────────────────────────

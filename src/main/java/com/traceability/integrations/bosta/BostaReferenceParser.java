@@ -20,6 +20,10 @@ import java.util.regex.Pattern;
  *   <li>(b) "jamilatheboutique:#64968-R1", "overdue-9573:#OD2394-R1", "wjwy1a-ia:#5126" — the Bosta Shopify
  *       plugin: the shop handle before the ':', the order name after it, an optional -R&lt;n&gt; Return suffix;</li>
  *   <li>(c) "#LT-22267" — a prefixed order name; (d) "#4092" / "13313" — bare; (e) null.</li>
+ *   <li>(f) "CS2973-#MG18363", "CS2973-#MG18363-r1" (2026-12-11, MagRina) — a merchant's own system booking through
+ *       the Bosta API: "CS" + its account digits, '-', the order name, an optional lowercase "-r&lt;n&gt;" for a
+ *       re-booking of the SAME order (not a Shopify Return). {@link #CS_PREFIXED} is the one strict shape; the
+ *       order name inside is added as a candidate right after the part itself — exact match only, never fuzzy.</li>
  * </ul>
  *
  * {@link #candidates}: the reference as sent, the part after the first ':', the part before it (all trimmed,
@@ -37,6 +41,12 @@ public final class BostaReferenceParser {
 
     /** Shopify's Return-name suffix: "#64968-R1" → "#64968". */
     private static final Pattern RETURN_SUFFIX = Pattern.compile("-R[0-9]+$");
+    /**
+     * Shape (f): "CS" + 3–6 digits, '-', the order name ('#' optional, letters / digits / '-' / '_'), an optional
+     * lowercase re-booking suffix "-r&lt;digits&gt;". Group 1 = the order name as written. An uppercase "-R&lt;n&gt;"
+     * stays part of the name (a Shopify Return name) and is stripped only where {@code stripReturnSuffix} asks.
+     */
+    private static final Pattern CS_PREFIXED = Pattern.compile("^CS[0-9]{3,6}-(#?[A-Za-z0-9_][A-Za-z0-9_-]*?)(?:-r[0-9]+)?$");
     /** A clean order number: letters, digits, '-' and '_' only (the portal's safe-number rule). */
     private static final Pattern CLEAN_NUMBER = Pattern.compile("^[A-Za-z0-9_-]{1,40}$");
 
@@ -54,10 +64,16 @@ public final class BostaReferenceParser {
         }
         for (String p : parts) {
             if (p.isEmpty()) continue;
-            out.add(p);
-            if (stripReturnSuffix) {
-                String s = stripSuffix(p);
-                if (!s.isEmpty() && !stripHash(s).isEmpty()) out.add(s);
+            List<String> forms = new ArrayList<>();
+            forms.add(p);
+            String inner = csOrderName(p);
+            if (inner != null) forms.add(inner);
+            for (String f : forms) {
+                out.add(f);
+                if (stripReturnSuffix) {
+                    String s = stripSuffix(f);
+                    if (!s.isEmpty() && !stripHash(s).isEmpty()) out.add(s);
+                }
             }
         }
         return new ArrayList<>(out);
@@ -94,6 +110,8 @@ public final class BostaReferenceParser {
     public static String orderNumber(String reference) {
         if (reference == null || reference.isBlank()) return null;
         String r = reference.trim();
+        String csInner = csOrderName(r);
+        if (csInner != null) r = csInner;
         int colon = r.indexOf(':');
         String number;
         if (colon < 0) {
@@ -123,6 +141,15 @@ public final class BostaReferenceParser {
             if (stripHash(c).equalsIgnoreCase(name)) return true;
         }
         return false;
+    }
+
+    /** The order name inside a shape-(f) reference ("CS2973-#MG18363-r1" → "#MG18363"), or null for any other shape. */
+    static String csOrderName(String part) {
+        if (part == null) return null;
+        java.util.regex.Matcher m = CS_PREFIXED.matcher(part.trim());
+        if (!m.matches()) return null;
+        String name = m.group(1);
+        return stripHash(name).isEmpty() ? null : name;
     }
 
     private static String clean(String part) {
