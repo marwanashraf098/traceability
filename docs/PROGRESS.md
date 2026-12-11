@@ -43,6 +43,30 @@
   (a pause too) and a cold install discards its token (`NOT_LINKED`), so both change in a non-embedded build; tokens
   are expiring offline (`ShopifyStoredToken.of`); admin-side links: `frontend/src/embedded/*` and
   `MagicLinkService` / `ShopifyOAuthService` (`admin.shopify.com/...?traced_connected=1`).
+- Review round on PR #20 (Marawan 2026-12-11), one commit each:
+  - `2f49549` the alert email flood wait abf235b described is now built: `ExceptionImmediateAlertJob.floodingTypes()`
+    counts the tenant's recent sends from the existing sent-time column (no migration); past `flood-threshold` in
+    `flood-window-minutes` it sends one summary, then nothing until the window clears. Tests: ExceptionImmediateAlertJobTest.
+  - `dbcdb0f` replaces c2c6fdb's unpack-time close: unpack no longer cancels the deleted leg. A 'created' leg with
+    `provider_deleted_at` is ignored by `BostaRelink.attempt` and `ShipmentLinkService.createOrFindShipment`
+    (`deadForwardLegSql`); the link path closes it (cancelled, no history) right before inserting the new leg, only
+    while the order holds no live waybill. Mode B scan-verify / supersede unchanged. Tests:
+    BostaActiveForwardLegRelinkTest a11 (no re-booking: order stays in the queue, stock reserved), a12, a13 (frozen order).
+  - `a5d6b37` self-pickup hand-over is idempotent: a retry on an order already handed over (delivered, handover
+    events present) answers the same 200 and writes nothing; the screen shows Collected only on that 200. Gap: a
+    self-pickup with no tracked pieces still gets 409 on a retry. Tests: RepackNeededTest p4b, repackNeededHandOver.test.tsx.
+  - `9a90bf2` a transfer push's "left out" note survives a retry: `leaveOutHidden` stores `payload.excluded_note`,
+    `pushNow` falls back to it. Test: MainLevelInactiveGuardTest d6b.
+  - `041471c` `relinkStrandedUnlinked` orders by Bosta's raw `createdAt` (ISO only), else `first_seen_at`, then id.
+    Test: BostaActiveForwardLegRelinkTest a14.
+  - `29077a7` MigrationSmokeTest / NotTracedBackfillTest count V291 (missed by 37fbad6).
+  - Full suite in the cloud container: 6,244 tests, 9 failed — ExchangeBackfillTest and ShopifyNativeReturnsMirrorTest
+    z1 (known), the two V291 counts (fixed in 29077a7), and 5 billing assertions comparing a Java `Instant` with its
+    Postgres copy (BillingReceiptsHttpAppUserTest g1, BillingFailedPaymentsHttpAppUserTest p1 / r1,
+    BillingRenewalHttpAppUserTest r1 / s2): the Linux JVM clock has nanoseconds, Postgres keeps microseconds — they
+    pass on the Mac (microsecond clock); not caused by this branch (no billing file changed). Frontend: 8 failed —
+    bazarC1 (known) and 7 pickPlaces / putAwayLists snapshots that bake in a Cairo clock time ("Generated 10:00 AM");
+    all 45 pass with `TZ=Africa/Cairo`.
 
 **Billing go-live 10–11 Dec (2026-12-11) — PROD state.**
 - **Deployed:** main `770d8781`, 11 Dec ~01:55 Cairo. Migrations up to V290.
