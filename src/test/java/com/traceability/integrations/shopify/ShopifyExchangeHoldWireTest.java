@@ -62,7 +62,7 @@ class ShopifyExchangeHoldWireTest {
     void w1_returnCreate_withExchangeLine_discountOnly() {
         ok("returnCreate", "{\"return\":{\"id\":\"gid://shopify/Return/1\",\"name\":\"#1-R1\",\"status\":\"OPEN\"," +
             "\"exchangeLineItems\":{\"nodes\":[{\"id\":\"gid://shopify/ExchangeLineItem/9\",\"quantity\":1," +
-            "\"variant\":{\"id\":\"gid://shopify/ProductVariant/5\"}}]}},\"userErrors\":[]}");
+            "\"variantId\":\"gid://shopify/ProductVariant/5\"}]}},\"userErrors\":[]}");
         ReturnsWriteResponse r = gateway().returnCreateWithExchange("s.myshopify.com", "t", "gid://shopify/Order/1",
             Instant.parse("2026-12-08T10:00:00Z"),
             List.of(new ShopifyReturnsWriteGateway.CreateLine("gid://shopify/FulfillmentLineItem/7", 1, "Traced RR-ABCDEF · x")),

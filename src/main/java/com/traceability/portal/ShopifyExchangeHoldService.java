@@ -258,7 +258,7 @@ public class ShopifyExchangeHoldService {
     public void recordCycle(UUID tenantId, UUID requestId, String returnGid, Plan plan, JsonNode createPayload) {
         Map<String, Deque<String>> byVariant = new HashMap<>();
         for (JsonNode x : createPayload.path("return").path("exchangeLineItems").path("nodes")) {
-            byVariant.computeIfAbsent(x.path("variant").path("id").asText(""), k -> new ArrayDeque<>())
+            byVariant.computeIfAbsent(x.path("variantId").asText(""), k -> new ArrayDeque<>())
                 .add(x.path("id").asText());
         }
         inTenant(tenantId, () -> {
@@ -464,7 +464,7 @@ public class ShopifyExchangeHoldService {
         for (Hold h : rows) if (h.exchangeLineGid() != null) known.add(h.exchangeLineGid());
         for (JsonNode x : state.path("exchangeLineItems").path("nodes")) {
             if (known.contains(x.path("id").asText())) continue;
-            byVariant.computeIfAbsent(x.path("variant").path("id").asText(""), k -> new ArrayDeque<>()).add(x.path("id").asText());
+            byVariant.computeIfAbsent(x.path("variantId").asText(""), k -> new ArrayDeque<>()).add(x.path("id").asText());
         }
         inTenant(c.tenantId(), () -> {
             for (Hold h : rows) {

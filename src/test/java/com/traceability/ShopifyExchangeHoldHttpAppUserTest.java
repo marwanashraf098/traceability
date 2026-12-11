@@ -603,7 +603,7 @@ class ShopifyExchangeHoldHttpAppUserTest {
             for (ShopifyExchangeHoldGateway.ExchangeLineIn x : xs) {
                 ObjectNode node = xl.addObject().put("id", "gid://shopify/ExchangeLineItem/" + IDS.incrementAndGet())
                     .put("quantity", x.quantity()).put("processedQuantity", 0);
-                node.putObject("variant").put("id", x.variantGid());
+                node.put("variantId", x.variantGid());
                 node.putArray("lineItems");
                 BigDecimal unit = prices.get(x.variantGid()).subtract(x.discount() == null ? BigDecimal.ZERO : x.discount());
                 node.put("_unit", unit.toPlainString());
@@ -721,7 +721,7 @@ class ShopifyExchangeHoldHttpAppUserTest {
         String orderLineOf(String variantGid) {
             for (ObjectNode r : returns.values()) {
                 for (JsonNode x : r.path("exchangeLineItems").path("nodes")) {
-                    if (variantGid.equals(x.path("variant").path("id").asText()) && !x.path("lineItems").isEmpty()) {
+                    if (variantGid.equals(x.path("variantId").asText()) && !x.path("lineItems").isEmpty()) {
                         return x.path("lineItems").get(0).path("id").asText();
                     }
                 }

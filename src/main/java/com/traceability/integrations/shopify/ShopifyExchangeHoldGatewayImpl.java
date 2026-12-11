@@ -19,6 +19,9 @@ import java.util.Map;
  * Real {@link ShopifyExchangeHoldGateway} (R4). Reads through the normal transport; every write through
  * {@link ShopifyGateway#executeReturnsWriteOnce} (one attempt, classified OK / DEFINITE / ACCESS_DENIED / AMBIGUOUS).
  * Responses are logged as a SHAPE only, like the S5a gateway (never an id, name, note or message we sent).
+ * <p>Every document here is validated against the Admin API 2026-04 schema by ShopifyR4GraphQLSchemaTest (2026-12-11:
+ * {@code ExchangeLineItem} has a scalar {@code variantId}, not a {@code variant} object — selecting
+ * {@code variant { id }} made Shopify refuse the whole returnCreate with {@code undefinedField}).
  */
 @Service
 class ShopifyExchangeHoldGatewayImpl implements ShopifyExchangeHoldGateway {
@@ -28,7 +31,7 @@ class ShopifyExchangeHoldGatewayImpl implements ShopifyExchangeHoldGateway {
     static final String RETURN_CREATE_EXCHANGE = """
             mutation TracedReturnCreateExchange($returnInput: ReturnInput!) {
               returnCreate(returnInput: $returnInput) {
-                return { id name status exchangeLineItems(first: 20) { nodes { id quantity variant { id } } } }
+                return { id name status exchangeLineItems(first: 20) { nodes { id quantity variantId } } }
                 userErrors { field message code }
               }
             }
@@ -50,7 +53,7 @@ class ShopifyExchangeHoldGatewayImpl implements ShopifyExchangeHoldGateway {
                 exchangeLineItems(first: 20) {
                   nodes {
                     id quantity processedQuantity
-                    variant { id }
+                    variantId
                     lineItems { id currentQuantity discountedUnitPriceAfterAllDiscountsSet { shopMoney { amount } } }
                   }
                 }

@@ -2779,6 +2779,14 @@ class ShopifyHttpGateway implements ShopifyGateway {
             if (codes.contains("ACCESS_DENIED") && noData) {
                 return ReturnsWriteResponse.of(ReturnsWriteResponse.Kind.ACCESS_DENIED, null, response, "ACCESS_DENIED");
             }
+            // R4 fix 1 (2026-12-11): the document / its variables failed GraphQL validation, so Shopify never ran it
+            // ("If your query or its variables fail validation, then the mutation doesn't run." — Admin API docs).
+            // Only when there is no data at all and EVERY error carries a validation code; an unknown code stays
+            // AMBIGUOUS.
+            if ((data == null || data.isNull()) && ReturnsWriteResponse.allValidationErrors(errors)) {
+                return ReturnsWriteResponse.of(ReturnsWriteResponse.Kind.DEFINITE, null, response,
+                    "GraphQL validation " + codes);
+            }
             return ReturnsWriteResponse.of(ReturnsWriteResponse.Kind.AMBIGUOUS, null, response,
                 "GraphQL error " + codes);
         }

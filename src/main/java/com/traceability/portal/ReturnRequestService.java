@@ -318,14 +318,17 @@ public class ReturnRequestService {
                 d.put("bostaWaybillToCancel", r.get("bosta_tracking_number"));
             }
         }
-        // Step 5b: live stock of each replacement at render time (VariantStockService).
+        // Step 5b: live stock of each replacement at render time (VariantStockService). R4 fix 1: plus the units this
+        // request holds itself (held from submit) — the same add-back the approve re-check makes, so a held request is
+        // never shown sold out (Approve hidden) for its own commitment.
         if (items.stream().anyMatch(it -> it.get("replacementVariantId") != null)) {
             com.traceability.inventory.VariantStockService stockService = new com.traceability.inventory.VariantStockService(jdbc);
             Map<UUID, com.traceability.inventory.VariantStockService.VariantStock> stock = stockService.computeAll();
+            Map<UUID, Long> own = com.traceability.inventory.VariantStockService.heldByRequest(jdbc, tenantId, id);
             for (Map<String, Object> it : items) {
                 Object rv = it.get("replacementVariantId");
                 if (rv == null) continue;
-                long available = stockService.forVariant(stock, (UUID) rv).available();
+                long available = stockService.forVariant(stock, (UUID) rv).available() + own.getOrDefault((UUID) rv, 0L);
                 it.put("replacementAvailable", available);
                 it.put("replacementInStock", available > 0);
             }

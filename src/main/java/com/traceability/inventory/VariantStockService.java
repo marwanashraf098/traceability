@@ -174,6 +174,27 @@ public class VariantStockService {
         return out;
     }
 
+    /**
+     * R4 fix 1 (2026-12-11) — the units each held request holds itself (request → variant → count), in one query. Every
+     * "is the replacement in stock for THIS request" display adds its own units back, exactly like the approve
+     * re-check ({@code ReturnRequestService.replacementsInStock}); a request is never shown sold out for the stock it
+     * holds itself.
+     */
+    public static Map<UUID, Map<UUID, Long>> heldByRequests(JdbcTemplate jdbc, UUID tenantId) {
+        String sql = HOLD_COMMITTED_SQL
+            .replace("SELECT i.replacement_variant_id AS variant_id, COUNT(*) AS committed",
+                     "SELECT rr.id AS request_id, i.replacement_variant_id AS variant_id, COUNT(*) AS committed")
+            .replace("GROUP BY i.replacement_variant_id", "GROUP BY rr.id, i.replacement_variant_id");
+        if (!sql.contains("AS request_id") || !sql.contains("GROUP BY rr.id")) {
+            throw new IllegalStateException("HOLD_COMMITTED_SQL changed shape");
+        }
+        Map<UUID, Map<UUID, Long>> out = new HashMap<>();
+        jdbc.query(sql, (RowCallbackHandler) rs -> out
+            .computeIfAbsent(rs.getObject("request_id", UUID.class), k -> new HashMap<>())
+            .put(rs.getObject("variant_id", UUID.class), rs.getLong("committed")), tenantId);
+        return out;
+    }
+
     private static final String ON_HAND_SQL = """
         SELECT p.variant_id, COUNT(*) AS on_hand
         FROM pieces p
