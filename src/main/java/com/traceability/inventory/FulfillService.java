@@ -1237,7 +1237,9 @@ public class FulfillService {
      * Idempotent (review of PR #20): a repeat call for an order this hand-over already delivered — a self-pickup order
      * now 'delivered' with its 'handover' ledger transitions recorded, e.g. the worker's retry after the first answer was
      * lost to a dropped connection — returns the number of pieces that hand-over delivered and writes nothing. Every
-     * other status is still 409. The order row is locked so two concurrent calls can't both hand it over.
+     * other status is still 409. The order row is locked so two concurrent calls can't both hand it over. Each hand-over
+     * writes one audit_log row (HANDOVER_AUDIT_ACTION, metadata.pieces) — also when it delivered 0 pieces (an order with
+     * no tracked pieces), so its retry gets 200 with 0 too; hand-overs before that row existed fall back to the ledger.
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public int handover(UUID orderId, UUID actorUserId) {
@@ -1251,6 +1253,14 @@ public class FulfillService {
         if (order == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Order not found");
         String status = (String) order.get("status");
         if ("delivered".equals(status) && Boolean.TRUE.equals(order.get("self"))) {
+            // The hand-over's own record (every hand-over since PR #20 review round 2, 0 pieces included) …
+            List<Integer> recorded = jdbc.queryForList(
+                "SELECT COALESCE((metadata->>'pieces')::int, 0) FROM audit_log " +
+                "WHERE tenant_id = ? AND action = '" + HANDOVER_AUDIT_ACTION + "' AND target_type = 'order' " +
+                "  AND target_id = ? ORDER BY created_at DESC, id DESC LIMIT 1",
+                Integer.class, tenantId, orderId.toString());
+            if (!recorded.isEmpty()) return recorded.get(0);
+            // … else, for a hand-over recorded before that, its ledger events.
             Integer handedOver = jdbc.queryForObject(
                 "SELECT COUNT(DISTINCT piece_id) FROM piece_events " +
                 "WHERE tenant_id = ? AND order_id = ? AND event_type = 'handover' AND to_status = 'delivered'",
@@ -1279,9 +1289,15 @@ public class FulfillService {
         jdbc.update(
             "UPDATE warehouse_orders SET status = 'delivered'::order_status WHERE id = ? AND tenant_id = ?",
             orderId, tenantId);
+        // Recorded even with 0 pieces (an order with no tracked pieces): a retry reads it back (above).
+        auditService.record(actorUserId, HANDOVER_AUDIT_ACTION, "order", orderId.toString(),
+            Map.of("pieces", pieceIds.size()));
 
         return pieceIds.size();
     }
+
+    /** audit_log action of a self-pickup hand-over; metadata.pieces = pieces it delivered (0 allowed). */
+    static final String HANDOVER_AUDIT_ACTION = "self_pickup_handover";
 
     // ── Cancellation ─────────────────────────────────────────────────────────
 
