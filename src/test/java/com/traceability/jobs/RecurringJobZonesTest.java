@@ -90,7 +90,7 @@ class RecurringJobZonesTest {
                 "shopify-webhook-retention", "exception-daily-digest", "onboarding-purge", "analytics-inventory-sync",
                 "billing-renewals-daily", "billing-needs-review-reminder", "billing-trial-reminders",
                 "billing-downgrade-nightly", "billing-card-expiry-notice",
-                "billing-plan-usage-notices");
+                "billing-plan-usage-notices", "tenant-purge-backup-cleanup");
     }
 
     static ZoneOffsetTransition fallBack2026() {
