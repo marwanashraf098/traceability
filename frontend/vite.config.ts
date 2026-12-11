@@ -2,6 +2,11 @@ import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import { resolve } from 'path'
 
+// Tests run in Cairo time whatever the machine's zone: several snapshots (pickPlaces, putAwayLists) render
+// times through the local zone. Set here, before Vitest forks its workers, so every worker inherits it. The
+// browser suite (vitest.browser.config.ts) runs in a real browser and isn't affected.
+if (process.env.VITEST) process.env.TZ = 'Africa/Cairo'
+
 export default defineConfig({
   plugins: [react()],
   build: {
