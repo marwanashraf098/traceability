@@ -4,6 +4,28 @@
 
 ## Current state
 
+**Top-bugs fixes on branch `claude/project-thread-kmyvft` (2026-12-11) — NOT merged, NOT deployed, no prod data touched.**
+- `37fbad6` password reset / sign-in with a mixed-case email: V291 makes the two DEFINER hatches
+  (`auth_lookup_user`, `verify_and_consume_reset_code`) match the exact (trimmed) email first, else the single active
+  user whose lower(email) matches; two such users → no row (never guess). Tests: PasswordResetTest (3 new; fail
+  without V291).
+- `8a2bdce` MagRina's untracked Bosta waybills: `BostaReferenceParser` reads a `CS<digits>-<order name>[-r<n>]`
+  reference (their own system's prefix) as the inner order name; a `-R<n>` suffix keeps today's exchange handling;
+  two fitting orders → not linked. Tests: BostaReferenceParserTest p6, ExchangeReferenceShapesTest s10 (fails without
+  the fix). Not fixed: a still-live, never-moved Shopify-app twin waybill keeps the fulfillment link waiting (D2 rule,
+  by design); past waybills need a backfill (waits for Marawan's go).
+- Allshades one-way transfer skipped whole (ClickUp 123ru7v44dq): NOT changed. The whole-push skip on any inactive
+  Main level is the Part D P2 design; a partial send (send the −N for items with an active level, move the rest to
+  `payload.excluded` reason `main_level_inactive` and out of `piece_ids` so their return adds no +1) needs Marawan's
+  decision first.
+- Shopify review 2.2.2 plan, "Confirm in the code": `/auth/shopify/install` and `/auth/shopify/callback` exist
+  (`ShopifyOAuthController`); toml `embedded = true`, `application_url = https://app.tracedtech.com`, managed install;
+  no admin extensions (no `extensions/`); the reinstall relink lives in the token exchange only
+  (`acquireOrRefreshViaSessionToken`, app_uninstalled rows) — the callback's Path-2 relinks ANY row owned by the shop
+  (a pause too) and a cold install discards its token (`NOT_LINKED`), so both change in a non-embedded build; tokens
+  are expiring offline (`ShopifyStoredToken.of`); admin-side links: `frontend/src/embedded/*` and
+  `MagicLinkService` / `ShopifyOAuthService` (`admin.shopify.com/...?traced_connected=1`).
+
 **Billing go-live 10–11 Dec (2026-12-11) — PROD state.**
 - **Deployed:** main `770d8781`, 11 Dec ~01:55 Cairo. Migrations up to V290.
 - **Prod `.env` billing switches:** `KASHIER_MODE=live`, `KASHIER_SAVE_CARD_ENABLED=false`,
