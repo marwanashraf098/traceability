@@ -549,6 +549,59 @@ class BostaActiveForwardLegRelinkTest {
         assertThat(count("SELECT COUNT(*) FROM shipments WHERE tracking_number IN (?, ?)", undatedTn, olderTn)).isZero();
     }
 
+    /**
+     * PR #20 review round 2, item 1: a stored createdAt that starts like an ISO time but isn't one ("…Tgarbage", or an
+     * impossible date) must not fail the relink for the tenant — that row sorts by its first_seen_at and the others link
+     * exactly as a14. Before the fix the SQL cast threw and no row was tried.
+     */
+    @Test
+    void a15_malformedCreatedAt_sortsByFirstSeen_othersLinkAsBefore() {
+        Shop s = new Shop("AFL15");
+        Order o = s.order("BRK-48415-EG");
+        jdbc.update("UPDATE shipments SET internal_state = 'cancelled' WHERE id = ?", o.shipment());   // the slot is free
+        String printedTn = PackFixtures.nextTracking();
+        String garbageTn = PackFixtures.nextTracking();
+        String badDateTn = PackFixtures.nextTracking();
+        String olderTn = PackFixtures.nextTracking();
+        long printed = storedUnlinked(s, printedTn, o.number(), ShipmentLinkService.REASON_ACTIVE_FORWARD_LEG);
+        long garbage = storedUnlinked(s, garbageTn, o.number(), ShipmentLinkService.REASON_ACTIVE_FORWARD_LEG);
+        long badDate = storedUnlinked(s, badDateTn, o.number(), ShipmentLinkService.REASON_ACTIVE_FORWARD_LEG);
+        long older = storedUnlinked(s, olderTn, o.number(), ShipmentLinkService.REASON_ACTIVE_FORWARD_LEG);
+        Instant now = Instant.now();
+        jdbc.update("UPDATE unlinked_bosta_deliveries SET first_seen_at = now() - INTERVAL '3 hours', " +
+            "raw = jsonb_set(raw, '{createdAt}', to_jsonb(?::text)) WHERE id = ?", now.minusSeconds(60).toString(), printed);
+        jdbc.update("UPDATE unlinked_bosta_deliveries SET first_seen_at = now() - INTERVAL '30 minutes', " +
+            "raw = jsonb_set(raw, '{createdAt}', to_jsonb('2026-12-11Tgarbage'::text)) WHERE id = ?", garbage);
+        jdbc.update("UPDATE unlinked_bosta_deliveries SET first_seen_at = now() - INTERVAL '90 minutes', " +
+            "raw = jsonb_set(raw, '{createdAt}', to_jsonb('2026-13-45T10:00:00Z'::text)) WHERE id = ?", badDate);
+        jdbc.update("UPDATE unlinked_bosta_deliveries SET first_seen_at = now(), " +
+            "raw = jsonb_set(raw, '{createdAt}', to_jsonb(?::text)) WHERE id = ?", now.minusSeconds(2 * 3600).toString(), older);
+
+        List<BostaRelink.Outcome> out = relink.relinkStrandedUnlinked(s.f.tenant, o.id(), "test");
+
+        assertThat(out).extracting(BostaRelink.Outcome::trackingNumber)
+            .as("newest by createdAt; the two malformed rows by first_seen_at (30 min, 90 min ago); the older by createdAt")
+            .containsExactly(printedTn, garbageTn, badDateTn, olderTn);
+        assertThat(out).extracting(BostaRelink.Outcome::outcome)
+            .containsExactly(BostaRelink.LINKED, "refused:active_forward_leg", "refused:active_forward_leg",
+                "refused:active_forward_leg");
+        assertThat(leg(printedTn).get("order_id")).isEqualTo(o.id());
+        assertThat(count("SELECT COUNT(*) FROM shipments WHERE tracking_number IN (?, ?, ?)", garbageTn, badDateTn, olderTn))
+            .isZero();
+    }
+
+    /** The createdAt reader never throws: unreadable → null; offset or UTC-less ISO → the instant. */
+    @Test
+    void a16_bostaCreatedAt_parsesOrNull() {
+        assertThat(BostaRelink.bostaCreatedAt("2026-12-11T10:00:00.000Z")).isEqualTo(Instant.parse("2026-12-11T10:00:00Z"));
+        assertThat(BostaRelink.bostaCreatedAt("2026-12-11T12:00:00+02:00")).isEqualTo(Instant.parse("2026-12-11T10:00:00Z"));
+        assertThat(BostaRelink.bostaCreatedAt("2026-12-11T10:00:00")).isEqualTo(Instant.parse("2026-12-11T10:00:00Z"));
+        assertThat(BostaRelink.bostaCreatedAt("2026-12-11Tgarbage")).isNull();
+        assertThat(BostaRelink.bostaCreatedAt("2026-13-45T10:00:00Z")).isNull();
+        assertThat(BostaRelink.bostaCreatedAt("")).isNull();
+        assertThat(BostaRelink.bostaCreatedAt(null)).isNull();
+    }
+
     // ── a12 / a13 (review of PR #20) ──────────────────────────────────────────
 
     /** The a11 setup up to the deletion: packed order, its Bosta waybill deleted and kept 'created' (KEPT_PIECES_OUT). */
