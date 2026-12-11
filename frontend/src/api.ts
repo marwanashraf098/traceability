@@ -1786,6 +1786,39 @@ export interface InventoryStockVariant {
   /** null at a location other than the main warehouse — nothing there can be picked. */
   available: number | null
   shopifySync: ShopifySyncStatus
+  /** Deleted variants Part B: present (true) only when the variant was deleted in Shopify and still holds pieces. */
+  shopifyDeleted?: true
+}
+
+// ── Deleted variants Part B — move a deleted Shopify variant's pieces to its live twin ──
+
+export interface RemapCandidate {
+  variantId: string
+  title: string
+  sku: string | null
+  /** would_apply | refused */
+  status: string
+  reason: string | null
+  moving: Record<string, number> | null
+}
+
+export interface RemapCandidates {
+  variantId: string
+  productTitle: string
+  title: string
+  shopifyDeleted: boolean
+  candidates: RemapCandidate[]
+}
+
+export function getRemapCandidates(variantId: string) {
+  return request<RemapCandidates>(`/variants/${variantId}/remap-candidates`)
+}
+
+export function remapVariant(variantId: string, toVariantId: string) {
+  return request<unknown>(`/variants/${variantId}/remap`, {
+    method: 'POST',
+    body: JSON.stringify({ toVariantId }),
+  })
 }
 
 export interface InventoryStockProduct {

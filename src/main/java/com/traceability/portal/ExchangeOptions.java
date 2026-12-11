@@ -50,10 +50,12 @@ public class ExchangeOptions {
             "SELECT v.id, v.title, v.raw::text AS raw, p.raw::text AS product_raw " +
             "FROM variants v JOIN products p ON p.id = v.product_id AND p.tenant_id = v.tenant_id " +
             "WHERE v.tenant_id = ? AND v.product_id = (SELECT product_id FROM variants WHERE id = ? AND tenant_id = ?) " +
+            // Part B: a variant deleted in Shopify is never a replacement (the customer's own one stays in the family).
+            "  AND (v.id = ? OR NOT " + com.traceability.catalog.VariantDeletion.deletedSql("v") + ") " +
             "ORDER BY v.title, v.id",
             (rs, i) -> new Variant(rs.getObject("id", UUID.class), rs.getString("title"),
                 values(parse(rs.getString("raw")), rs.getString("title")), parse(rs.getString("product_raw"))),
-            tenantId, variantId, tenantId);
+            tenantId, variantId, tenantId, variantId);
 
         List<Map<String, Object>> axes = axes(family);
         Map<String, Object> out = new LinkedHashMap<>();

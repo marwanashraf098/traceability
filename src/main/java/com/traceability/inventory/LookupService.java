@@ -104,6 +104,7 @@ public class LookupService {
             piece = jdbc.queryForMap(
                 "SELECT p.id, p.barcode, p.short_code, p.status, p.condition, p.created_at AS received_at, " +
                 "       v.id AS variant_id, v.title AS variant_title, v.sku, " +
+                "       v.shopify_deleted_at IS NOT NULL AS variant_shopify_deleted, " +
                 "       pr.title AS product_title, " +
                 "       loc.id AS location_id, loc.name AS location_name, " +
                 "       o.id AS order_id, o.number AS order_number, o.status AS order_status, " +
@@ -257,6 +258,10 @@ public class LookupService {
                                       && PieceLabelReprintService.canReprint(Objects.toString(piece.get("status"), null)));
         result.put("condition",       piece.get("condition"));
         result.put("receivedAt",      piece.get("received_at"));
+        // Part B: the piece's variant was deleted in Shopify — key present only then.
+        if (Boolean.TRUE.equals(piece.get("variant_shopify_deleted")) && variantMap != null) {
+            variantMap.put("shopifyDeleted", true);
+        }
         result.put("variant",         variantMap);
         result.put("currentLocation", locationMap);
         result.put("currentOrder",    orderMap);

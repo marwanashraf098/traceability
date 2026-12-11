@@ -52,13 +52,38 @@ public class VariantRemapService {
         "transferred_out");
 
     static final String REASON = "shopify_variant_replaced";
-    static final String DELETED_EVIDENCE_SQL =
-        "EXISTS (SELECT 1 FROM shopify_inventory_adjustments a WHERE a.tenant_id = ? AND a.variant_id = ? " +
-        "        AND a.error ILIKE '%product was deleted%')";
+    /** Proof the variant is gone from Shopify (four args: tenant, variant, tenant, variant): Shopify refused a write with "product was
+     *  deleted", or Part B's nodes(ids:) read marked it (variants.shopify_deleted_at, catalog.VariantDeletion). */
+    public static final String DELETED_EVIDENCE_SQL =
+        "(EXISTS (SELECT 1 FROM shopify_inventory_adjustments a WHERE a.tenant_id = ? AND a.variant_id = ? " +
+        "        AND a.error ILIKE '%product was deleted%') " +
+        " OR EXISTS (SELECT 1 FROM variants dv WHERE dv.tenant_id = ? AND dv.id = ? AND dv.shopify_deleted_at IS NOT NULL))";
+
+    /**
+     * When the variant was deleted in Shopify, as far as Traced knows (four args: tenant, variant, tenant, variant): the earlier of Part
+     * B's mark and the first "product was deleted" refusal. NULL = unknown.
+     */
+    static final String DELETED_AT_SQL =
+        "SELECT LEAST((SELECT dv.shopify_deleted_at FROM variants dv WHERE dv.tenant_id = ? AND dv.id = ?), " +
+        "             (SELECT min(COALESCE(a.last_attempt_at, a.created_at)) FROM shopify_inventory_adjustments a " +
+        "               WHERE a.tenant_id = ? AND a.variant_id = ? AND a.error ILIKE '%product was deleted%'))";
+
+    /**
+     * A moving piece's own claim that failed only because the variant is gone (approved 2026-12-11, "supersede only"):
+     * {@code failure_class = 'variant_deleted'} or Shopify's "product was deleted" refusal, on the DEAD variant. It never
+     * blocks the remap and is closed {@code superseded_by_repair}, nothing re-sent, whatever its sign — the receipt's
+     * +1 per moving piece already counts the piece on the live variant (re-sending a +1 would count it twice; a −1 was
+     * never counted on the dead variant). Alias {@code a}; one arg: the dead variant id.
+     */
+    static final String REPAIRABLE_PIECE_CLAIM_SQL =
+        "(a.status = 'failed' AND a.variant_id = ? " +
+        " AND (a.failure_class = 'variant_deleted' OR a.error ILIKE '%product was deleted%'))";
 
     public record Pair(UUID deadVariantId, UUID liveVariantId) {}
 
-    public record Receipt(UUID receiptId, int delta, Long deadClaimId) {}
+    /** {@code deadApplied}: the dead variant's receiving claim APPLIED before the variant was deleted (approved
+     *  2026-12-10) — the deletion wiped that +N, so the live twin gets a new claim; the applied claim stays as history. */
+    public record Receipt(UUID receiptId, int delta, Long deadClaimId, boolean deadApplied) {}
 
     public record TwinRead(String inventoryItemGid, boolean stocked, Boolean active, Integer onHand, Integer available,
                            Integer committed, Integer damaged, String error) {}
@@ -189,13 +214,18 @@ public class VariantRemapService {
         String title = (String) d.get("title");
         Plan base = new Plan(pair, title, null, Map.of(), Map.of(), List.of(), List.of(), null, null, null);
         if (!Objects.equals(d.get("product_id"), l.get("product_id"))) return base.refuse("not_same_product");
-        for (String k : List.of("title", "option1", "option2", "option3")) {
-            if (!Objects.equals(d.get(k), l.get(k))) return base.refuse("not_same_title_or_options");
+        if (!Objects.equals(d.get("title"), l.get("title"))) return base.refuse("not_same_title_or_options");
+        // Options are compared only when both variants have them (approved 2026-12-10: a GraphQL-imported raw leaves
+        // option1..3 NULL — hs-sparkle Rove); title + same product + proven deleted stay mandatory.
+        for (String k : List.of("option1", "option2", "option3")) {
+            if (d.get(k) != null && l.get(k) != null && !Objects.equals(d.get(k), l.get(k))) {
+                return base.refuse("not_same_title_or_options");
+            }
         }
-        if (!Boolean.TRUE.equals(jdbc.queryForObject("SELECT " + DELETED_EVIDENCE_SQL, Boolean.class, tenantId, dead))) {
+        if (!Boolean.TRUE.equals(jdbc.queryForObject("SELECT " + DELETED_EVIDENCE_SQL, Boolean.class, tenantId, dead, tenantId, dead))) {
             return base.refuse("dead_not_proven_deleted");
         }
-        if (Boolean.TRUE.equals(jdbc.queryForObject("SELECT " + DELETED_EVIDENCE_SQL, Boolean.class, tenantId, live))) {
+        if (Boolean.TRUE.equals(jdbc.queryForObject("SELECT " + DELETED_EVIDENCE_SQL, Boolean.class, tenantId, live, tenantId, live))) {
             return base.refuse("live_also_deleted");
         }
         if (Boolean.TRUE.equals(jdbc.queryForObject(
@@ -248,32 +278,56 @@ public class VariantRemapService {
                 Boolean.class, tenantId, idArr))) {
             return withPieces.refuse("away_piece_departure_reached_shopify");
         }
-        // No open Shopify claim on any moving piece (it would be sent against the dead item, or re-queued by an arrival).
+        // No open Shopify claim on any moving piece (it would be sent against the dead item, or re-queued by an arrival)
+        // — except one that failed only because the variant is gone: superseded in apply, never a blocker.
         if (Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT EXISTS (SELECT 1 FROM shopify_inventory_adjustments a WHERE a.tenant_id = ? " +
                 "  AND split_part(a.trigger_id, ':', 1) = ANY(?) AND a.trigger_type <> 'receiving_session' " +
                 "  AND (a.status IN ('queued', 'pending', 'failed', 'failed_ambiguous') " +
-                "       OR (a.status = 'skipped' AND a.skip_reason IN " + ArrivalRevisit.REVISIT_REASONS_SQL + ")))",
-                Boolean.class, tenantId, idArr))) {
+                "       OR (a.status = 'skipped' AND a.skip_reason IN " + ArrivalRevisit.REVISIT_REASONS_SQL + ")) " +
+                "  AND NOT " + REPAIRABLE_PIECE_CLAIM_SQL + ")",
+                Boolean.class, tenantId, idArr, dead))) {
             return withPieces.refuse("piece_shopify_claim_open");
         }
 
+        java.time.OffsetDateTime deletedAt = jdbc.queryForObject(DELETED_AT_SQL, java.time.OffsetDateTime.class,
+            tenantId, dead, tenantId, dead);
         List<Receipt> receipts = new ArrayList<>();
         for (Map.Entry<UUID, Integer> e : byReceipt.entrySet()) {
             String rid = e.getKey().toString();
-            Long deadClaim = jdbc.query(
-                "SELECT id FROM shopify_inventory_adjustments WHERE tenant_id = ? AND trigger_type = 'receiving_session' " +
-                "  AND trigger_id = ? AND variant_id = ? AND location_id = ? AND status = 'failed' " +
-                "  AND failure_class = 'never_sent'",
-                rs -> rs.next() ? rs.getLong(1) : null, tenantId, rid, dead, main.id());
-            if (deadClaim == null) return withPieces.refuse("receipt_" + rid + "_dead_claim_not_never_sent");
+            List<Map<String, Object>> deadClaims = jdbc.queryForList(
+                "SELECT id, status, failure_class, applied_at FROM shopify_inventory_adjustments " +
+                "WHERE tenant_id = ? AND trigger_type = 'receiving_session' " +
+                "  AND trigger_id = ? AND variant_id = ? AND location_id = ?",
+                tenantId, rid, dead, main.id());
+            if (deadClaims.isEmpty()) return withPieces.refuse("receipt_" + rid + "_dead_claim_not_never_sent");
+            Map<String, Object> dc = deadClaims.get(0);
+            Long deadClaim = ((Number) dc.get("id")).longValue();
+            boolean deadApplied;
+            if ("failed".equals(dc.get("status"))
+                    && ("never_sent".equals(dc.get("failure_class")) || "variant_deleted".equals(dc.get("failure_class")))) {
+                deadApplied = false;
+            } else if ("applied".equals(dc.get("status"))) {
+                // Approved 2026-12-10: an increment applied to the dead variant BEFORE its deletion was wiped with it.
+                // Deletion time unknown, or applied at/after it → refused (never guessed).
+                Object at = dc.get("applied_at");
+                if (deletedAt == null) return withPieces.refuse("receipt_" + rid + "_deletion_time_unknown");
+                java.time.Instant applied = at instanceof java.sql.Timestamp ts ? ts.toInstant()
+                    : at instanceof java.time.OffsetDateTime o ? o.toInstant() : null;
+                if (applied == null || !applied.isBefore(deletedAt.toInstant())) {
+                    return withPieces.refuse("receipt_" + rid + "_applied_after_deletion");
+                }
+                deadApplied = true;
+            } else {
+                return withPieces.refuse("receipt_" + rid + "_dead_claim_not_never_sent");
+            }
             if (Boolean.TRUE.equals(jdbc.queryForObject(
                     "SELECT EXISTS (SELECT 1 FROM shopify_inventory_adjustments WHERE tenant_id = ? " +
                     "  AND trigger_type = 'receiving_session' AND trigger_id = ? AND variant_id = ? AND location_id = ?)",
                     Boolean.class, tenantId, rid, live, main.id()))) {
                 return withPieces.refuse("receipt_" + rid + "_twin_claim_exists");
             }
-            receipts.add(new Receipt(e.getKey(), e.getValue(), deadClaim));
+            receipts.add(new Receipt(e.getKey(), e.getValue(), deadClaim, deadApplied));
         }
         return new Plan(pair, title, null, moving, staying, ids, receipts, null, null, null);
     }
@@ -290,12 +344,22 @@ public class VariantRemapService {
                 s.setRollbackOnly();
                 return "changed_since_plan";
             }
+            // The moving pieces' own claims that failed only because the variant is gone → closed, nothing re-sent.
+            List<Long> pieceClaims = jdbc.queryForList(
+                "UPDATE shopify_inventory_adjustments a SET status = 'superseded_by_repair', superseded_at = now(), " +
+                "  next_attempt_at = NULL, payload = COALESCE(a.payload, '{}'::jsonb) || jsonb_build_object(" +
+                "    'superseded_by_repair', jsonb_build_object('reason', ?::text, 'to_variant', ?::text)) " +
+                "WHERE a.tenant_id = ? AND split_part(a.trigger_id, ':', 1) = ANY(?) " +
+                "  AND a.trigger_type <> 'receiving_session' AND " + REPAIRABLE_PIECE_CLAIM_SQL + " RETURNING a.id",
+                Long.class, REASON, pair.liveVariantId().toString(), tenantId,
+                plan.pieceIds().toArray(new String[0]), pair.deadVariantId());
             for (String pieceId : plan.pieceIds()) {
                 ledger.remapVariant(pieceId, pair.deadVariantId(), pair.liveVariantId(), REASON, actorUserId);
             }
             if (!moveTransferLines(tenantId, pair)) { s.setRollbackOnly(); return "transfer_line_changed"; }
             for (Receipt r : plan.receipts()) {
-                int superseded = jdbc.update(
+                // An applied dead claim (wiped by the deletion) stays as it is — history; only the twin claim is new.
+                int superseded = r.deadApplied() ? 1 : jdbc.update(
                     "UPDATE shopify_inventory_adjustments SET status = 'superseded_by_repair', superseded_at = now(), " +
                     "  next_attempt_at = NULL, payload = COALESCE(payload, '{}'::jsonb) || jsonb_build_object(" +
                     "    'superseded_by_repair', jsonb_build_object('reason', ?::text, 'to_variant', ?::text)) " +
@@ -314,7 +378,8 @@ public class VariantRemapService {
             meta.put("pieces", plan.pieceIds().size());
             meta.put("moving", plan.moving());
             meta.put("receipts", plan.receipts().stream().map(r -> Map.of("receipt", r.receiptId().toString(),
-                "delta", r.delta(), "superseded_claim", r.deadClaimId())).toList());
+                "delta", r.delta(), r.deadApplied() ? "wiped_applied_claim" : "superseded_claim", r.deadClaimId())).toList());
+            meta.put("superseded_piece_claims", pieceClaims);
             meta.put("twin_target_before", plan.twinTarget());
             meta.put("twin_on_hand_compared", plan.twinCompared());
             audit.record(actorUserId, "variant_remap", "variant", pair.liveVariantId().toString(), meta);

@@ -319,6 +319,8 @@ public class LabelRunService {
         Integer known = jdbc.queryForObject("SELECT count(*)::int FROM variants WHERE tenant_id = ? AND id = ANY(?::uuid[])",
             Integer.class, tenantId, seen.toArray(new UUID[0]));
         if (known == null || known != seen.size()) throw LabelCodeException.unknownVariant();
+        // Part B: no factory labels for a variant deleted in Shopify.
+        com.traceability.catalog.VariantDeletion.requireNotDeleted(jdbc, tenantId, seen);
 
         UUID runId = jdbc.queryForObject(
             "INSERT INTO label_runs (tenant_id, factory_name, reference, created_by) VALUES (?, ?, ?, ?) RETURNING id",
@@ -353,6 +355,9 @@ public class LabelRunService {
             (rs, i) -> new LabelCodeService.FactoryLine(rs.getObject("id", UUID.class), rs.getObject("variant_id", UUID.class),
                 rs.getInt("missing"), false),
             runId, tenantId);
+        // Part B: a line whose variant was deleted in Shopify since the run was made — nothing is printed.
+        com.traceability.catalog.VariantDeletion.requireNotDeleted(jdbc, tenantId,
+            missing.stream().filter(l -> l.count() > 0).map(LabelCodeService.FactoryLine::variantId).toList());
         Integer batches = jdbc.queryForObject(
             "SELECT count(*)::int FROM label_code_batches WHERE run_id = ? AND tenant_id = ?", Integer.class, runId, tenantId);
         int batchNo = batches == null ? 0 : batches;

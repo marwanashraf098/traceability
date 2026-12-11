@@ -433,7 +433,7 @@ class ShopifyNativeReturnsMirrorTest {
         String fo = gid("FulfillmentOrder");
         when(shopifyGateway.fetchGrantedScopes(eq(s.domain), anyString())).thenReturn(NEW_SCOPES);
         when(shopifyGateway.listWebhookSubscriptions(anyString(), anyString())).thenReturn(subscriptions(
-            "orders/create", "orders/updated", "orders/cancelled", "products/create", "products/update",
+            "orders/create", "orders/updated", "orders/cancelled", "products/create", "products/update", "products/delete",
             "inventory_items/update", "inventory_levels/update", "app/uninstalled", "app/scopes_update"));
 
         ObjectNode payload = mapper.createObjectNode();
@@ -507,7 +507,7 @@ class ShopifyNativeReturnsMirrorTest {
         jdbc.update("UPDATE stores SET webhook_topics_version = 1 WHERE id = ?", s.f.store);
         when(shopifyGateway.fetchGrantedScopes(anyString(), anyString())).thenReturn(null);   // live read fails → stored
         when(shopifyGateway.listWebhookSubscriptions(anyString(), anyString())).thenReturn(subscriptions(
-            "orders/create", "orders/updated", "orders/cancelled", "products/create", "products/update",
+            "orders/create", "orders/updated", "orders/cancelled", "products/create", "products/update", "products/delete",
             "inventory_items/update", "inventory_levels/update", "app/uninstalled"));
 
         RegisterShopifyWebhooksJob.TopicsOutcome out = register.addMissingTopics(s.f.store, s.f.tenant);
@@ -521,7 +521,7 @@ class ShopifyNativeReturnsMirrorTest {
         reset(shopifyGateway);
         s.grant();
         when(shopifyGateway.listWebhookSubscriptions(anyString(), anyString())).thenReturn(subscriptions(
-            "orders/create", "orders/updated", "orders/cancelled", "products/create", "products/update",
+            "orders/create", "orders/updated", "orders/cancelled", "products/create", "products/update", "products/delete",
             "inventory_items/update", "inventory_levels/update", "app/uninstalled", "app/scopes_update"));
         out = register.addMissingTopics(s.f.store, s.f.tenant);
         assertThat(out.added()).hasSize(16);

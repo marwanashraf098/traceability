@@ -138,6 +138,8 @@ public class ReceivingService {
     public UUID addLine(UUID sessionId, UUID variantId, int quantity, String returnSource) {
         UUID tenantId = TenantContext.require();
         requireOpenWithLines(sessionId, tenantId);
+        // Part B: never onto a variant deleted in Shopify (its stock could never sync).
+        com.traceability.catalog.VariantDeletion.requireNotDeleted(jdbc, tenantId, List.of(variantId));
         UUID orderId = null;
         if (returnSource != null && !returnSource.isBlank()) {
             ReturnSource src = resolveReturnSource(tenantId, returnSource);
@@ -365,6 +367,9 @@ public class ReceivingService {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
                 "Session has no lines — add items before finalizing");
         }
+        // Part B: a line onto a variant deleted in Shopify since it was added — the receipt stays open.
+        com.traceability.catalog.VariantDeletion.requireNotDeleted(jdbc, tenantId,
+            lines.stream().map(l -> (UUID) l.get("variant_id")).toList());
 
         // Kashier S6b — the piece limit, before any piece is created: the tenant's piece-limit lock (held to commit, so
         // two finalizes count one after the other) + the live count. Past the limit → 409 PIECE_LIMIT_REACHED and the
@@ -579,6 +584,7 @@ public class ReceivingService {
             "FROM variants v " +
             "JOIN products p ON p.id = v.product_id " +
             "WHERE v.tenant_id = ? AND p.status = 'active' " +
+            "  AND NOT " + com.traceability.catalog.VariantDeletion.hiddenSql("v") + " " +
             "  AND (LOWER(v.sku) LIKE ? OR LOWER(v.title) LIKE ? OR LOWER(p.title) LIKE ?) " +
             "ORDER BY v.sku NULLS LAST, v.title " +
             "LIMIT 20",

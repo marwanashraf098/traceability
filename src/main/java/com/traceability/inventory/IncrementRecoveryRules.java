@@ -46,9 +46,16 @@ public final class IncrementRecoveryRules {
         "                   WHEN 3 THEN now() + interval '24 hours' " +
         "                   ELSE NULL END";
 
-    /** Failed, non-legacy increment claims (alias sia). */
+    /**
+     * Deleted variants, Part B (V293): a failed claim on a variant confirmed deleted in Shopify (catalog.VariantDeletion)
+     * — never retried, never in the generic increment / void-hold alerts; shopify_variant_deleted names it (alias sia).
+     */
+    public static final String NOT_VARIANT_DELETED_SQL = "sia.failure_class IS DISTINCT FROM 'variant_deleted'";
+
+    /** Failed, non-legacy increment claims (alias sia) — not those on a variant deleted in Shopify. */
     public static final String FAILED_LIVE_SQL =
-        "sia.status = 'failed' AND NOT sia.legacy AND sia.trigger_type IN " + INCREMENT_TRIGGERS_SQL;
+        "sia.status = 'failed' AND NOT sia.legacy AND sia.trigger_type IN " + INCREMENT_TRIGGERS_SQL +
+        " AND " + NOT_VARIANT_DELETED_SQL;
 
     /** The payload key a recovery check that came back without replaying a success sets (P1, 2026-11-08). */
     public static final String PROBE_STALE_KEY = "probeStale";
@@ -88,7 +95,8 @@ public final class IncrementRecoveryRules {
 
     /** Legacy backlog (failed before V121). */
     public static final String LEGACY_SQL =
-        "sia.status = 'failed' AND sia.legacy AND sia.trigger_type IN " + INCREMENT_TRIGGERS_SQL;
+        "sia.status = 'failed' AND sia.legacy AND sia.trigger_type IN " + INCREMENT_TRIGGERS_SQL +
+        " AND " + NOT_VARIANT_DELETED_SQL;
 
     public enum SetupProblem {
         NO_STORE("Connect your Shopify store", "اربط متجر Shopify"),

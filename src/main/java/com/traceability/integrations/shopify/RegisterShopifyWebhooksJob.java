@@ -40,8 +40,9 @@ public class RegisterShopifyWebhooksJob {
      *     app/scopes_update. The returns / fulfillment-order topics need their scope (ShopifyReturnsScopes) — a store
      *     that hasn't approved it yet gets them DEFERRED (not attempted, not a failure); app/scopes_update adds them
      *     once it does.
+     * 3 = deleted variants Part B: products/delete (every variant of the product is checked by nodes(ids:)).
      */
-    public static final int TOPICS_VERSION = 2;
+    public static final int TOPICS_VERSION = 3;
 
     static final List<String> TOPICS = List.of(
         "orders/create",
@@ -49,6 +50,8 @@ public class RegisterShopifyWebhooksJob {
         "orders/cancelled",
         "products/create",
         "products/update",
+        // Deleted variants Part B (2026-12-10): the handler checks the product's variants (catalog.VariantDeletion).
+        "products/delete",
         // Analytics slice 10: Shopify cost + stock, READ columns only (needs read_inventory, implied by write_inventory)
         "inventory_items/update",
         "inventory_levels/update",

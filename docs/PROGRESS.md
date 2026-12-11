@@ -4,6 +4,32 @@
 
 ## Current state
 
+**Deleted Shopify variants Part B (2026-12-11; V293 — V291 is R4's exchange hold, V292 A4a's purge; branch `feat/deleted-variants-part-b`, PR #21,
+merged to main 2026-12-12 (fast-forward), AWAITING DEPLOY — prod is at V292).** `variants.shopify_deleted_at / _source / _checked_at` (V293; failure_class gains `variant_deleted`).
+`catalog.VariantDeletion` is THE rule: a variant is marked ONLY after a GraphQL `nodes(ids:)` read returns null
+(`ShopifyGateway.missingVariantNodes`, read-only), and cleared when the node comes back. Candidates from products/update
+(variants missing from the payload), products/delete (new topic, TOPICS_VERSION 3), the catalog import, the "product was
+deleted" push errors (`VariantDeletionSweepJob`, :25 UTC, re-check after 24 h) and the one-off backfill
+(`POST /api/v1/ops/variant-deletion/backfill {tenantId?, apply}`, X-Ops-Secret, dry run by default — marks metadata only).
+Hide rule `VariantDeletion.hiddenSql` (deleted AND no piece in custody): /catalog, stock list, receiving / stock-take
+search; bazar setup and portal ExchangeOptions / ExchangeCatalogue never offer a deleted variant at all. Key
+`shopifyDeleted: true` only when set (catalog, stock list, Lookup's variant). 409 `VARIANT_DELETED_IN_SHOPIFY` (EN + AR):
+receiving line + finalize, factory label run create / print, tag labels; transfer / bazar send-out scan, count and
+receipt sends refuse with the same code; scanning existing pieces elsewhere unchanged. Failed definite claims on a marked
+variant → `variant_deleted`: no retry, out of inventory_increment_sync_failed / void_hold_sync_failed; alert
+`shopify_variant_deleted` (MEDIUM, condition-only, one per marked variant with pieces in custody, link
+`/inventory?remap=<id>`). In-app fix: `GET /variants/{id}/remap-candidates` (dry run per twin) and
+`POST /variants/{id}/remap {toVariantId}` (owner / manager) → VariantRemapService, Stock tab badge "Deleted in Shopify" +
+"Move pieces" dialog. **Remap rule changes (approved 2026-12-10):** options compared only when both variants have them
+(Rove); a dead receipt claim APPLIED before the deletion (deletion = LEAST(shopify_deleted_at, first "was deleted"
+refusal)) gets a new claim on the live twin, the applied one stays as history (Burgundy); applied at/after → refused;
+proof of deletion now also accepts the Part B mark. A moving piece's OWN claim that failed only because the variant is gone (`variant_deleted` or "product was
+deleted", either sign) no longer blocks: it is closed `superseded_by_repair`, nothing re-sent — the receipt's +1 per moving
+piece already counts it on the live variant (approved 2026-12-11, "supersede only"); any other open / failed piece claim
+still refuses. Help text for `transfer_stock_not_removed` now matches #19 (write stores: don't edit Shopify by hand). Tests `DeletedVariantsHttpAppUserTest` (14, whole app as app_user,
+revert-checked). Next: deploy, run the backfill dry run per tenant, then hs-sparkle once the merchant CANCELS stock take
+da67ad17 (don't finalize, don't touch it).
+
 **Yearly everywhere + hosted upgrades (2026-12-11; NO migration; merged to main ff204ba3, DEPLOYED 11 Dec 20:40).**
 Live-tested on tenant A: Plus→Pro, 200 EGP on the hosted page, settled by the reconcile path at 20:50 (Kashier sent no
 webhook); renewal date unchanged. Contents:

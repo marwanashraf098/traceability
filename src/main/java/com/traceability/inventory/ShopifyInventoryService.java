@@ -840,7 +840,8 @@ public class ShopifyInventoryService {
                 "    last_attempt_at = now() " +
                 "WHERE sia.id = ? AND sia.tenant_id = ? AND sia.trigger_type IN " + PieceShopifyRules.PIECE_TRIGGERS_SQL +
                 "  AND " + PieceShopifyRules.LIVE_SQL +
-                "  AND (sia.status = 'queued' OR (sia.status = 'failed' AND (sia.attempt_count < ? OR ?))) " +
+                "  AND (sia.status = 'queued' OR (sia.status = 'failed' AND (sia.attempt_count < ? OR ?) " +
+                "       AND sia.failure_class IS DISTINCT FROM 'variant_deleted')) " +
                 "RETURNING trigger_type, trigger_id, variant_id, location_id, attempt_count",
                 claimId, tenantId, PieceShopifyRules.MAX_ATTEMPTS, manual);
             return rows.isEmpty() ? null : rows.get(0);
@@ -978,6 +979,26 @@ public class ShopifyInventoryService {
                  skipReason, claimId);
     }
 
+    /** markIncrementResult's UPDATE arguments, in placeholder order (the failure class is bound twice, or three
+     *  times when a next attempt is computed). */
+    private static Object[] incrementResultArgs(String status, String error, String itemId, String locId, String cls,
+                                                boolean nextAttempt, String sentKey, Integer sentBaseline, UUID tenantId,
+                                                String triggerType, String triggerId, UUID variantId, UUID locationId) {
+        List<Object> a = new java.util.ArrayList<>(java.util.Arrays.asList(status, error, itemId, locId, cls, cls));
+        a.addAll(java.util.Arrays.asList(sentKey, sentBaseline, sentKey, sentKey, sentKey));
+        if (nextAttempt) a.add(cls);
+        a.addAll(java.util.Arrays.asList(status, tenantId, triggerType, triggerId, variantId, locationId));
+        return a.toArray();
+    }
+
+    /**
+     * Deleted variants, Part B: a definite failure (never_sent / rejected) on a variant confirmed deleted in Shopify is
+     * recorded as 'variant_deleted' — never retried, raises only shopify_variant_deleted (catalog.VariantDeletion).
+     * SQL over the row being updated (shopify_inventory_adjustments, unaliased).
+     */
+    static final String ON_DELETED_VARIANT_SQL =
+        "EXISTS (SELECT 1 FROM variants dv WHERE dv.id = shopify_inventory_adjustments.variant_id AND dv.tenant_id = shopify_inventory_adjustments.tenant_id AND dv.shopify_deleted_at IS NOT NULL)";
+
     private void markPieceResult(UUID tenantId, long claimId, String status, String error, String failureClass,
                                  String shopifyInventoryItemId, String shopifyLocationId) {
         if (!"applied".equals(status) && ShopifyLocationState.fromError(error) != null) {
@@ -986,12 +1007,14 @@ public class ShopifyInventoryService {
                 UUID.class, claimId, tenantId), error));
         }
         Integer n = tx.execute(st -> jdbc.update(
-            "UPDATE shopify_inventory_adjustments SET status = ?, error = ?, failure_class = ?, " +
+            "UPDATE shopify_inventory_adjustments SET status = ?, error = ?, " +
+            "    failure_class = CASE WHEN ?::text = 'failed' AND ?::text IN ('never_sent', 'rejected') AND " + ON_DELETED_VARIANT_SQL +
+            "                         THEN 'variant_deleted' ELSE ?::text END, " +
             "    shopify_inventory_item_id = COALESCE(?, shopify_inventory_item_id), " +
             "    shopify_location_id = COALESCE(?, shopify_location_id), " +
             "    applied_at = CASE WHEN ? = 'applied' THEN now() ELSE applied_at END " +
             "WHERE id = ? AND tenant_id = ? AND (status = 'pending' OR ? = 'applied')",
-            status, error, failureClass, shopifyInventoryItemId, shopifyLocationId, status,
+            status, error, status, failureClass, failureClass, shopifyInventoryItemId, shopifyLocationId, status,
             claimId, tenantId, status));
         if (!"applied".equals(status)) {
             log.warn("Shopify piece sync recorded as {}: claim={} error={}", status, claimId, error);
@@ -2008,24 +2031,26 @@ public class ShopifyInventoryService {
                 "  status = ?, error = ?, " +
                 "  shopify_inventory_item_id = COALESCE(?, shopify_inventory_item_id), " +
                 "  shopify_location_id = COALESCE(?, shopify_location_id), " +
-                "  failure_class = ?, " +
+                "  failure_class = CASE WHEN ?::text IN ('never_sent', 'rejected') AND " + ON_DELETED_VARIANT_SQL +
+                "                       THEN 'variant_deleted' ELSE ?::text END, " +
                 "  change_from_quantity = CASE WHEN ?::text IS NOT NULL THEN ?::int ELSE change_from_quantity END, " +
                 "  sent_key_first_at = CASE WHEN ?::text IS NOT NULL AND ?::text IS DISTINCT FROM sent_idempotency_key " +
                 "                           THEN now() ELSE sent_key_first_at END, " +
                 "  sent_idempotency_key = COALESCE(?::text, sent_idempotency_key), " +
                 "  first_attempt_at = COALESCE(first_attempt_at, now()), " +
                 "  last_attempt_at = now(), " +
-                "  next_attempt_at = " + (failed && !markProbeStale ? IncrementRecoveryRules.NEXT_ATTEMPT_AFTER_FAILURE_SQL : "NULL") + ", " +
+                "  next_attempt_at = " + (failed && !markProbeStale
+                    ? "CASE WHEN ?::text IN ('never_sent', 'rejected') AND " + ON_DELETED_VARIANT_SQL + " THEN NULL ELSE "
+                      + IncrementRecoveryRules.NEXT_ATTEMPT_AFTER_FAILURE_SQL + " END" : "NULL") + ", " +
                 (markProbeStale ? "  payload = COALESCE(payload, '{}'::jsonb) || jsonb_build_object('" +
                     IncrementRecoveryRules.PROBE_STALE_KEY + "', true), " : "") +
                 "  attempt_count = attempt_count + 1, " +
                 "  applied_at = CASE WHEN ? = 'applied' THEN now() ELSE applied_at END " +
                 "WHERE tenant_id = ? AND trigger_type = ? AND trigger_id = ? " +
                 "  AND variant_id = ? AND location_id = ?",
-                status, error, shopifyInventoryItemId, shopifyLocationId,
-                failed && failureClass != null ? failureClass.db() : null,
-                sentKey, sentBaseline, sentKey, sentKey, sentKey, status,
-                tenantId, triggerType, triggerId, variantId, locationId) > 0;
+                incrementResultArgs(status, error, shopifyInventoryItemId, shopifyLocationId,
+                    failed && failureClass != null ? failureClass.db() : null, failed && !markProbeStale,
+                    sentKey, sentBaseline, tenantId, triggerType, triggerId, variantId, locationId)) > 0;
             // Drift fix (2026-10-30): this receipt's units are in Shopify's count now — the departures skipped while
             // they weren't (and still away) are owed. Flipped to 'queued' in THIS transaction (ArrivalRevisit).
             if (updated && "applied".equals(status) && "receiving_session".equals(triggerType)) {
