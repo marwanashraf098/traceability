@@ -609,6 +609,14 @@ public class ShopifyOAuthService {
 
     // ---- private: DB helpers ------------------------------------------
 
+    /**
+     * The tenant that holds {@code shopDomain} (any status, disconnected included), or null — the App URL entry
+     * decision ({@link ShopifyAppEntryService}) reads it. Hatch #2, no TenantContext needed.
+     */
+    public UUID ownerOfShop(String shopDomain) {
+        return resolveShopOwner(shopDomain);
+    }
+
     /** Calls DEFINER function — no TenantContext required; GUC is irrelevant to it. */
     private UUID resolveShopOwner(String shopDomain) {
         try {

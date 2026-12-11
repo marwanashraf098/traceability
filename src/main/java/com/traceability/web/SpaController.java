@@ -1,5 +1,6 @@
 package com.traceability.web;
 
+import com.traceability.integrations.shopify.ShopifyAppEntryService;
 import com.traceability.integrations.shopify.ShopifyOAuthService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -60,9 +61,11 @@ public class SpaController {
     private static final String SHOP_DOMAIN_PATTERN = "[a-zA-Z0-9][a-zA-Z0-9-]*\\.myshopify\\.com";
 
     private final ShopifyOAuthService oauthService;
+    private final ShopifyAppEntryService entryService;
 
-    public SpaController(ShopifyOAuthService oauthService) {
+    public SpaController(ShopifyOAuthService oauthService, ShopifyAppEntryService entryService) {
         this.oauthService = oauthService;
+        this.entryService = entryService;
     }
 
     // Root route — three distinct cases, distinguished by which Shopify params are present.
@@ -101,6 +104,26 @@ public class SpaController {
             @RequestParam(name = "shop",  required = false) String shop,
             HttpServletRequest request,
             HttpServletResponse response) throws IOException {
+
+        // 0. NON-EMBEDDED APP URL HIT (Shopify review 2.2.2) — shop + hmac, NO embedded parameter: Shopify sends
+        //    the merchant here after an install and on every open from the admin sidebar once the app is
+        //    non-embedded (shopify.app.toml embedded = false). ShopifyAppEntryService decides: start OAuth, open
+        //    Traced, or the landing page. Checked before the host branch because a non-embedded open may carry
+        //    host too. A request WITH embedded (the embedded app, kept for rollback) never reaches this branch.
+        if (shop != null && request.getParameter("hmac") != null && request.getParameter("embedded") == null) {
+            ShopifyAppEntryService.Decision decision = entryService.decide(firstValues(request.getParameterMap()));
+            if (decision == ShopifyAppEntryService.Decision.OPEN_APP) {
+                log.debug("[SPA-ROOT] non-embedded open shop={} → the app", shop);
+                return "redirect:" + oauthService.getAppUrl() + "/";
+            }
+            if (decision == ShopifyAppEntryService.Decision.LANDING) {
+                log.debug("[SPA-ROOT] non-embedded open shop={} → landing (unverified)", shop);
+                return "forward:/index.html";
+            }
+            String qs = paramsToQueryString(request.getParameterMap());
+            log.debug("[SPA-ROOT] non-embedded open shop={} → OAuth", shop);
+            return "redirect:/auth/shopify/install" + (qs.isEmpty() ? "" : "?" + qs);
+        }
 
         if (host != null) {
             if ("POST".equalsIgnoreCase(request.getMethod())) {
@@ -171,6 +194,12 @@ public class SpaController {
     })
     public String spa() {
         return "forward:/index.html";
+    }
+
+    private static Map<String, String> firstValues(Map<String, String[]> params) {
+        Map<String, String> out = new java.util.LinkedHashMap<>();
+        params.forEach((k, v) -> { if (v != null && v.length > 0) out.put(k, v[0]); });
+        return out;
     }
 
     // Rebuilds a query string from the full parameter map (URL params + POST form body).

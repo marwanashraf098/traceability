@@ -2,7 +2,9 @@ package com.traceability;
 
 import com.traceability.identity.JwtService;
 import com.traceability.identity.SecurityConfig;
+import com.traceability.integrations.shopify.ShopifyAppEntryService;
 import com.traceability.integrations.shopify.ShopifyOAuthService;
+import org.junit.jupiter.api.BeforeEach;
 import com.traceability.web.SpaController;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -15,7 +17,10 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.hamcrest.Matchers.containsString;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -38,6 +43,51 @@ class SpaRoutingTest {
     @MockBean JwtService          jwtService;
     @MockBean JdbcTemplate        jdbcTemplate;   // required by SecurityConfig.filterChain()
     @MockBean ShopifyOAuthService oauthService;   // SpaController's Fix-2.3.3 breakout dependency
+    @MockBean ShopifyAppEntryService entryService; // 2.2.2 non-embedded App URL decision
+
+    @BeforeEach
+    void entryStartsTheFlowByDefault() {
+        // A signed App URL hit with no embedded parameter is decided by ShopifyAppEntryService; the install
+        // tests below use a fake hmac, so the decision is stubbed (its real rules: ShopifyAppEntryHttpAppUserTest).
+        when(entryService.decide(any())).thenReturn(ShopifyAppEntryService.Decision.START_FLOW);
+        when(oauthService.getAppUrl()).thenReturn("https://app.example.test");
+    }
+
+    /** 2.2.2: the entry decision OPEN_APP sends the merchant to the app itself. */
+    @Test
+    void nonEmbeddedOpenApp_redirectsToTheApp() throws Exception {
+        when(entryService.decide(any())).thenReturn(ShopifyAppEntryService.Decision.OPEN_APP);
+        mvc.perform(get("/?shop=test.myshopify.com&hmac=abc&timestamp=123"))
+           .andExpect(status().is3xxRedirection())
+           .andExpect(redirectedUrl("https://app.example.test/"));
+    }
+
+    /** 2.2.2: an unverifiable signed hit gets the landing page, nothing echoed, no OAuth. */
+    @Test
+    void nonEmbeddedLanding_forwardsToIndex() throws Exception {
+        when(entryService.decide(any())).thenReturn(ShopifyAppEntryService.Decision.LANDING);
+        mvc.perform(get("/?shop=test.myshopify.com&hmac=abc&timestamp=123"))
+           .andExpect(status().isOk())
+           .andExpect(forwardedUrl("/index.html"));
+    }
+
+    /** 2.2.2: a non-embedded open may carry host — it is decided by the entry rule, not served embedded.html. */
+    @Test
+    void nonEmbeddedOpenWithHost_isDecidedNotEmbedded() throws Exception {
+        when(entryService.decide(any())).thenReturn(ShopifyAppEntryService.Decision.OPEN_APP);
+        mvc.perform(get("/?host=YWRtaW4uc2hvcGlmeS5jb20v&shop=test.myshopify.com&hmac=abc&timestamp=123"))
+           .andExpect(status().is3xxRedirection())
+           .andExpect(redirectedUrl("https://app.example.test/"));
+    }
+
+    /** Rollback guard: an embedded open (embedded=1 + host + hmac) still gets embedded.html, entry rule untouched. */
+    @Test
+    void embeddedOpenWithHmac_stillServesEmbeddedHtml() throws Exception {
+        mvc.perform(get("/?embedded=1&host=YWRtaW4uc2hvcGlmeS5jb20v&shop=test.myshopify.com&hmac=abc&timestamp=123"))
+           .andExpect(status().isOk())
+           .andExpect(forwardedUrl("/embedded.html"));
+        verify(entryService, never()).decide(any());
+    }
 
     /** Public SPA routes listed in SecurityConfig permitAll must forward to index.html. */
     @ParameterizedTest(name = "GET {0} -> forward {1}")
