@@ -511,6 +511,44 @@ class BostaActiveForwardLegRelinkTest {
             .as("no two-waybills alert caused by the dead leg").containsOnly(olderTn);
     }
 
+    // ── a14 (review of PR #20) ────────────────────────────────────────────────
+
+    /**
+     * Review of PR #20, finding 5: when an order was booked again more than once, the booking Bosta created LAST takes
+     * the free slot, whatever order Traced first saw them in — the stored raw's createdAt decides; a row without it
+     * falls back to first_seen_at.
+     */
+    @Test
+    void a14_severalRebookings_newestByBostaCreatedAtLinks_notByFirstSeen() {
+        Shop s = new Shop("AFL14");
+        Order o = s.order("BRK-48414-EG");
+        jdbc.update("UPDATE shipments SET internal_state = 'cancelled' WHERE id = ?", o.shipment());   // the slot is free
+        String printedTn = PackFixtures.nextTracking();
+        String undatedTn = PackFixtures.nextTracking();
+        String olderTn = PackFixtures.nextTracking();
+        // The printed booking was seen FIRST (lowest id, oldest first_seen_at) but Bosta created it last.
+        long printed = storedUnlinked(s, printedTn, o.number(), ShipmentLinkService.REASON_ACTIVE_FORWARD_LEG);
+        long undated = storedUnlinked(s, undatedTn, o.number(), ShipmentLinkService.REASON_ACTIVE_FORWARD_LEG);
+        long older = storedUnlinked(s, olderTn, o.number(), ShipmentLinkService.REASON_ACTIVE_FORWARD_LEG);
+        Instant now = Instant.now();
+        jdbc.update("UPDATE unlinked_bosta_deliveries SET first_seen_at = now() - INTERVAL '3 hours', " +
+            "raw = jsonb_set(raw, '{createdAt}', to_jsonb(?::text)) WHERE id = ?", now.minusSeconds(60).toString(), printed);
+        jdbc.update("UPDATE unlinked_bosta_deliveries SET first_seen_at = now() - INTERVAL '90 minutes', " +
+            "raw = raw - 'createdAt' WHERE id = ?", undated);
+        jdbc.update("UPDATE unlinked_bosta_deliveries SET first_seen_at = now(), " +
+            "raw = jsonb_set(raw, '{createdAt}', to_jsonb(?::text)) WHERE id = ?", now.minusSeconds(2 * 3600).toString(), older);
+
+        List<BostaRelink.Outcome> out = relink.relinkStrandedUnlinked(s.f.tenant, o.id(), "test");
+
+        assertThat(out).extracting(BostaRelink.Outcome::trackingNumber)
+            .as("newest by Bosta's createdAt first, the undated row by first_seen_at")
+            .containsExactly(printedTn, undatedTn, olderTn);
+        assertThat(out).extracting(BostaRelink.Outcome::outcome)
+            .containsExactly(BostaRelink.LINKED, "refused:active_forward_leg", "refused:active_forward_leg");
+        assertThat(leg(printedTn).get("order_id")).isEqualTo(o.id());
+        assertThat(count("SELECT COUNT(*) FROM shipments WHERE tracking_number IN (?, ?)", undatedTn, olderTn)).isZero();
+    }
+
     // ── a12 / a13 (review of PR #20) ──────────────────────────────────────────
 
     /** The a11 setup up to the deletion: packed order, its Bosta waybill deleted and kept 'created' (KEPT_PIECES_OUT). */

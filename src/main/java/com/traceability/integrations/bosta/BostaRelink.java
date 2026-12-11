@@ -108,8 +108,13 @@ public class BostaRelink {
                 // Newest first (BROEK BRK-48413-EG, 2026-12-11): when the merchant booked the order again more than
                 // once, the LATEST booking is the one they printed — it takes the free slot, and every older one is
                 // then refused 'active_forward_leg' (the two-waybills alert names them). Oldest-first linked the
-                // older re-booking and refused the printed one.
-                "ORDER BY u.first_seen_at DESC, u.id DESC", tenantId));
+                // older re-booking and refused the printed one. "Latest" is when Bosta created the delivery (the
+                // stored raw's createdAt, read only when it looks like an ISO time), not when Traced first saw it —
+                // the discovery poll can see an older booking after a newer one; a row without it falls back to
+                // first_seen_at, then id.
+                "ORDER BY COALESCE(CASE WHEN u.raw->>'createdAt' ~ '^\\d{4}-\\d{2}-\\d{2}T' " +
+                "                       THEN (u.raw->>'createdAt')::timestamptz END, u.first_seen_at) DESC, " +
+                "         u.first_seen_at DESC, u.id DESC", tenantId));
             List<Outcome> out = new ArrayList<>();
             if (rows == null) return out;
             for (Map<String, Object> u : rows) {
