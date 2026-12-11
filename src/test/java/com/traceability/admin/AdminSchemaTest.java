@@ -124,7 +124,7 @@ class AdminSchemaTest {
                 "admin_users", List.of("disabled_at", "password_hash", "updated_at"),
                 "admin_webauthn_credentials", List.of("last_used_at", "removed_at", "sign_count"),
                 "admin_sessions", List.of("credential_id", "last_seen_at", "pending_ceremony", "revoked_at",
-                        "revoked_reason", "stage", "step_up_at"),
+                        "revoked_reason", "stage", "step_up_at", "step_up_credential_id"),
                 "admin_login_attempts", List.of(),
                 "admin_enrollment_tokens", List.of("used_at"),
                 "admin_audit_log", List.of());

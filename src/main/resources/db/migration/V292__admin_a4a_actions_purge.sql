@@ -200,7 +200,7 @@ SELECT ARRAY[
   'admin_alert_state','admin_tenant_flags','admin_tenant_snapshot','allocations','analytics_inventory_sync',
   'analytics_settings','audit_log','bazar_day_closes','bazar_event_prices','bazar_event_product_numbers',
   'bazar_event_sellers','bazar_payments','bazar_sale_counters','bazar_seller_invites','billing_customers',
-  'billing_events','billing_keep_selections','billing_limit_states','billing_notices','billing_receipts',
+  'billing_events','billing_free_gates','billing_keep_choice_scans','billing_keep_choice_variants','billing_keep_piece_choices','billing_keep_selections','billing_limit_states','billing_notices','billing_receipts',
   'billing_trial_claims','billing_webhook_events','bin_counters','bin_events','blocklist','bosta_discovery_failures',
   'customer_data_requests','exception_notifications','exception_resolutions','exchange_items','generic_conflict_scans',
   'label_reprints','magic_link_tokens','main_reconcile_diffs','main_reconcile_part1_claims',
