@@ -544,16 +544,32 @@ function HandoverScreen({ order, onBack }: { order: QueueOrder; onBack: () => vo
   const [deliveredAt, setDeliveredAt] = useState<Date | null>(null)
   // ClickUp 123ru7v2cc2: the order was edited in Shopify after packing — the server refuses the hand-over.
   const [refusal, setRefusal] = useState<{ en: string; ar?: string } | null>(null)
+  const [failure, setFailure] = useState<{ en: string; ar?: string } | null>(null)
   const BackIcon = i18n.language === 'ar' ? ArrowRight : ArrowLeft
 
   async function confirm() {
     if (confirming) return
     setConfirming(true)
+    setFailure(null)
     try {
-      const { data, status } = await api<{ deliveredPieces: number }>(`/fulfill/${order.id}/handover`, { method: 'POST' })
-      const refused = data as unknown as { code?: string; message_en?: string; message_ar?: string } | null
+      let data: { deliveredPieces: number }
+      let status: number
+      try {
+        ({ data, status } = await api<{ deliveredPieces: number }>(`/fulfill/${order.id}/handover`, { method: 'POST' }))
+      } catch {
+        // ClickUp 123ru7v3tce: no answer — the hand-over may not be recorded, so never show "Collected".
+        setFailure({ en: t('fulfill.handoverNetworkError') })
+        return
+      }
+      const refused = data as unknown as { code?: string; message?: string; message_en?: string; message_ar?: string } | null
       if (status === 409 && refused?.code === 'REPACK_NEEDED') {
         setRefusal({ en: refused.message_en ?? t('fulfill.repackNeededHandover'), ar: refused.message_ar })
+        return
+      }
+      // ClickUp 123ru7v3tce: any other refusal / error (or a reply without the delivered count) is not a
+      // hand-over — show why, keep Confirm to try again.
+      if (status < 200 || status >= 300 || typeof data?.deliveredPieces !== 'number') {
+        setFailure({ en: refused?.message_en ?? refused?.message ?? t('fulfill.handoverFailed'), ar: refused?.message_ar })
         return
       }
       setCount(data.deliveredPieces)
@@ -622,6 +638,12 @@ function HandoverScreen({ order, onBack }: { order: QueueOrder; onBack: () => vo
               <div role="alert" data-testid="handover-repack-needed"
                    className="rounded-lg border border-danger/30 bg-danger/10 px-4 py-3 text-body font-semibold text-danger">
                 {(i18n.language.startsWith('ar') ? refusal.ar : undefined) || refusal.en}
+              </div>
+            )}
+            {failure && (
+              <div role="alert" data-testid="handover-failed"
+                   className="rounded-lg border border-danger/30 bg-danger/10 px-4 py-3 text-body font-semibold text-danger">
+                {(i18n.language.startsWith('ar') ? failure.ar : undefined) || failure.en}
               </div>
             )}
             <button

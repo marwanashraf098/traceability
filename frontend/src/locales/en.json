@@ -1087,6 +1087,8 @@
     "handoverSuccess": "Collected — {{count}} piece(s) delivered",
     "handoverVerifyId": "Verify ID before handing over",
     "handoverCollectLabel": "Collect on handover",
+    "handoverFailed": "The hand-over wasn't recorded. Don't hand over the parcel yet — try again.",
+    "handoverNetworkError": "No connection — the hand-over may not be recorded. Don't hand over the parcel yet — try again.",
     "cancelOrder": "Cancel Order",
     "cancelConfirmPre": "Cancel this order? All reserved pieces will be returned to stock.",
     "cancelConfirmPost": "This order is packed. Worker must physically unpack {{count}} piece(s).",
