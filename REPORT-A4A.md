@@ -6,9 +6,9 @@ commit, rebased on origin/main (ce8d82ee, 2026-12-10). **Not pushed and not merg
 ## Migration number: V292 (not V287)
 
 V287 was free when I started. Main has since taken V287 (shipment_status_history index), V288 (billing customers per
-mode) and V289 (free gate). V290 is claimed twice in other worktrees: c2 has `variants_shopify_deleted` and r4 has
-`shopify_exchange_hold`, so one of them will probably move to V291. I used **V292**, which is free on main and in every
-worktree. Fetch again right before merging; the number must still be free on main AND prod.
+mode), V289 (free gate) and V290 (paid plan gate, 2026-12-11; ALTERs only, no new table). c2 (`variants_shopify_deleted`)
+and r4 (`shopify_exchange_hold`) both still hold a V290 of their own, so they will move to V291+. I used **V292**, which
+is free on main and in every worktree; the branch is rebased on main 770d8781. Fetch again right before merging; the number must still be free on main AND prod.
 
 Main's V289 added four tenant tables (`billing_free_gates`, `billing_keep_piece_choices`,
 `billing_keep_choice_variants`, `billing_keep_choice_scans`). They are in `admin_purge_tables()` (L0). Without that,
@@ -134,8 +134,8 @@ New test classes:
 - frontend `src/test/admin/actions.test.tsx` (6)
 
 Existing assertions changed (approved 2026-12-10):
-- `MigrationSmokeTest` 288 → 289 files.
-- `NotTracedBackfillTest` 233 → 234 (+V292; the same count change main makes with every migration).
+- `MigrationSmokeTest` 289 → 290 files (V38 and V291 unused).
+- `NotTracedBackfillTest` 234 → 235 (+V292; the same count change main makes with every migration).
 - `AdminSchemaTest.s4`: admin_sessions updatable columns gain `step_up_credential_id`.
 - `adminApp.test.tsx`: "Soon" 3 → 2; Actions opens its page.
 

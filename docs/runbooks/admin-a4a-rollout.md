@@ -8,7 +8,7 @@ Nothing here sends anything to a merchant. The Arabic message on the purge's don
 
 - `admin_purge_row_limit()` and the execute `statement_timeout` are set from the prod-sized rehearsal
   (REPORT-A4A.md, "D7 rehearsal"). Re-check them if a much larger tenant has appeared since.
-- Fetch first: V292 must still be free on main AND prod (main was at V289 on 2026-12-10, V290 claimed in two worktrees). List the last 3 migrations before merging.
+- Fetch first: V292 must still be free on main AND prod (main was at V290 on 2026-12-11; c2 and r4 each hold another V290 and will renumber). List the last 3 migrations before merging.
 
 ## 1. Deploy
 
