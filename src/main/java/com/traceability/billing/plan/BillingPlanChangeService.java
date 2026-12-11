@@ -76,7 +76,7 @@ public class BillingPlanChangeService {
     /** A quote — what the owner is shown and must confirm. */
     public record Quote(PlanChangeRules.Kind kind, Plan from, Plan to, long newPriceMinor, long chargeMinor,
                         long creditMinor, boolean free, int daysLeft, int daysTotal, OffsetDateTime effectiveAt,
-                        OffsetDateTime periodEnd) {}
+                        OffsetDateTime periodEnd, boolean hosted, OffsetDateTime renewsAt) {}
 
     record Sub(UUID id, String state, String mode, Plan plan, OffsetDateTime periodStart, OffsetDateTime periodEnd,
                boolean cancelAtPeriodEnd, String scheduledPlanCode) {}
@@ -84,10 +84,31 @@ public class BillingPlanChangeService {
     record Attempt(UUID id, UUID tenantId, String status, String mode, long amountMinor, String currency, String ref,
                    String transactionId, OffsetDateTime sendStartedAt, UUID paymentMethodId, UUID subscriptionId,
                    Plan to, Plan from, OffsetDateTime fromPeriodEnd, OffsetDateTime coversFrom,
-                   OffsetDateTime coversTo) {}
+                   OffsetDateTime coversTo, String sessionId, OffsetDateTime sessionExpiresAt,
+                   OffsetDateTime createdAt) {
+        /** {@link #HOSTED_SQL} in Java: paid on Kashier's hosted page, never with a saved card's token. */
+        boolean hosted() {
+            return sessionId != null || paymentMethodId == null;
+        }
+    }
 
-    /** The owner's answer after an upgrade. */
-    public record UpgradeResult(String status, UUID attemptId) {}
+    /**
+     * A hosted upgrade (2026-12-11): a 'proration' attempt paid on Kashier's hosted page instead of with the saved card —
+     * claimed with NO payment method (the token path always names its card) and, once Kashier made the page, carrying
+     * its session. THE test, in SQL (alias {@code a}); {@link Attempt#hosted} is the same in Java.
+     */
+    public static final String HOSTED_SQL = "(a.kashier_session_id IS NOT NULL OR a.payment_method_id IS NULL)";
+
+    /** The owner's answer after an upgrade. {@code redirectUrl}: the hosted page to open (status "redirect"). */
+    public record UpgradeResult(String status, UUID attemptId, String redirectUrl) {
+        public UpgradeResult(String status, UUID attemptId) {
+            this(status, attemptId, null);
+        }
+    }
+
+    private static final Set<String> SESSION_OVER = Set.of("FAILED", "EXPIRED", "CANCELLED", "CANCELED");
+    /** A reused hosted page must still have this long to run (the checkout's margin). */
+    private static final java.time.Duration REUSE_MARGIN = java.time.Duration.ofMinutes(2);
 
     private final BillingRenewalKashier kashier;
     private final KashierProvider provider;
@@ -107,6 +128,27 @@ public class BillingPlanChangeService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setPlanKeepHook(com.traceability.billing.keep.PlanKeepHook keepHook) {
         this.keepHook = keepHook;
+    }
+
+    /** Hosted upgrades — the checkout's Kashier seam (create session / session payment / order lookup). */
+    private com.traceability.billing.checkout.BillingKashier sessions;
+    private java.time.Duration sessionLength = java.time.Duration.ofMinutes(30);
+    private java.time.Duration expiryGrace = java.time.Duration.ofSeconds(120);
+    private java.time.Duration sessionlessTimeout = java.time.Duration.ofSeconds(300);
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setSessions(com.traceability.billing.checkout.BillingKashier sessions) {
+        this.sessions = sessions;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setSessionTimes(
+            @org.springframework.beans.factory.annotation.Value("${traced.billing.checkout.session-minutes:30}") long minutes,
+            @org.springframework.beans.factory.annotation.Value("${traced.billing.checkout.expiry-grace-seconds:120}") long grace,
+            @org.springframework.beans.factory.annotation.Value("${traced.billing.checkout.sessionless-timeout-seconds:300}") long sessionless) {
+        this.sessionLength = java.time.Duration.ofMinutes(minutes);
+        this.expiryGrace = java.time.Duration.ofSeconds(grace);
+        this.sessionlessTimeout = java.time.Duration.ofSeconds(sessionless);
     }
 
 
@@ -216,13 +258,15 @@ public class BillingPlanChangeService {
         PlanChangeRules.Kind kind = PlanChangeRules.classify(sub.plan().code(), sub.plan().interval(), planCode, interval);
         if (kind == PlanChangeRules.Kind.NONE) throw new PlanChangeException(PlanChangeException.Code.NO_CHANGE);
         if (kind == PlanChangeRules.Kind.CANCEL) {
-            return new Quote(kind, sub.plan(), null, 0, 0, 0, true, 0, 0, sub.periodEnd(), sub.periodEnd());
+            return new Quote(kind, sub.plan(), null, 0, 0, 0, true, 0, 0, sub.periodEnd(), sub.periodEnd(), false,
+                    sub.periodEnd());
         }
         Plan to = latest(planCode, interval);
         if (to == null) throw new PlanChangeException(PlanChangeException.Code.INVALID_PLAN);
         long newPrice = price(to);
         if (kind == PlanChangeRules.Kind.SCHEDULED) {
-            return new Quote(kind, sub.plan(), to, newPrice, 0, 0, true, 0, 0, sub.periodEnd(), sub.periodEnd());
+            return new Quote(kind, sub.plan(), to, newPrice, 0, 0, true, 0, 0, sub.periodEnd(), sub.periodEnd(), false,
+                    sub.periodEnd());
         }
         if (!now.isBefore(sub.periodEnd())) throw new PlanChangeException(PlanChangeException.Code.RENEWAL_IN_PROGRESS);
         Long oldPrice = price(sub.plan());
@@ -231,13 +275,21 @@ public class BillingPlanChangeService {
         PlanChangeRules.Amount amount = kind == PlanChangeRules.Kind.UPGRADE
                 ? PlanChangeRules.upgrade(oldPrice, newPrice, d)
                 : PlanChangeRules.intervalUpgrade(oldPrice, newPrice, d);
+        boolean yearly = kind == PlanChangeRules.Kind.INTERVAL_UPGRADE;
+        OffsetDateTime renewsAt = yearly ? BillingPeriods.boundary(now, to.interval(), 1) : sub.periodEnd();
         return new Quote(kind, sub.plan(), to, newPrice, amount.free() ? 0 : amount.chargeMinor(), amount.creditMinor(),
-                amount.free(), d.left(), d.total(), now, sub.periodEnd());
+                amount.free(), d.left(), d.total(), now, sub.periodEnd(),
+                !amount.free() && hosted(tenantId, sub.mode()), renewsAt);
     }
 
     // ── upgrade (immediate, prorated) ───────────────────────────────────────────
 
-    record Claim(UUID attemptId, boolean free, Quote quote) {}
+    record Claim(UUID attemptId, boolean free, Quote quote, boolean hosted, String redirectUrl, String ref,
+                 String mode) {
+        Claim(UUID attemptId, boolean free, Quote quote) {
+            this(attemptId, free, quote, false, null, null, null);
+        }
+    }
 
     /**
      * The owner's "Upgrade": claim → stamp → ONE charge → settle. {@code expectedAmountMinor}: what the owner was
@@ -246,10 +298,28 @@ public class BillingPlanChangeService {
     public UpgradeResult upgrade(UUID tenantId, UUID userId, String planCode, String interval, long expectedAmountMinor) {
         if (!provider.available()) throw new PlanChangeException(PlanChangeException.Code.UNAVAILABLE);
         String mode = runningMode();
+        // A hosted upgrade whose page already ran out is settled first (Kashier read, no transaction open), so the
+        // owner can start again right away instead of waiting for the reconciler (the checkout's rule).
+        UUID stale = TenantContext.runAs(tenantId, () -> tx.execute(s -> jdbc.queryForList(
+                "SELECT a.id FROM billing_charge_attempts a WHERE a.tenant_id = ? AND a.kind = 'proration' "
+                        + "AND a.status = 'pending' AND " + HOSTED_SQL + " AND a.session_expires_at < now()",
+                UUID.class, tenantId).stream().findFirst().orElse(null)));
+        if (stale != null) {
+            try {
+                settleHosted(tenantId, stale, "upgrade");
+            } catch (RuntimeException e) {
+                log.info("billing hosted upgrade: settling the expired attempt failed ({}) — refusing",
+                        e.getClass().getSimpleName());
+            }
+        }
         Claim c = TenantContext.runAs(tenantId, () -> tx.execute(s ->
                 claim(tenantId, userId, planCode, interval, expectedAmountMinor, mode)));
         if (c == null) return new UpgradeResult("dry_run", null);
         if (c.free()) return new UpgradeResult("upgraded", null);
+        if (c.hosted()) {
+            return c.redirectUrl() != null ? new UpgradeResult("redirect", c.attemptId(), c.redirectUrl())
+                    : openHostedPage(tenantId, c);
+        }
         Outcome o = send(tenantId, c.attemptId(), "owner");
         String status = switch (o) {
             case UPGRADED, UPGRADED_FREE -> "upgraded";
@@ -268,6 +338,23 @@ public class BillingPlanChangeService {
         Quote q = quoteFor(tenantId, sub, planCode, interval, now);
         if (q.kind() != PlanChangeRules.Kind.UPGRADE && q.kind() != PlanChangeRules.Kind.INTERVAL_UPGRADE) {
             throw new PlanChangeException(PlanChangeException.Code.NOT_AN_UPGRADE);
+        }
+        // Hosted upgrade: one open page per store (the checkout's 30-minute rule) — the same plan and amount reuse it
+        // (a double click, a second tab); anything else waits for it.
+        List<Map<String, Object>> openHosted = jdbc.queryForList(
+                "SELECT a.id, a.plan_code, a.interval, a.amount_minor, a.session_url, a.session_expires_at "
+                        + "FROM billing_charge_attempts a WHERE a.tenant_id = ? AND a.kind = 'proration' "
+                        + "AND a.status = 'pending' AND " + HOSTED_SQL, tenantId);
+        if (!openHosted.isEmpty()) {
+            Map<String, Object> o = openHosted.get(0);
+            Object exp = o.get("session_expires_at");
+            boolean usable = o.get("session_url") != null && exp != null
+                    && odt(exp).toInstant().isAfter(Instant.now().plus(REUSE_MARGIN));
+            if (usable && q.to().code().equals(o.get("plan_code")) && q.to().interval().equals(o.get("interval"))
+                    && ((Number) o.get("amount_minor")).longValue() == expectedAmountMinor) {
+                return new Claim((UUID) o.get("id"), false, q, true, (String) o.get("session_url"), null, sub.mode());
+            }
+            throw new PlanChangeException(PlanChangeException.Code.UPGRADE_IN_PROGRESS);
         }
         Integer inFlight = jdbc.queryForObject("""
                 SELECT count(*) FROM billing_charge_attempts
@@ -303,6 +390,12 @@ public class BillingPlanChangeService {
             userLedger(tenantId, sub.id(), "plan_upgraded", userId, d);
             log.info("plan upgraded free (under 5 EGP) tenant={} {} → {}", tenantId, q.from().code(), q.to().code());
             return new Claim(null, true, q);
+        }
+        if (hosted(tenantId, sub.mode())) {
+            if (q.chargeMinor() > provider.config().maxAmountMinor()) {
+                throw new PlanChangeException(PlanChangeException.Code.UNAVAILABLE);
+            }
+            return claimHosted(tenantId, userId, sub, q, now);
         }
         List<UUID> pm = jdbc.queryForList("SELECT id FROM billing_payment_methods WHERE tenant_id = ? AND mode = ? "
                 + "AND status = 'active'", UUID.class, tenantId, sub.mode());
@@ -343,13 +436,230 @@ public class BillingPlanChangeService {
         return new Claim(attemptId, false, q);
     }
 
+    // ── hosted upgrade (no usable saved card) ───────────────────────────────────
+
+    /**
+     * THE hosted-upgrade rule: the difference is paid on Kashier's hosted page — instead of with the saved card — while
+     * Kashier doesn't save cards ({@code KASHIER_SAVE_CARD_ENABLED=false}) or the store has no active card in the
+     * subscription's mode. With save card on and an active card, the token path is unchanged.
+     */
+    boolean hosted(UUID tenantId, String mode) {
+        if (!provider.available() || !provider.config().saveCardEnabled()) return true;
+        return jdbc.queryForList("SELECT 1 FROM billing_payment_methods WHERE tenant_id = ? AND mode = ? "
+                + "AND status = 'active' LIMIT 1", tenantId, mode).isEmpty();
+    }
+
+    /**
+     * Hosted upgrade, transaction 1 (the caller holds the tenant lock): a 'proration' attempt 'pending' with NO payment
+     * method and {@code send_started_at} now (the page goes to the owner; {@link #send} never picks it up), a NEW
+     * reference, the plan it leaves and the span it pays for — the same row the token path writes. The one-proration
+     * index makes a second claim impossible.
+     */
+    private Claim claimHosted(UUID tenantId, UUID userId, Sub sub, Quote q, OffsetDateTime now) {
+        if (sessions == null) throw new PlanChangeException(PlanChangeException.Code.UNAVAILABLE);
+        jdbc.update("INSERT INTO billing_customers (tenant_id, mode, customer_reference) VALUES (?, ?, ?) "
+                + "ON CONFLICT (tenant_id, mode) DO NOTHING", tenantId, sub.mode(),
+                com.traceability.billing.kashier.CustomerReferences.forTenant(tenantId));
+        boolean yearly = q.kind() == PlanChangeRules.Kind.INTERVAL_UPGRADE;
+        OffsetDateTime coversTo = yearly ? BillingPeriods.boundary(now, q.to().interval(), 1) : sub.periodEnd();
+        UUID attemptId = UUID.randomUUID();
+        String ref = MerchantOrderIds.generate(tenantId, attemptId);
+        try {
+            jdbc.update("""
+                    INSERT INTO billing_charge_attempts
+                        (id, tenant_id, kind, merchant_order_id, amount_minor, mode, status, send_started_at, plan_code,
+                         interval, plan_version, created_by, subscription_id, from_plan_code, from_interval,
+                         from_plan_version, from_period_end, covers_from, covers_to, days_left, days_total, credit_minor)
+                    VALUES (?, ?, 'proration', ?, ?, ?, 'pending', now(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, attemptId, tenantId, ref, q.chargeMinor(), sub.mode(), q.to().code(), q.to().interval(),
+                    q.to().version(), userId, sub.id(), q.from().code(), q.from().interval(), q.from().version(),
+                    sub.periodEnd(), now, coversTo, q.daysLeft(), q.daysTotal(), q.creditMinor());
+        } catch (DuplicateKeyException e) {
+            throw new PlanChangeException(PlanChangeException.Code.PAYMENT_IN_PROGRESS);
+        }
+        ObjectNode d = details(attemptId, ref, q.chargeMinor(), sub.mode(), "owner");
+        d.setAll(planDetails(q));
+        d.put("days_left", q.daysLeft());
+        d.put("days_total", q.daysTotal());
+        if (yearly) d.put("credit_minor", q.creditMinor());
+        d.put("hosted", true);
+        userLedger(tenantId, sub.id(), "proration_claimed", userId, d);
+        return new Claim(attemptId, false, q, true, null, ref, sub.mode());
+    }
+
+    /**
+     * Hosted upgrade, steps 2–3 (the checkout's): NO transaction — Kashier creates the hosted page for the claimed
+     * amount (the same session body as a first payment: save-card fields follow KASHIER_SAVE_CARD_ENABLED); then the
+     * session is stored. Kashier refused / didn't answer → the attempt is 'failed' (nobody holds a link to that
+     * reference) + 502. Nothing here changes the plan: only {@link #settleHosted} does, after Kashier confirms.
+     */
+    private UpgradeResult openHostedPage(UUID tenantId, Claim c) {
+        String customerRef = TenantContext.runAs(tenantId, () -> tx.execute(s -> jdbc.queryForObject(
+                "SELECT customer_reference FROM billing_customers WHERE tenant_id = ? AND mode = ?", String.class,
+                tenantId, c.mode())));
+        Instant expireAt = Instant.now().plus(sessionLength);
+        KashierClient.Session session;
+        try {
+            session = sessions.createSession(new KashierClient.SessionRequest(   // no transaction open here
+                    KashierAmount.ofMinor(c.quote().chargeMinor(), provider.config().maxAmountMinor()), c.ref(),
+                    customerRef, null, expireAt, description(c.quote().to())));
+        } catch (RuntimeException e) {
+            TenantContext.runAs(tenantId, () -> tx.execute(s -> {
+                int n = jdbc.update("""
+                        UPDATE billing_charge_attempts
+                           SET status = 'failed', response_code = 'session_not_created', settled_at = now(),
+                               settled_by = 'system'
+                         WHERE id = ? AND status = 'pending' AND kashier_session_id IS NULL
+                        """, c.attemptId());
+                if (n == 1) {
+                    ObjectNode d = details(c.attemptId(), c.ref(), c.quote().chargeMinor(), c.mode(), "owner");
+                    d.put("reason", "session_not_created");
+                    d.put("hosted", true);
+                    com.traceability.billing.checkout.BillingCheckoutService.putKashierRefusal(d, e);
+                    UUID subId = jdbc.queryForObject("SELECT subscription_id FROM billing_charge_attempts WHERE id = ?",
+                            UUID.class, c.attemptId());
+                    ledger(tenantId, subId, "proration_failed", "owner", d);
+                }
+                return null;
+            }));
+            log.warn("billing hosted upgrade: Kashier session not created tenant={} attempt={} error={}", tenantId,
+                    c.attemptId(), e.getClass().getSimpleName());
+            throw new PlanChangeException(PlanChangeException.Code.PAYMENT_PAGE_UNAVAILABLE);
+        }
+        String url = session.sessionUrl().toString();
+        TenantContext.runAs(tenantId, () -> tx.execute(s -> jdbc.update("""
+                UPDATE billing_charge_attempts
+                   SET kashier_session_id = ?, session_url = ?, session_expires_at = ?
+                 WHERE id = ? AND status = 'pending' AND kashier_session_id IS NULL
+                """, session.sessionId(), url, OffsetDateTime.ofInstant(expireAt, ZoneOffset.UTC), c.attemptId())));
+        log.info("billing hosted upgrade started tenant={} attempt={} {} → {}:{}", tenantId, c.attemptId(),
+                c.quote().from().code(), c.quote().to().code(), c.quote().to().interval());
+        return new UpgradeResult("redirect", c.attemptId(), url);
+    }
+
+    private static String description(Plan to) {
+        String name = Character.toUpperCase(to.code().charAt(0)) + to.code().substring(1);
+        return "Traced " + name + " — " + ("year".equals(to.interval()) ? "yearly" : "monthly") + " upgrade";
+    }
+
+    /**
+     * Settles ONE pending hosted upgrade from Kashier's session (the checkout's activation rules; idempotent). Reached
+     * through {@link #settleByLookup} — so the webhook read-back ({@link BillingProrationSettleJob}) and the reconciler
+     * both settle it. NO transaction is open during a Kashier call.
+     * <ul>
+     *   <li>PAID with the attempt's exact reference and amount → {@link #succeeded} — the same guarded switch, period,
+     *       keep hook, receipt and ledger as the token path (and the card, when Kashier saved one).</li>
+     *   <li>PAID but something differs → needs_review (never switched).</li>
+     *   <li>Still open → nothing. Over (Kashier says so, or past the expiry + grace) → the order by exact reference:
+     *       captured → needs_review; else 'declined' (Kashier says FAILED) or 'expired'. The plan never changes.</li>
+     *   <li>No session was ever stored (a crash) → 'failed' after the sessionless timeout.</li>
+     * </ul>
+     */
+    public Outcome settleHosted(UUID tenantId, UUID attemptId, String source) {
+        if (!provider.available() || sessions == null) return Outcome.NOTHING;
+        Attempt a = TenantContext.runAs(tenantId, () -> tx.execute(s -> loadAttempt(attemptId, false)));
+        if (a == null || !a.hosted() || !"pending".equals(a.status())) return Outcome.NOTHING;
+        if (!runningMode().equals(a.mode())) return Outcome.NOTHING;
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        if (a.sessionId() == null) {
+            if (a.createdAt().plus(sessionlessTimeout).isBefore(now)) {
+                return failed(a, "not_sent", "session_not_created", source, Set.of("pending"));
+            }
+            return Outcome.WAITING;
+        }
+        KashierClient.SessionPayment p;
+        try {
+            p = sessions.sessionPayment(a.sessionId());   // no transaction open here
+        } catch (RuntimeException e) {
+            touch(a);
+            return Outcome.WAITING;
+        }
+        String status = p == null || p.status() == null ? "" : p.status().toUpperCase(Locale.ROOT);
+        if ("PAID".equals(status)) {
+            List<String> fields = new java.util.ArrayList<>();
+            if (!a.ref().equals(p.merchantOrderId())) fields.add("merchant_order_id");
+            if (p.amountMinor() == null || p.amountMinor() != a.amountMinor()) fields.add("amount");
+            if (!fields.isEmpty()) return needsReview(a, fields, source, Set.of("pending"));
+            return succeeded(a, p.transactionId(), p.kashierOrderId(), source, Set.of("pending"), p);
+        }
+        boolean over = SESSION_OVER.contains(status) || a.sessionExpiresAt().plus(expiryGrace).isBefore(now);
+        if (!over) {
+            touch(a);
+            return Outcome.WAITING;
+        }
+        KashierClient.OrderLookup order;
+        try {
+            order = sessions.orderByReference(a.ref());   // no transaction open
+        } catch (RuntimeException e) {
+            touch(a);
+            return Outcome.WAITING;
+        }
+        if (order == null || order.outcome() == KashierClient.LookupOutcome.AMBIGUOUS) {
+            touch(a);
+            return Outcome.WAITING;
+        }
+        if (order.outcome() == KashierClient.LookupOutcome.FOUND && order.order() != null
+                && ("CAPTURED".equals(order.order().status())
+                    || (order.order().capturedMinor() != null && order.order().capturedMinor() > 0))) {
+            return needsReview(a, List.of("captured_but_session_not_paid"), source, Set.of("pending"));
+        }
+        return "FAILED".equals(status) ? declined(a, null, source, Set.of("pending")) : expired(a, source);
+    }
+
+    /** A hosted page that ran out unpaid: 'expired', the subscription untouched. */
+    private Outcome expired(Attempt a, String source) {
+        Boolean done = TenantContext.runAs(a.tenantId(), () -> tx.execute(s -> {
+            Attempt locked = loadAttempt(a.id(), true);
+            if (locked == null || !"pending".equals(locked.status())) return false;
+            jdbc.update("UPDATE billing_charge_attempts SET status = 'expired', settled_at = now(), settled_by = ? "
+                    + "WHERE id = ? AND status = 'pending'", settledBy(source), a.id());
+            ledger(a.tenantId(), a.subscriptionId(), "proration_expired", source,
+                    details(a.id(), a.ref(), a.amountMinor(), a.mode(), source));
+            return true;
+        }));
+        if (!Boolean.TRUE.equals(done)) return Outcome.NOTHING;
+        log.info("billing hosted upgrade expired unpaid tenant={} attempt={} — plan unchanged", a.tenantId(), a.id());
+        return Outcome.FAILED;
+    }
+
+    /**
+     * A hosted upgrade paid with save card ON (the store had no active card): Kashier's session saved the card — kept
+     * like a first payment's (encrypted through the cipher, any active card of the mode 'replaced') so the next renewal
+     * can charge it. Save card off / no token → nothing saved. Inside the succeeded transaction.
+     */
+    private UUID saveHostedCard(Attempt a, KashierClient.SessionPayment p) {
+        if (p.credentials() == null || !provider.config().saveCardEnabled()) return null;
+        UUID pmId = UUID.randomUUID();
+        String last4 = p.cardLast4() != null && p.cardLast4().matches("[0-9]{4}") ? p.cardLast4() : null;
+        String brand = p.cardBrand() != null && p.cardBrand().length() <= 40 ? p.cardBrand() : null;
+        jdbc.update("UPDATE billing_payment_methods SET status = 'replaced' WHERE tenant_id = ? AND mode = ? "
+                + "AND status = 'active'", a.tenantId(), a.mode());
+        jdbc.update("""
+                INSERT INTO billing_payment_methods
+                    (id, tenant_id, mode, card_token_encrypted, agreement_id_encrypted, last4, brand, kashier_session_id,
+                     exp_month, exp_year)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, pmId, a.tenantId(), a.mode(),
+                cipher.encryptCardToken(a.tenantId(), pmId, a.mode(), p.credentials().cardToken()),
+                cipher.encryptAgreementId(a.tenantId(), pmId, a.mode(), p.credentials().agreementId()),
+                last4, brand, a.sessionId(), p.expMonth(), p.expYear());
+        ObjectNode card = JSON.createObjectNode();
+        card.put("payment_method_id", pmId.toString());
+        card.put("mode", a.mode());
+        if (last4 != null) card.put("last4", last4);
+        if (brand != null) card.put("brand", brand);
+        ledger(a.tenantId(), a.subscriptionId(), "card_saved", "system", card);
+        return pmId;
+    }
+
     // ── send (the one Kashier charge) ───────────────────────────────────────────
 
     private Outcome send(UUID tenantId, UUID attemptId, String source) {
         record Prepared(Attempt a, String tokenEnc, String agreementEnc, String customerRef) {}
         Prepared p = TenantContext.runAs(tenantId, () -> tx.execute(s -> {
             int n = jdbc.update("UPDATE billing_charge_attempts SET send_started_at = clock_timestamp() "
-                    + "WHERE id = ? AND kind = 'proration' AND status = 'pending' AND send_started_at IS NULL", attemptId);
+                    + "WHERE id = ? AND kind = 'proration' AND status = 'pending' AND send_started_at IS NULL "
+                    + "AND payment_method_id IS NOT NULL AND kashier_session_id IS NULL", attemptId);
             if (n != 1) return null;   // not ours to send (already sent, or settled)
             Attempt a = loadAttempt(attemptId, false);
             Map<String, Object> card = jdbc.queryForMap("SELECT card_token_encrypted, agreement_id_encrypted "
@@ -406,6 +716,7 @@ public class BillingPlanChangeService {
         if (!provider.available()) return Outcome.NOTHING;
         Attempt a = TenantContext.runAs(tenantId, () -> tx.execute(s -> loadAttempt(attemptId, false)));
         if (a == null || !OPEN.contains(a.status())) return Outcome.NOTHING;
+        if (a.hosted()) return settleHosted(tenantId, attemptId, source);   // paid on the hosted page: its session decides
         if ("pending".equals(a.status()) && a.sendStartedAt() == null) return Outcome.NOTHING;
         if (!runningMode().equals(a.mode())) return Outcome.NOTHING;
         KashierClient.OrderLookup lookup;
@@ -429,7 +740,7 @@ public class BillingPlanChangeService {
         Verdict v = BillingRenewalService.judge(a.ref(), a.amountMinor(), a.currency(), a.transactionId(),
                 lookup.order(), knownTxId);
         return switch (v.kind()) {
-            case CAPTURED -> succeeded(a, v.txId(), v.kashierOrderId(), source, OPEN);
+            case CAPTURED -> succeeded(a, v.txId(), v.kashierOrderId(), source, OPEN, null);
             case CAPTURED_MISMATCH -> needsReview(a, v.fields(), source, OPEN);
             case CARD_DECLINED -> declined(a, v.code(), source, OPEN);
             case REJECTED -> failed(a, "rejected", v.code(), source, OPEN);
@@ -453,7 +764,8 @@ public class BillingPlanChangeService {
     // ── guarded writes ─────────────────────────────────────────────────────────
 
     /** The ONE path to a switched plan after a charge: in the transaction that marks the attempt succeeded. */
-    private Outcome succeeded(Attempt a, String txId, String kashierOrderId, String source, Set<String> from) {
+    private Outcome succeeded(Attempt a, String txId, String kashierOrderId, String source, Set<String> from,
+                              KashierClient.SessionPayment hostedPayment) {
         record Done(boolean switched) {}
         Done done = TenantContext.runAs(a.tenantId(), () -> tx.execute(s -> {
             Attempt locked = loadAttempt(a.id(), true);
@@ -492,18 +804,22 @@ public class BillingPlanChangeService {
                 return new Done(false);
             }
             if (keepHook != null) keepHook.upgraded(a.tenantId());
+            UUID savedCard = hostedPayment == null ? null : saveHostedCard(a, hostedPayment);
             jdbc.update("""
                     UPDATE billing_charge_attempts
-                       SET status = 'succeeded', transaction_id = COALESCE(?, transaction_id),
+                       SET status = 'succeeded', payment_method_id = COALESCE(?, payment_method_id),
+                           transaction_id = COALESCE(?, transaction_id),
                            kashier_order_id = COALESCE(?, kashier_order_id), period_id = COALESCE(?, period_id),
                            settled_at = now(), settled_by = ?
                      WHERE id = ? AND status = ?
-                    """, txId, kashierOrderId, periodId, settledBy(source), a.id(), locked.status());
+                    """, savedCard, txId, kashierOrderId, periodId, settledBy(source), a.id(), locked.status());
             receipts.issueWithinSettle(s, a.tenantId(), a.id());
             ObjectNode d = details(a.id(), a.ref(), a.amountMinor(), a.mode(), source);
             d.put("from_plan", a.from().code() + ":" + a.from().interval() + ":" + a.from().version());
             d.put("to_plan", a.to().code() + ":" + a.to().interval() + ":" + a.to().version());
             if (periodId != null) d.put("period_id", periodId.toString());
+            if (a.hosted()) d.put("hosted", true);
+            if (savedCard != null) d.put("payment_method_id", savedCard.toString());
             ledger(a.tenantId(), a.subscriptionId(), "proration_succeeded", source, d);
             ledger(a.tenantId(), a.subscriptionId(), "plan_upgraded", source, d);
             return new Done(true);
@@ -762,7 +1078,7 @@ public class BillingPlanChangeService {
     private static final String ATTEMPT_COLUMNS = """
             id, tenant_id, status, mode, amount_minor, currency, merchant_order_id, transaction_id, send_started_at,
             payment_method_id, subscription_id, plan_code, interval, plan_version, from_plan_code, from_interval,
-            from_plan_version, from_period_end, covers_from, covers_to
+            from_plan_version, from_period_end, covers_from, covers_to, kashier_session_id, session_expires_at, created_at
             """;
 
     private Attempt loadAttempt(UUID attemptId, boolean forUpdate) {
@@ -776,7 +1092,9 @@ public class BillingPlanChangeService {
                 new Plan(rs.getString("plan_code"), rs.getString("interval"), rs.getInt("plan_version")),
                 new Plan(rs.getString("from_plan_code"), rs.getString("from_interval"), rs.getInt("from_plan_version")),
                 rs.getObject("from_period_end", OffsetDateTime.class), rs.getObject("covers_from", OffsetDateTime.class),
-                rs.getObject("covers_to", OffsetDateTime.class)), attemptId);
+                rs.getObject("covers_to", OffsetDateTime.class), rs.getString("kashier_session_id"),
+                rs.getObject("session_expires_at", OffsetDateTime.class),
+                rs.getObject("created_at", OffsetDateTime.class)), attemptId);
         return rows.isEmpty() ? null : rows.get(0);
     }
 

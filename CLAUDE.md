@@ -866,6 +866,26 @@ quotes answer, writes only log), `TRACED_BILLING_UNINSTALL_CANCEL_ENABLED` (fals
   `POST /billing/cancel`. NOT in S7a: card update while active (deferred), the S7b keep step / plan_held / Shopify.
 - **Every user deactivation revokes the user's refresh tokens** in the same transaction (`UserService.deactivate`,
   reason `user_deactivated`, V268) — `DeactivateRevokesSessionsHttpAppUserTest`.
+- **Hosted upgrade (2026-12-11, no migration):** `BillingPlanChangeService.hosted` is THE rule — the difference is
+  paid on Kashier's hosted page while `KASHIER_SAVE_CARD_ENABLED=false` or the store has no active card in the
+  subscription's mode; save card on + an active card = the token path, unchanged. Same 'proration' attempt row
+  (claimed with NO payment_method_id + send_started_at now; `HOSTED_SQL` / `Attempt.hosted` = session set OR no card),
+  same quote / under-5-EGP rule / one-in-flight index; the session is created with NO transaction open (the checkout's
+  body — save-card fields follow the switch) and stored after; Kashier refused → 'failed' + 502
+  `PAYMENT_PAGE_UNAVAILABLE`. The same plan + interval + amount reuses an open page (double click); anything else →
+  409 `UPGRADE_IN_PROGRESS` (the checkout's 30-minute text). `send()` never picks a hosted attempt. Settled ONLY by
+  `settleHosted` (reached through `settleByLookup` — webhook `prorationHook` and the reconciler): PAID + exact
+  reference + amount → the token path's `succeeded` (guarded switch, period, keep hook / PaidPlanFit, receipt =
+  amount paid; with save card on Kashier's card is saved, the old one 'replaced'); differs → needs_review; ran out
+  unpaid → 'expired' (ledger `proration_expired`), nothing changes; a page past its expiry is settled by the next
+  Upgrade click. POST /billing/upgrade answers `{status: 'redirect', redirectUrl}`; the quote carries `hosted` +
+  `renewsAt`; `/billing/checkout/current` reports it as kind `upgrade`. FreeGates.upgradesAvailable no longer needs a
+  card. Tests: HostedUpgradeHttpAppUserTest (h1–h10), HostedUpgradeNoSaveCardHttpAppUserTest, frontend
+  yearlyHostedUpgrade.test.tsx.
+- **Plan limits in copy are always plural-aware:** `billingUi.countText / countTexts` (keys
+  `settings.billing.count.{users,locations,pieces}` with EN one / other, AR zero … other) — never "{{n}} users" in a
+  template. Every plan picker (Settings › Billing, the gate's plans dialog, Finances locked) has the Monthly / Yearly
+  toggle ("2 months free"); `?interval=year` opens Billing on Yearly.
 
 **S7b (V279, 2026-12-05) — "choose what to keep" + plan hold, package `billing.keep`. Switches off / dry run by
 default:** `TRACED_BILLING_KEEP_APPLY_ENABLED` (false → nothing moves, no run row), `TRACED_BILLING_KEEP_DRY_RUN` (true:

@@ -3132,11 +3132,8 @@
         "max": "Max"
       },
       "price": "{{amount}} ج.م",
-      "pieces": "حتى {{count}} قطعة",
       "unlimitedPieces": "قطع غير محدودة",
-      "users": "{{count}} مستخدمين",
       "unlimitedUsers": "مستخدمون بلا حد",
-      "locations": "{{count}} مواقع",
       "unlimitedLocations": "مواقع بلا حد",
       "analytics": "التحليلات",
       "bazar": "نقطة بيع البازار",
@@ -3183,7 +3180,11 @@
         "error": "تعذّر تغيير باقتك. لم يتم خصم أي مبلغ — حاول مرة أخرى.",
         "cancelRow": "يمكنك الإلغاء في أي وقت. تحتفظ بباقة {{plan}} حتى {{date}}، ثم تنتقل إلى الباقة المجانية. لن يتم حذف أي شيء.",
         "cancelRowNoDate": "يمكنك الإلغاء في أي وقت. تحتفظ بباقتك حتى نهاية الفترة المدفوعة، ثم تنتقل إلى الباقة المجانية. لن يتم حذف أي شيء.",
-        "upgradesSoon": "ستتوفر الترقية قريبًا — تواصل معنا عبر واتساب على"
+        "upgradesSoon": "ستتوفر الترقية قريبًا — تواصل معنا عبر واتساب على",
+        "upgradeHosted": "ستدفع {{amount}} ج.م الآن عن باقي هذه الفترة. يبقى موعد التجديد {{date}}.",
+        "upgradeHostedYearly": "ستدفع {{amount}} ج.م الآن عن سنتك الأولى — السعر السنوي مخصومًا منه {{credit}} ج.م عن الأيام غير المستخدمة من هذا الشهر. تبدأ باقتك السنوية اليوم وتتجدد في {{date}}.",
+        "upgradeHostedNote": "ستدفع على صفحة Kashier الآمنة، وتتغير باقتك فور تأكيد الدفع.",
+        "confirmUpgradeHosted": "متابعة لدفع {{amount}} ج.م"
       },
       "history": {
         "title": "سجل المدفوعات",
@@ -3261,18 +3262,75 @@
         "fits": "تتسع لمتجرك",
         "doesntFit": "لا تتسع لمتجرك — لديك {{have}}",
         "have": {
-          "users": "{{count}} مستخدمين",
-          "locations": "{{count}} مواقع",
-          "pieces": "{{count}} قطعة"
+          "users_zero": "{{count}} مستخدم",
+          "users_one": "مستخدم واحد",
+          "users_two": "مستخدمان",
+          "users_few": "{{count}} مستخدمين",
+          "users_many": "{{count}} مستخدمًا",
+          "users_other": "{{count}} مستخدم",
+          "locations_zero": "{{count}} موقع",
+          "locations_one": "موقع واحد",
+          "locations_two": "موقعان",
+          "locations_few": "{{count}} مواقع",
+          "locations_many": "{{count}} موقعًا",
+          "locations_other": "{{count}} موقع",
+          "pieces_zero": "{{count}} قطعة",
+          "pieces_one": "قطعة واحدة",
+          "pieces_two": "قطعتان",
+          "pieces_few": "{{count}} قطع",
+          "pieces_many": "{{count}} قطعة",
+          "pieces_other": "{{count}} قطعة"
         },
         "sep": "، ",
-        "limits": "{{pieces}} قطعة، و{{users}} مستخدمين، و{{locations}} مواقع",
+        "limits": "{{pieces}}، و{{users}}، و{{locations}}",
         "unlimited": "عدد غير محدود",
         "dialogTitle": "باقة {{plan}} لا تتسع لمتجرك",
         "dialogBody": "تسمح باقة {{plan}} بـ {{limits}}. بعد الدفع ستختار ما تحتفظ به، ويُوضع الباقي جانبًا.",
         "chooseInstead": "اختر باقة {{plan}} بدلًا من ذلك",
         "continueWith": "المتابعة مع باقة {{plan}}"
-      }
+      },
+      "count": {
+        "users_zero": "{{count}} مستخدم",
+        "users_one": "مستخدم واحد",
+        "users_two": "مستخدمان",
+        "users_few": "{{count}} مستخدمين",
+        "users_many": "{{count}} مستخدمًا",
+        "users_other": "{{count}} مستخدم",
+        "locations_zero": "{{count}} موقع",
+        "locations_one": "موقع واحد",
+        "locations_two": "موقعان",
+        "locations_few": "{{count}} مواقع",
+        "locations_many": "{{count}} موقعًا",
+        "locations_other": "{{count}} موقع",
+        "pieces_zero": "{{count}} قطعة",
+        "pieces_one": "قطعة واحدة",
+        "pieces_two": "قطعتان",
+        "pieces_few": "{{count}} قطع",
+        "pieces_many": "{{count}} قطعة",
+        "pieces_other": "{{count}} قطعة",
+        "unlimitedUsers": "مستخدمون بلا حد",
+        "unlimitedLocations": "مواقع بلا حد",
+        "unlimitedPieces": "قطع غير محدودة"
+      },
+      "users_zero": "{{count}} مستخدم",
+      "users_one": "مستخدم واحد",
+      "users_two": "مستخدمان",
+      "users_few": "{{count}} مستخدمين",
+      "users_many": "{{count}} مستخدمًا",
+      "users_other": "{{count}} مستخدم",
+      "locations_zero": "{{count}} موقع",
+      "locations_one": "موقع واحد",
+      "locations_two": "موقعان",
+      "locations_few": "{{count}} مواقع",
+      "locations_many": "{{count}} موقعًا",
+      "locations_other": "{{count}} موقع",
+      "pieces_zero": "حتى {{count}} قطعة",
+      "pieces_one": "حتى قطعة واحدة",
+      "pieces_two": "حتى قطعتان",
+      "pieces_few": "حتى {{count}} قطع",
+      "pieces_many": "حتى {{count}} قطعة",
+      "pieces_other": "حتى {{count}} قطعة",
+      "twoMonthsFree": "شهران مجانًا"
     },
     "sections": {
       "businessDetails": "تفاصيل النشاط التجاري",
@@ -9188,6 +9246,24 @@
           "title": "لم يتم حفظ البطاقة الجديدة",
           "body": "لم يتم حفظ البطاقة الجديدة، فلم يتغير شيء — يستمر التجديد ببطاقتك المحفوظة. حاول مرة أخرى أو استخدم بطاقة أخرى."
         }
+      },
+      "upgrade": {
+        "active": {
+          "title": "تمت الترقية",
+          "body": "تم تأكيد دفعتك وباقتك الجديدة مفعّلة الآن."
+        },
+        "declined": {
+          "title": "رُفض الدفع",
+          "body": "رُفضت بطاقتك. لم يُخصم أي مبلغ ولم تتغير باقتك."
+        },
+        "expired": {
+          "title": "لم تكتمل الترقية",
+          "body": "انتهت صلاحية صفحة الدفع قبل إتمام الدفع. لم يُخصم أي مبلغ ولم تتغير باقتك."
+        },
+        "failed": {
+          "title": "لم تكتمل الترقية",
+          "body": "لم يتم الدفع. لم يُخصم أي مبلغ ولم تتغير باقتك."
+        }
       }
     },
     "keep": {
@@ -9363,7 +9439,7 @@
       "signOut": "تسجيل الخروج"
     },
     "title": "اختر ما تحتفظ به على الباقة المجانية",
-    "intro": "انتقل متجرك إلى الباقة المجانية: {{users}} مستخدم، و{{locations}} موقع، و{{pieces}} قطعة. اختر ما يبقى، ويُنحّى الباقي جانبًا إلى أن تشترك. لن يُحذف أي شيء.",
+    "intro": "انتقل متجرك إلى الباقة المجانية: {{users}}، و{{locations}}، و{{pieces}}. اختر ما يبقى، ويُنحّى الباقي جانبًا إلى أن تشترك. لن يُحذف أي شيء.",
     "stepOf": "الخطوة {{step}} من 4",
     "steps": {
       "users": "المستخدمون",
@@ -9374,7 +9450,7 @@
     "deadline": "إذا لم تختر قبل {{date}}، فسيحتفظ Traced بك وبمستودعك الرئيسي وبأقدم قطعك.",
     "skip": {
       "title": "تجاوز كل هذا",
-      "body": "باقة {{plan}} تتسع لمتجرك كما هو اليوم: {{users}} مستخدمين، و{{locations}} مواقع، و{{pieces}} قطعة. لن يُسجَّل خروج أحد ولن تُحجز أي قطعة.",
+      "body": "باقة {{plan}} تتسع لمتجرك كما هو اليوم: {{users}}، و{{locations}}، و{{pieces}}. لن يُسجَّل خروج أحد ولن تُحجز أي قطعة.",
       "bodyNoFit": "باقة {{plan}} هي أكبر باقة، وهي تحتفظ بأكبر قدر مما لدى متجرك اليوم.",
       "payNow": "ادفع الآن — {{price}} شهريًا",
       "seeAll": "عرض جميع الباقات"
@@ -9383,9 +9459,10 @@
       "title": "اختر باقة",
       "perMonth": "{{price}} شهريًا",
       "pay": "ادفع {{price}}",
-      "limits": "{{users}} مستخدمين · {{locations}} مواقع · {{pieces}} قطعة",
+      "limits": "{{users}} · {{locations}} · {{pieces}}",
       "unlimited": "غير محدود",
-      "close": "إغلاق"
+      "close": "إغلاق",
+      "perYear": "{{price}} سنويًا"
     },
     "users": {
       "title": "من يمكنه تسجيل الدخول",
@@ -9465,8 +9542,6 @@
       "keepUser": "أنت ({{name}})",
       "keepLocation": "{{name}}",
       "keepPieces": "{{count}} قطعة ({{sellable}} قابلة للبيع + {{always}} يُحتفظ بها دائمًا)",
-      "usersOut": "تسجيل خروج {{count}} مستخدمين",
-      "locationsArchived": "أرشفة {{count}} مواقع",
       "piecesHeld": "حجز {{count}} قطعة",
       "shopify": "ينخفض مخزون Shopify بمقدار {{count}} في {{date}}",
       "features": "إيقاف التحليلات ونقطة بيع البازار",
@@ -9474,15 +9549,37 @@
       "recommended": "موصى بها",
       "keepsAll": "تحتفظ بكل شيء",
       "stillRemoves": "ستُنحّي مع ذلك: {{what}}",
-      "removeUsers": "{{count}} مستخدمين",
-      "removeLocations": "{{count}} مواقع",
       "removePieces": "{{count}} قطعة",
       "payBig": "ادفع الآن — {{plan}}، {{price}} شهريًا",
-      "ack": "أدرك أنه سيُحجز {{pieces}} قطعة، وسينخفض مخزوني على Shopify بمقدار {{pieces}} في {{date}}، وسيُسجَّل خروج {{users}} مستخدمين.",
+      "ack": "أدرك أنه سيُحجز {{piecesText}}، وسينخفض مخزوني على Shopify بمقدار {{pieces}} في {{date}}، وسيُسجَّل خروج {{usersText}}.",
       "back": "رجوع",
       "continue": "متابعة",
       "payInstead": "ادفع الآن بدلًا من ذلك",
-      "confirmContinue": "تأكيد ومتابعة"
+      "confirmContinue": "تأكيد ومتابعة",
+      "usersOut_zero": "تسجيل خروج {{count}} مستخدم",
+      "usersOut_one": "تسجيل خروج مستخدم واحد",
+      "usersOut_two": "تسجيل خروج مستخدمان",
+      "usersOut_few": "تسجيل خروج {{count}} مستخدمين",
+      "usersOut_many": "تسجيل خروج {{count}} مستخدمًا",
+      "usersOut_other": "تسجيل خروج {{count}} مستخدم",
+      "locationsArchived_zero": "أرشفة {{count}} موقع",
+      "locationsArchived_one": "أرشفة موقع واحد",
+      "locationsArchived_two": "أرشفة موقعان",
+      "locationsArchived_few": "أرشفة {{count}} مواقع",
+      "locationsArchived_many": "أرشفة {{count}} موقعًا",
+      "locationsArchived_other": "أرشفة {{count}} موقع",
+      "removeUsers_zero": "{{count}} مستخدم",
+      "removeUsers_one": "مستخدم واحد",
+      "removeUsers_two": "مستخدمان",
+      "removeUsers_few": "{{count}} مستخدمين",
+      "removeUsers_many": "{{count}} مستخدمًا",
+      "removeUsers_other": "{{count}} مستخدم",
+      "removeLocations_zero": "{{count}} موقع",
+      "removeLocations_one": "موقع واحد",
+      "removeLocations_two": "موقعان",
+      "removeLocations_few": "{{count}} مواقع",
+      "removeLocations_many": "{{count}} موقعًا",
+      "removeLocations_other": "{{count}} موقع"
     },
     "waiting": {
       "title": "بانتظار مالك المتجر",
@@ -9514,7 +9611,7 @@
     },
     "paid": {
       "title": "اختر ما تحتفظ به على باقة {{plan}}",
-      "intro": "متجرك على باقة {{plan}}: {{users}} مستخدمين، و{{locations}} مواقع، و{{pieces}} قطعة. اختر ما يبقى — ويُوضع الباقي جانبًا حتى تنتقل إلى باقة أكبر. لن يُحذف شيء.",
+      "intro": "متجرك على باقة {{plan}}: {{users}}، و{{locations}}، و{{pieces}}. اختر ما يبقى — ويُوضع الباقي جانبًا حتى تنتقل إلى باقة أكبر. لن يُحذف شيء.",
       "usersPick": "تسمح باقة {{plan}} بـ {{limit}} مستخدمين. تحتفظ أنت دائمًا بالوصول — حدّد من يحتفظ به أيضًا. يُسجَّل خروج الباقين، وتبقى حساباتهم وسجلّاتهم.",
       "usersInfo": "تسمح باقة {{plan}} بمستخدم واحد ({{limit}}): أنت. يُسجَّل خروج الباقين، وتبقى حساباتهم وسجلّاتهم.",
       "usersCount": "{{kept}} من {{limit}} محتفَظ بهم",
@@ -9525,7 +9622,7 @@
       "aside": "يُوضع جانبًا حتى تنتقل إلى باقة أكبر",
       "topBar": "هل تحتاج إلى باقة أكبر؟ لا يُوضع شيء جانبًا في باقة تتسع لمتجرك.",
       "whatsapp": "هل تحتاج إلى باقة أكبر؟ تواصل معنا عبر واتساب",
-      "skipBody": "باقة {{plan}} تتسع لمتجرك كما هو اليوم: {{users}} مستخدمين، و{{locations}} مواقع، و{{pieces}} قطعة. لن يُسجَّل خروج أحد ولن تُحجز أي قطعة.",
+      "skipBody": "باقة {{plan}} تتسع لمتجرك كما هو اليوم: {{users}}، و{{locations}}، و{{pieces}}. لن يُسجَّل خروج أحد ولن تُحجز أي قطعة.",
       "upgradeNow": "الترقية إلى باقة {{plan}}",
       "upgradeCharge": "الترقية إلى باقة {{plan}} — {{price}} الآن",
       "checking": "نتحقق من دفعتك مع البنك. ستُحدَّث هذه الصفحة عند التأكيد.",

@@ -11,8 +11,8 @@ import en from '../locales/en.json'
 import ar from '../locales/ar.json'
 
 // Phase A no-save-card fallback (2026-12-10) — GET /billing's `noSavedCard`:
-//   u1 an immediate upgrade's button is disabled and "Upgrades will be available soon — contact us on WhatsApp
-//      +20 122 165 0074" shows; Switch at renewal and Cancel still work
+//   u1 an immediate upgrade stays available (paid on Kashier's hosted page since 2026-12-11 — no WhatsApp note);
+//      Switch at renewal and Cancel still work
 //   u2 without noSavedCard: no note, Upgrade enabled (unchanged)
 //   c1 no Change card button while noSavedCard is set, even if cardUpdate were sent
 //   a1 Arabic note (formal, Latin digits in the number)
@@ -73,13 +73,12 @@ function renderSettings() {
 }
 
 describe('no saved card', () => {
-  test('u1 — upgrade disabled with the WhatsApp note; switch at renewal and cancel still offered', async () => {
+  test('u1 — upgrade enabled (hosted page), no WhatsApp note; switch at renewal and cancel still offered', async () => {
     renderSettings()
     const panel = await screen.findByTestId('billing-plan-change')
     const up = within(within(panel).getByTestId('billing-change-max')).getByRole('button', { name: 'Upgrade' })
-    expect(up).toBeDisabled()
-    expect(within(panel).getByTestId('billing-upgrades-soon')).toHaveTextContent(
-      'Upgrades will be available soon — contact us on WhatsApp +20 122 165 0074')
+    expect(up).toBeEnabled()
+    expect(within(panel).queryByTestId('billing-upgrades-soon')).toBeNull()
     expect(within(within(panel).getByTestId('billing-change-plus')).getByRole('button', { name: 'Switch at renewal' }))
       .toBeEnabled()
     expect(screen.getByTestId('billing-cancel')).toBeEnabled()

@@ -11,7 +11,7 @@ import PaymentHistory from './PaymentHistory'
 import PlanChangePanel, { CancelRow, PlanChangeBanner, PlanChangeDialog, usePlanChange } from './PlanChangePanel'
 import KeepPanel from './KeepPanel'
 import PaymentMethodCard from './PaymentMethodCard'
-import { BillingCard, BillingError, FitConfirmDialog, IntervalToggle, PAID, PlanCard, SUPPORT_PHONE, UsageGrid, cairoDate,
+import { BillingCard, BillingError, FitConfirmDialog, IntervalToggle, requestedInterval, PAID, PlanCard, SUPPORT_PHONE, UsageGrid, cairoDate,
   countsFromUsage, egp, planMisses, smallestFitting } from './billingUi'
 import type { BillingPlan } from '../../api'
 
@@ -34,7 +34,7 @@ export default function BillingTab() {
   const { hash } = useLocation()
   const [data, setData] = useState<BillingOverview | null>(null)
   const [loadError, setLoadError] = useState(false)
-  const [interval, setBillingInterval] = useState<'month' | 'year'>('month')
+  const [interval, setBillingInterval] = useState<'month' | 'year'>(() => requestedInterval() ?? 'month')
   const [busy, setBusy] = useState<string | null>(null)
   const [fitAsk, setFitAsk] = useState<BillingPlan | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -266,7 +266,7 @@ export default function BillingTab() {
               )}
             </section>
           )}
-          {showPlanChange && planChange && <PlanChangePanel pc={pc} plans={data.plans} upgradesOff={!!data.noSavedCard} counts={counts} />}
+          {showPlanChange && planChange && <PlanChangePanel pc={pc} plans={data.plans} counts={counts} />}
           {sub.state === 'active' && planChangeLoaded && !planChange && (
             <LockedNote id="plans" testId="billing-plan-changes-off">
               {t('settings.billing.changesOff')} <span dir="ltr" className="font-semibold whitespace-nowrap">{SUPPORT_PHONE}</span>

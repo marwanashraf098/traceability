@@ -2,12 +2,15 @@ import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, Sparkles } from 'lucide-react'
 import {
-  FreeGateMe, FreeGateOwnerView, FreeGatePlan, KeepPiecesView, ServerMessageError,
-  confirmFreeGate, getFreeGate, getPlanChangeQuote, logoutThisDevice, saveFreeGateLocations, saveFreeGateStep,
-  saveFreeGateUsers, startCheckout, upgradePlan,
+  FreeGateMe, FreeGateOwnerView, FreeGatePlan, KeepPiecesView, PlanChangeQuote, ServerMessageError,
+  confirmFreeGate, getFreeGate, getPlanChangeQuote, isKashierPaymentUrl, logoutThisDevice, saveFreeGateLocations,
+  saveFreeGateStep, saveFreeGateUsers, startCheckout, upgradePlan,
 } from '../../api'
 import { clearAccessToken } from '../../auth'
-import { FitConfirmDialog, FitNote, SUPPORT_PHONE, cairoDate, egp, planMisses, smallestFitting } from '../../pages/settings/billingUi'
+import {
+  FitConfirmDialog, FitNote, IntervalToggle, SUPPORT_PHONE, cairoDate, countText, countTexts, egp, hostedUpgradeText,
+  planMisses, smallestFitting,
+} from '../../pages/settings/billingUi'
 import { Button, Modal, Spinner, cn } from '../ui'
 import KeepPiecesPicker from './KeepPiecesPicker'
 
@@ -35,6 +38,11 @@ export default function FreeGateOwner({ onCleared }: { onCleared: () => Promise<
   const [notice, setNotice] = useState<string | null>(null)
   const [fitAsk, setFitAsk] = useState<FreeGatePlan | null>(null)
   const [saving, setSaving] = useState(false)
+  // The plans dialog's Monthly / Yearly toggle (2026-12-11); a yearly paid gate only offers yearly.
+  const [dialogInterval, setDialogInterval] = useState<'month' | 'year'>('month')
+  const [fitInterval, setFitInterval] = useState<'month' | 'year'>('month')
+  // An upgrade paid on Kashier's hosted page (no usable saved card): what it costs, before the page opens.
+  const [hostedAsk, setHostedAsk] = useState<{ code: string; interval: 'month' | 'year'; quote: PlanChangeQuote } | null>(null)
 
   const reload = useCallback(async () => {
     const v = await getFreeGate()
@@ -62,11 +70,12 @@ export default function FreeGateOwner({ onCleared }: { onCleared: () => Promise<
     if (next === 2 || next === 4) reload().catch(fail)
   }
 
-  async function pay(code: string) {
+  async function pay(code: string, interval: 'month' | 'year') {
     setPaying(code)
     setError(null)
     try {
-      const { redirectUrl } = await startCheckout(code, 'month')
+      const { redirectUrl } = await startCheckout(code, interval)
+      if (!isKashierPaymentUrl(redirectUrl)) throw new Error('bad_redirect')
       window.location.assign(redirectUrl)
     } catch (e) {
       fail(e)
@@ -74,15 +83,23 @@ export default function FreeGateOwner({ onCleared }: { onCleared: () => Promise<
     }
   }
 
-  /** Paid gate: the existing upgrade flow — a fresh quote, then the upgrade with the amount shown. */
-  async function upgrade(code: string) {
+  /**
+   * Paid gate: the existing upgrade flow — a fresh quote, then the upgrade with the amount shown. With no usable saved
+   * card the quote says `hosted`: the owner first sees what it costs, then pays on Kashier's page (2026-12-11).
+   */
+  async function upgrade(code: string, interval: 'month' | 'year', confirmed?: PlanChangeQuote) {
     setPaying(code)
     setError(null)
     setNotice(null)
     try {
-      const interval = view?.planInterval ?? 'month'
-      const q = await getPlanChangeQuote(code, interval)
+      const q = confirmed ?? await getPlanChangeQuote(code, interval)
+      if (!confirmed && q.hosted && !q.free) { setHostedAsk({ code, interval, quote: q }); setPaying(null); return }
       const r = await upgradePlan(code, interval, q.chargeMinor)
+      if (r.status === 'redirect') {
+        if (!r.redirectUrl || !isKashierPaymentUrl(r.redirectUrl)) throw new Error('bad_redirect')
+        window.location.assign(r.redirectUrl)
+        return
+      }
       if (r.status === 'upgraded') { await onCleared(); return }
       if (r.status === 'checking') setNotice(t('freeGate.paid.checking'))
       else setError(t('freeGate.paid.declined'))
@@ -92,14 +109,18 @@ export default function FreeGateOwner({ onCleared }: { onCleared: () => Promise<
     setPaying(null)
   }
 
-  /** Every "pay / upgrade" button: a plan that doesn't fit the store asks first (Choose <fitting> / Continue). */
-  function choosePlan(p: FreeGatePlan, asked = false) {
+  /**
+   * Every "pay / upgrade" button: a plan that doesn't fit the store asks first (Choose <fitting> / Continue). The plans
+   * dialog passes its toggle's interval; the other buttons are monthly — except on a yearly paid gate (yearly only).
+   */
+  function choosePlan(p: FreeGatePlan, asked = false, iv?: 'month' | 'year') {
     if (!view) return
-    if (!asked && planMisses(p.limits, view.counts).length > 0) { setFitAsk(p); return }
+    const interval: 'month' | 'year' = view.planInterval === 'year' ? 'year' : iv ?? 'month'
+    if (!asked && planMisses(p.limits, view.counts).length > 0) { setFitAsk(p); setFitInterval(interval); return }
     setFitAsk(null)
     setPlansOpen(false)
-    if (view.planCode && view.planCode !== 'free') upgrade(p.code)
-    else pay(p.code)
+    if (view.planCode && view.planCode !== 'free') upgrade(p.code, interval)
+    else pay(p.code, interval)
   }
 
   async function saveUsers(ids: string[]) {
@@ -134,6 +155,10 @@ export default function FreeGateOwner({ onCleared }: { onCleared: () => Promise<
   const cheapest = plans[0]
   const recommended = plans.find(p => p.code === view.recommendedPlan) ?? plans[plans.length - 1]
   const priceOf = (p?: FreeGatePlan) => (p ? `EGP ${egp(p.amountMinor, lang)}` : '')
+  const yearlyOnly = view.planInterval === 'year'
+  const shownInterval: 'month' | 'year' = yearlyOnly ? 'year' : dialogInterval
+  const priceIn = (p: FreeGatePlan, iv: 'month' | 'year') =>
+    `EGP ${egp(iv === 'year' ? (p.amountYearMinor ?? p.amountMinor) : p.amountMinor, lang)}`
   const free = view.limits ?? view.freeLimits
   const paidGate = !!view.planCode && view.planCode !== 'free'
   const planName = t(`settings.billing.plans.${view.planCode ?? 'free'}`, { defaultValue: view.planCode })
@@ -175,9 +200,8 @@ export default function FreeGateOwner({ onCleared }: { onCleared: () => Promise<
           </h1>
           <p className="text-small text-muted max-w-3xl">
             {paidGate
-              ? t('freeGate.paid.intro', { plan: planName, users: free.users ?? '∞', locations: free.locations ?? '∞',
-                                           pieces: free.pieces ?? '∞' })
-              : t('freeGate.intro', { users: free.users ?? '∞', locations: free.locations ?? '∞', pieces: free.pieces ?? '∞' })}
+              ? t('freeGate.paid.intro', { plan: planName, ...countTexts(free, t) })
+              : t('freeGate.intro', countTexts(free, t))}
           </p>
           <ol className="flex flex-wrap gap-2 mt-1" aria-label={t('freeGate.stepOf', { step })}>
             {STEPS.map((s, i) => (
@@ -330,8 +354,7 @@ export default function FreeGateOwner({ onCleared }: { onCleared: () => Promise<
               <h2 className="text-h3">{t('freeGate.skip.title')}</h2>
               <p className="text-small text-white/80">
                 {smallest
-                  ? t('freeGate.paid.skipBody', { plan: t(`settings.billing.plans.${smallest.code}`), users: view.counts.users,
-                                                  locations: view.counts.locations, pieces: view.counts.pieces })
+                  ? t('freeGate.paid.skipBody', { plan: t(`settings.billing.plans.${smallest.code}`), ...countTexts(view.counts, t) })
                   : t('freeGate.skip.bodyNoFit', { plan: t(`settings.billing.plans.${recommended.code}`) })}
               </p>
               <button type="button" disabled={paying != null} onClick={() => choosePlan(smallest ?? recommended)}
@@ -350,8 +373,7 @@ export default function FreeGateOwner({ onCleared }: { onCleared: () => Promise<
               <h2 className="text-h3">{t('freeGate.skip.title')}</h2>
               <p className="text-small text-white/80">
                 {recommended.fits
-                  ? t('freeGate.skip.body', { plan: t(`settings.billing.plans.${recommended.code}`), users: view.counts.users,
-                                              locations: view.counts.locations, pieces: view.counts.pieces })
+                  ? t('freeGate.skip.body', { plan: t(`settings.billing.plans.${recommended.code}`), ...countTexts(view.counts, t) })
                   : t('freeGate.skip.bodyNoFit', { plan: t(`settings.billing.plans.${recommended.code}`) })}
               </p>
               <button type="button" disabled={paying != null} onClick={() => choosePlan(recommended)} data-testid="free-gate-skip-pay"
@@ -369,24 +391,28 @@ export default function FreeGateOwner({ onCleared }: { onCleared: () => Promise<
 
       {plansOpen && (
         <Modal title={t('freeGate.plansDialog.title')} onClose={() => setPlansOpen(false)}>
+          {!yearlyOnly && (
+            <div className="mb-3" data-testid="free-gate-plans-interval">
+              <IntervalToggle value={dialogInterval} onChange={setDialogInterval} />
+            </div>
+          )}
           <ul className="flex flex-col gap-2" data-testid="free-gate-plans">
             {plans.map(p => (
               <li key={p.code} className={cn('rounded-xl border px-4 py-3 flex items-center gap-3',
                 p.code === recommended?.code ? 'border-trace-blue' : 'border-line')}>
                 <div className="flex-1 min-w-0">
                   <p className="text-small font-semibold text-primary">
-                    {t(`settings.billing.plans.${p.code}`)} · {t('freeGate.plansDialog.perMonth', { price: priceOf(p) })}
+                    {t(`settings.billing.plans.${p.code}`)} · {shownInterval === 'year'
+                      ? t('freeGate.plansDialog.perYear', { price: priceIn(p, 'year') })
+                      : t('freeGate.plansDialog.perMonth', { price: priceIn(p, 'month') })}
                     {p.code === recommended?.code && <span className="ms-2 text-caption text-trace-blue">{t('freeGate.confirm.recommended')}</span>}
                   </p>
-                  <p className="text-caption text-muted">{t('freeGate.plansDialog.limits', {
-                    users: p.limits.users ?? t('freeGate.plansDialog.unlimited'),
-                    locations: p.limits.locations ?? t('freeGate.plansDialog.unlimited'),
-                    pieces: p.limits.pieces ?? t('freeGate.plansDialog.unlimited') })}</p>
+                  <p className="text-caption text-muted">{t('freeGate.plansDialog.limits', countTexts(p.limits, t))}</p>
                   <FitNote plan={p} counts={view.counts} smallest={smallest?.code ?? null} testId={`free-gate-plans-${p.code}`} />
                 </div>
-                <Button size="sm" onClick={() => choosePlan(p)} disabled={paying != null} loading={paying === p.code}>
+                <Button size="sm" onClick={() => choosePlan(p, false, shownInterval)} disabled={paying != null} loading={paying === p.code}>
                   {paidGate ? t('freeGate.paid.upgradeNow', { plan: t(`settings.billing.plans.${p.code}`) })
-                    : t('freeGate.plansDialog.pay', { price: priceOf(p) })}
+                    : t('freeGate.plansDialog.pay', { price: priceIn(p, shownInterval) })}
                 </Button>
               </li>
             ))}
@@ -395,7 +421,24 @@ export default function FreeGateOwner({ onCleared }: { onCleared: () => Promise<
       )}
       {fitAsk && (
         <FitConfirmDialog plan={fitAsk} fitting={smallest} onClose={() => setFitAsk(null)}
-          onFitting={p => choosePlan(p, true)} onContinue={p => choosePlan(p, true)} />
+          onFitting={p => choosePlan(p, true, fitInterval)} onContinue={p => choosePlan(p, true, fitInterval)} />
+      )}
+      {hostedAsk && (
+        <Modal title={t('settings.billing.change.upgradeTitle', { plan: t(`settings.billing.plans.${hostedAsk.code}`) })}
+          onClose={() => paying == null && setHostedAsk(null)}>
+          <div className="space-y-3" data-testid="free-gate-hosted-upgrade">
+            <p className="text-small text-primary">{hostedUpgradeText(hostedAsk.quote, t, lang)}</p>
+            <div className="flex flex-wrap justify-end gap-2 pt-1">
+              <Button variant="secondary" onClick={() => setHostedAsk(null)} disabled={paying != null}>
+                {t('settings.billing.change.back')}
+              </Button>
+              <Button onClick={() => upgrade(hostedAsk.code, hostedAsk.interval, hostedAsk.quote)}
+                loading={paying === hostedAsk.code} disabled={paying != null}>
+                {t('settings.billing.change.confirmUpgradeHosted', { amount: egp(hostedAsk.quote.chargeMinor, lang) })}
+              </Button>
+            </div>
+          </div>
+        </Modal>
       )}
     </main>
   )
@@ -514,7 +557,8 @@ function Confirm({ view, date, priceOf, recommended, paying, paidGate, canBuy, o
 
       <label className="flex items-start gap-3 text-small text-primary" data-testid="free-gate-ack">
         <input type="checkbox" checked={ack} onChange={e => setAck(e.target.checked)} className="mt-1" />
-        <span>{t('freeGate.confirm.ack', { pieces: c.held, date, users: c.signedOut })}</span>
+        <span>{t('freeGate.confirm.ack', { pieces: c.held, piecesText: countText('pieces', c.held, t), date,
+                                           usersText: countText('users', c.signedOut, t) })}</span>
       </label>
 
       {error && <p role="alert" className="text-small text-danger" data-testid="free-gate-confirm-error">{error}</p>}
