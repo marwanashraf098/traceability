@@ -22,6 +22,13 @@ public class FulfillService {
     private final AuditService    auditService;
     private final int             lookbackDays;
 
+    /**
+     * The Bosta re-link, run after an unpack closes a waybill deleted in Bosta (BROEK BRK-48413-EG). Set by Spring
+     * through {@link #setBostaRelink}; null when the service is built by hand (tests) — the unpack then only closes
+     * the dead waybill and the next relink trigger (ActiveForwardLegCheckJob) links the new one.
+     */
+    private org.springframework.beans.factory.ObjectProvider<com.traceability.integrations.bosta.BostaRelink> bostaRelink;
+
     public FulfillService(JdbcTemplate jdbc,
                           InventoryLedger ledger,
                           AuditService auditService,
@@ -30,6 +37,11 @@ public class FulfillService {
         this.ledger       = ledger;
         this.auditService = auditService;
         this.lookbackDays = lookbackDays;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setBostaRelink(org.springframework.beans.factory.ObjectProvider<com.traceability.integrations.bosta.BostaRelink> bostaRelink) {
+        this.bostaRelink = bostaRelink;
     }
 
     // ── Queue ─────────────────────────────────────────────────────────────────
@@ -1595,11 +1607,12 @@ public class FulfillService {
         }
         // A cancelled order never ships, so its waybill's state doesn't decide anything (LEFT_CUSTODY above still
         // refuses when a piece left); the waybill check below is for an order going back to the queue.
+        UUID deadBostaLeg = null;
         if (!selfPickup && !cancelled) {
             // The newest forward leg (UUIDv4 is not time-ordered — created_at, id only as the tie-break). Ended or
             // deleted at the courier → unpacking would put the order outside the pickable gate, hidden everywhere.
             List<Map<String, Object>> leg = jdbc.queryForList(
-                "SELECT internal_state::text AS state, provider_deleted_at FROM shipments " +
+                "SELECT id, provider, internal_state::text AS state, provider_deleted_at FROM shipments " +
                 "WHERE order_id = ? AND tenant_id = ? AND shipment_leg = 'forward' " +
                 "ORDER BY created_at DESC, id DESC LIMIT 1",
                 orderId, tenantId);
@@ -1614,6 +1627,9 @@ public class FulfillService {
                     "The waybill for order " + n + " was cancelled or deleted at the courier. Sort out the waybill first — " +
                     "unpacking now would hide the order.",
                     "بوليصة الطلب " + n + " أُلغيت أو حُذفت لدى شركة الشحن. عالج البوليصة أولاً — فكّ الطلب الآن سيُخفيه.");
+            }
+            if (deletedBeforeItMoved && "bosta".equals(leg.get(0).get("provider"))) {
+                deadBostaLeg = (UUID) leg.get(0).get("id");
             }
         }
         List<Map<String, Object>> session = jdbc.queryForList(
@@ -1722,6 +1738,16 @@ public class FulfillService {
         // Shopify's current quantity (the ingest's code path).
         int linesRestored = com.traceability.integrations.shopify.ShopifySyncService
             .restoreAddedLineQuantities(jdbc, tenantId, orderId);
+        // BROEK BRK-48413-EG (2026-12-11): the waybill Bosta deleted was kept 'created' only because the parcel was
+        // packed on it (BostaDeletionService KEPT_PIECES_OUT). Unpacked, nothing holds it any more: close it the way a
+        // confirmed deletion does ('cancelled', no history row, no piece writes) so it stops holding the order's one
+        // live forward slot, then re-link the waybill the merchant booked again (after commit). Before, the dead leg
+        // stayed 'created' and every re-booking was refused 'active_forward_leg' — the order sat with no waybill.
+        boolean deadLegClosed = deadBostaLeg != null && jdbc.update(
+            "UPDATE shipments SET internal_state = 'cancelled'::shipment_internal_state " +
+            "WHERE id = ? AND tenant_id = ? AND provider = 'bosta' AND shipment_leg = 'forward' " +
+            "  AND internal_state = 'created' AND provider_deleted_at IS NOT NULL",
+            deadBostaLeg, tenantId) == 1;
 
         Map<String, Object> audit = new LinkedHashMap<>();
         audit.put("reason", reason);
@@ -1730,7 +1756,12 @@ public class FulfillService {
         audit.put("previousStatus", status);
         audit.put("pieceIds", pieceIds);
         if (order.get("edit_diff") != null) audit.put("shopifyEditDiff", order.get("edit_diff"));
+        if (deadLegClosed) audit.put("deletedWaybillClosed", deadBostaLeg.toString());
         auditService.record(actorUserId, "order_unpacked", "order", orderId.toString(), audit);
+        if (deadLegClosed && bostaRelink != null) {
+            com.traceability.integrations.bosta.BostaRelink relink = bostaRelink.getIfAvailable();
+            if (relink != null) relink.relinkAfterCommit(tenantId, orderId, "unpack_deleted_waybill");
+        }
 
         return new UnpackOrderResult(orderId, number, pieceIds.size(), status, "new", selfPickup);
     }

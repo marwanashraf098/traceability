@@ -103,7 +103,11 @@ public class BostaRelink {
                 "FROM unlinked_bosta_deliveries u WHERE u.tenant_id = ? AND u.resolved = false AND u.raw IS NOT NULL " +
                 "  AND " + ShipmentLinkService.forwardLinkableTypeSql("u") + " " +
                 "  AND (u.business_reference IS NOT NULL OR u.raw #>> '{shopifyInfo,orderId}' IS NOT NULL) " +
-                "ORDER BY u.first_seen_at, u.id", tenantId));
+                // Newest first (BROEK BRK-48413-EG, 2026-12-11): when the merchant booked the order again more than
+                // once, the LATEST booking is the one they printed — it takes the free slot, and every older one is
+                // then refused 'active_forward_leg' (the two-waybills alert names them). Oldest-first linked the
+                // older re-booking and refused the printed one.
+                "ORDER BY u.first_seen_at DESC, u.id DESC", tenantId));
             List<Outcome> out = new ArrayList<>();
             if (rows == null) return out;
             for (Map<String, Object> u : rows) {
