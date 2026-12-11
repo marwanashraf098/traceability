@@ -95,6 +95,7 @@ class BostaActiveForwardLegRelinkTest {
     @Autowired ActiveForwardLegCheckJob  check;
     @Autowired BostaRelink               relink;
     @Autowired ExceptionService          exceptions;
+    @Autowired com.traceability.inventory.VariantStockService stock;
     @MockBean  BostaGateway              gateway;
     @MockBean  BostaV2Client             bostaV2;
     @MockBean  JobScheduler              jobScheduler;
@@ -436,13 +437,14 @@ class BostaActiveForwardLegRelinkTest {
 
     /**
      * BROEK BRK-48413-EG (2026-12-11): a packed order whose waybill was deleted in Bosta (kept 'created' because the
-     * parcel was packed on it — KEPT_PIECES_OUT) and booked again TWICE. Unpacking it closes the dead waybill and
-     * re-links the NEWEST booking (the one the merchant printed); the older one is refused 'active_forward_leg'.
+     * parcel was packed on it — KEPT_PIECES_OUT) and booked again TWICE. Unpacking it leaves the dead waybill 'created'
+     * (the order stays pickable) and re-links the NEWEST booking (the one the merchant printed), which closes the dead
+     * waybill in the same transaction; the older one is refused 'active_forward_leg'.
      * Before: the dead waybill stayed 'created', both bookings were refused 'active_forward_leg' for good, and when it
      * did re-link it took the oldest booking.
      */
     @Test
-    void a11_brk48413Shape_unpackClosesDeletedWaybill_newestRebookingLinked() throws Exception {
+    void a11_brk48413Shape_unpackKeepsDeletedWaybill_newestRebookingLinksAndClosesIt() throws Exception {
         Shop s = new Shop("AFL11");
         Order o = s.order("BRK-48413-EG");
         String pieceId = s.f.pieceId(o.piece());
@@ -478,13 +480,10 @@ class BostaActiveForwardLegRelinkTest {
             HttpMethod.POST, new HttpEntity<>(Map.of("reason", "other", "note", "Waybill deleted in Bosta"), h), Map.class);
         assertThat(r.getStatusCode()).as(String.valueOf(r.getBody())).isEqualTo(HttpStatus.OK);
 
-        // The dead waybill is closed the confirmed-deletion way: 'cancelled', no history row.
-        Map<String, Object> old = leg(o.tracking());
-        assertThat(old.get("internal_state")).isEqualTo("cancelled");
-        assertThat(old.get("provider_deleted_reason")).isEqualTo("deleted_in_bosta");
-        assertThat(count("SELECT COUNT(*) FROM shipment_status_history WHERE shipment_id = ?", o.shipment())).isZero();
+        // Unpack leaves the dead waybill 'created' (as before PR #20): the order stays pickable with its stock counted.
+        assertThat(leg(o.tracking()).get("internal_state")).isEqualTo("created");
         assertThat(jdbc.queryForObject("SELECT status::text FROM pieces WHERE id = ?", String.class, pieceId)).isEqualTo("available");
-        assertThat(jdbc.queryForObject("SELECT metadata->>'deletedWaybillClosed' FROM audit_log WHERE action = 'order_unpacked' " +
+        assertThat(jdbc.queryForObject("SELECT metadata->>'deletedWaybillRelink' FROM audit_log WHERE action = 'order_unpacked' " +
             "AND target_id = ?", String.class, o.id().toString())).isEqualTo(o.shipment().toString());
 
         // The re-link runs after commit: the printed (newest) booking links, the older one is refused.
@@ -501,6 +500,100 @@ class BostaActiveForwardLegRelinkTest {
         assertThat(unlinked(olderTn).get("relink_outcome")).isEqualTo("refused:active_forward_leg");
         assertThat(count("SELECT COUNT(*) FROM shipments WHERE tracking_number = ?", olderTn)).isZero();
         assertThat(jdbc.queryForObject("SELECT status::text FROM orders WHERE id = ?", String.class, o.id())).isEqualTo("new");
+        // The link closed the dead waybill the confirmed-deletion way, in the same transaction: 'cancelled', no history row.
+        Map<String, Object> old = leg(o.tracking());
+        assertThat(old.get("internal_state")).isEqualTo("cancelled");
+        assertThat(old.get("provider_deleted_reason")).isEqualTo("deleted_in_bosta");
+        assertThat(count("SELECT COUNT(*) FROM shipment_status_history WHERE shipment_id = ?", o.shipment())).isZero();
+        // The only "two waybills" alert left is the older booking's (really a second live booking in Bosta) — none
+        // for the printed one the dead leg used to block.
+        assertThat(alerts(s, "unmatched_delivery")).extracting(a -> a.get("tracking_number"))
+            .as("no two-waybills alert caused by the dead leg").containsOnly(olderTn);
+    }
+
+    // ── a12 / a13 (review of PR #20) ──────────────────────────────────────────
+
+    /** The a11 setup up to the deletion: packed order, its Bosta waybill deleted and kept 'created' (KEPT_PIECES_OUT). */
+    private String packedWithDeletedWaybill(Shop s, Order o) {
+        String pieceId = s.f.pieceId(o.piece());
+        allocate(o, pieceId, "awaiting_pickup");
+        jdbc.update("UPDATE orders SET status = 'awaiting_pickup'::order_status WHERE id = ?", o.id());
+        bosta.remove(o.tracking());
+        jdbc.update("UPDATE shipments SET provider_not_found_at = now() - INTERVAL '31 minutes', not_found_count = 2, " +
+            "last_not_found_at = now() WHERE id = ?", o.shipment());
+        assertThat(TenantContext.runAs(s.f.tenant, () -> deletion.tryConfirm(s.f.tenant, o.shipment())))
+            .isEqualTo(BostaDeletionService.Confirmation.KEPT_PIECES_OUT);
+        return pieceId;
+    }
+
+    @SuppressWarnings("rawtypes")
+    private ResponseEntity<Map> unpack(Shop s, Order o) {
+        String token = jwt.issueAccessToken(s.f.user("Hany" + UUID.randomUUID().toString().substring(0, 6), "manager"),
+            s.f.tenant, "manager");
+        HttpHeaders h = new HttpHeaders();
+        h.setBearerAuth(token);
+        h.setContentType(MediaType.APPLICATION_JSON);
+        return rest.exchange("http://localhost:" + port + "/api/v1/fulfill/" + o.id() + "/unpack-order",
+            HttpMethod.POST, new HttpEntity<>(Map.of("reason", "other", "note", "Waybill deleted in Bosta"), h), Map.class);
+    }
+
+    /**
+     * Review of PR #20, finding 2 (a): unpacking an order whose waybill was deleted in Bosta, before it is booked again,
+     * must not hide it — it stays in the Pick & Pack queue (its newest forward leg is still 'created') and its line is
+     * still counted as committed stock. Before the fix the dead leg was cancelled on unpack: the order left the queue and
+     * its unit became sellable.
+     */
+    @Test
+    void a12_unpackDeletedWaybill_noRebookingYet_orderStaysInQueueAndReservesStock() {
+        Shop s = new Shop("AFL12");
+        Order o = s.order("BRK-50012-EG");
+        packedWithDeletedWaybill(s, o);
+
+        @SuppressWarnings("rawtypes")
+        ResponseEntity<Map> r = unpack(s, o);
+        assertThat(r.getStatusCode()).as(String.valueOf(r.getBody())).isEqualTo(HttpStatus.OK);
+
+        assertThat(leg(o.tracking()).get("internal_state")).isEqualTo("created");
+        String token = jwt.issueAccessToken(s.packer, s.f.tenant, "worker");
+        HttpHeaders h = new HttpHeaders();
+        h.setBearerAuth(token);
+        @SuppressWarnings("rawtypes")
+        ResponseEntity<List> q = rest.exchange("http://localhost:" + port + "/api/v1/fulfill/queue",
+            HttpMethod.GET, new HttpEntity<>(h), List.class);
+        assertThat(q.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(((List<?>) q.getBody()).stream().map(m -> String.valueOf(((Map<?, ?>) m).get("id"))).toList())
+            .as("the order is still in the Pick & Pack queue").contains(o.id().toString());
+        assertThat(TenantContext.runAs(s.f.tenant, () -> stock.forVariant(stock.computeAll(), s.variant).committed()))
+            .as("its unit is still committed").isEqualTo(1);
+    }
+
+    /**
+     * Review of PR #20, finding 2 (c): a frozen order (a piece already left with it — OrderLineFreeze clause 3) is
+     * unchanged: unpack is refused WAYBILL_ENDED, the dead leg stays 'created', the pieces stay packed, and a new booking
+     * is not linked over it (the dead leg still blocks: the order is not free of its waybill).
+     */
+    @Test
+    void a13_frozenOrder_unpackRefused_deadLegKept_newBookingNotLinked() {
+        Shop s = new Shop("AFL13");
+        Order o = s.order("BRK-50013-EG");
+        String pieceId = packedWithDeletedWaybill(s, o);
+        jdbc.update("INSERT INTO piece_events (tenant_id, piece_id, event_type, order_id, shipment_id, from_status, to_status) " +
+            "VALUES (?, ?, 'handed_to_courier', ?, ?, 'awaiting_pickup', 'with_courier')",
+            s.f.tenant, pieceId, o.id(), o.shipment());
+
+        @SuppressWarnings("rawtypes")
+        ResponseEntity<Map> r = unpack(s, o);
+        assertThat(r.getStatusCode()).as(String.valueOf(r.getBody())).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(String.valueOf(r.getBody())).contains("WAYBILL_ENDED");
+        assertThat(leg(o.tracking()).get("internal_state")).isEqualTo("created");
+        assertThat(jdbc.queryForObject("SELECT status::text FROM pieces WHERE id = ?", String.class, pieceId))
+            .isEqualTo("awaiting_pickup");
+
+        String again = PackFixtures.nextTracking();
+        inBosta(again, o.number(), 10);
+        webhook(s, again, 10);
+        assertThat(count("SELECT COUNT(*) FROM shipments WHERE tracking_number = ?", again)).isZero();
+        assertThat(leg(o.tracking()).get("internal_state")).isEqualTo("created");
     }
 
     // ── helpers (a9 / a10) ────────────────────────────────────────────────────

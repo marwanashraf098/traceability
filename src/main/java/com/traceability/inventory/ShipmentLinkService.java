@@ -59,6 +59,34 @@ public class ShipmentLinkService {
      */
     public static final String REASON_ACTIVE_FORWARD_LEG = "ACTIVE_FORWARD_LEG";
 
+    /**
+     * A DEAD forward Bosta leg (alias the shipment row): still 'created', but confirmed deleted in Bosta — kept open by
+     * BostaDeletionService only because the parcel was packed on it (KEPT_PIECES_OUT). The ONE definition
+     * (BostaRelink's active_forward_leg rule and {@link #createOrFindShipment} use it). Review fix 2026-12-11, BROEK
+     * BRK-48413-EG: such a leg no longer refuses a re-booked waybill once the order holds nothing on it.
+     */
+    public static String deadForwardLegSql(String alias) {
+        return "(" + alias + ".provider = 'bosta' AND " + alias + ".shipment_leg = 'forward' AND "
+             + alias + ".internal_state = 'created' AND " + alias + ".provider_deleted_at IS NOT NULL)";
+    }
+
+    /**
+     * True when nothing of the order rides on a forward waybill any more: no packed allocation, no allocated piece
+     * awaiting pickup / with the courier / delivered, no forward leg in an open pickup session. Only then may a dead
+     * leg ({@link #deadForwardLegSql}) be closed for a new waybill.
+     */
+    static boolean orderFreeOfForwardWaybill(JdbcTemplate jdbc, UUID tenantId, UUID orderId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+            "SELECT NOT EXISTS (SELECT 1 FROM allocations a JOIN order_items oi ON oi.id = a.order_item_id " +
+            "    JOIN pieces p ON p.id = a.piece_id " +
+            "  WHERE oi.order_id = ? AND a.tenant_id = ? AND a.status <> 'released' " +
+            "    AND (a.status = 'packed' OR p.status IN ('awaiting_pickup', 'with_courier', 'delivered'))) " +
+            "AND NOT EXISTS (SELECT 1 FROM pickup_shipments ps JOIN pickups pu ON pu.id = ps.pickup_id AND pu.tenant_id = ps.tenant_id " +
+            "    JOIN shipments s ON s.id = ps.shipment_id AND s.tenant_id = ps.tenant_id " +
+            "  WHERE s.order_id = ? AND s.tenant_id = ? AND s.shipment_leg = 'forward' AND pu.session_status = 'open')",
+            Boolean.class, orderId, tenantId, orderId, tenantId));
+    }
+
     /** The V104 partial unique index behind {@link #REASON_ACTIVE_FORWARD_LEG}. */
     static final String ACTIVE_FORWARD_INDEX = "ux_active_forward_shipment_per_order";
 
@@ -1075,10 +1103,13 @@ public class ShipmentLinkService {
 
         // 2026-11-05: a live Bosta forward leg with another waybill → refuse before any write (V104 would refuse
         // the INSERT and abort the caller's transaction). Checked before yieldToBosta so a refusal never cancels
-        // a generic leg first.
+        // a generic leg first. A DEAD leg (deleted in Bosta, still 'created') doesn't count once nothing of the
+        // order rides on it — it is closed just before the INSERT below (2026-12-11, BRK-48413-EG).
+        boolean deadLegReplaceable = orderFreeOfForwardWaybill(jdbc, tenantId, orderId);
         if (Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT EXISTS (SELECT 1 FROM shipments WHERE order_id = ? AND tenant_id = ? AND provider = 'bosta' " +
-                "  AND shipment_leg = 'forward' AND internal_state NOT IN ('terminated', 'cancelled'))",
+                "SELECT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = ? AND s.tenant_id = ? AND s.provider = 'bosta' " +
+                "  AND s.shipment_leg = 'forward' AND s.internal_state NOT IN ('terminated', 'cancelled')" +
+                (deadLegReplaceable ? " AND NOT " + deadForwardLegSql("s") : "") + ")",
                 Boolean.class, orderId, tenantId))) {
             throw new ActiveForwardLegException(orderId);
         }
@@ -1087,6 +1118,20 @@ public class ShipmentLinkService {
         if (com.traceability.courier.GenericShipments.yieldToBosta(jdbc, tenantId, orderId)
                 == com.traceability.courier.GenericShipments.BostaLink.BLOCKED) {
             throw new GenericLegBlocksBostaException(orderId);
+        }
+
+        // The dead leg gives its one live forward slot (V104) to the new waybill — closed the way a confirmed deletion
+        // closes ('cancelled', no history row, no piece writes), in the same transaction as the INSERT, so the order is
+        // never left with no live forward leg (it stays pickable on the new 'created' leg).
+        if (deadLegReplaceable) {
+            int closed = jdbc.update(
+                "UPDATE shipments s SET internal_state = 'cancelled'::shipment_internal_state " +
+                "WHERE s.order_id = ? AND s.tenant_id = ? AND " + deadForwardLegSql("s"),
+                orderId, tenantId);
+            if (closed > 0) {
+                log.info("createOrFindShipment: order {} — closed {} dead Bosta forward leg(s) for new waybill {}",
+                         orderId, closed, trackingNumber);
+            }
         }
 
         UUID id = UUID.randomUUID();

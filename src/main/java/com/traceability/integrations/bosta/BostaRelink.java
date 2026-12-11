@@ -39,7 +39,9 @@ import java.util.UUID;
  *   <li>not frozen (OrderLineFreeze — the order's goods left custody) → else 'frozen';</li>
  *   <li>no forward leg of the order in an open pickup session → else 'pickup_session';</li>
  *   <li>no piece of the order packed (a packed allocation — the parcel carries the old label) → else 'packed';</li>
- *   <li>no live Bosta forward leg any more → else 'active_forward_leg' (the old one hasn't ended);</li>
+ *   <li>no live Bosta forward leg any more → else 'active_forward_leg' (the old one hasn't ended). A DEAD leg
+ *       (ShipmentLinkService.deadForwardLegSql — deleted in Bosta, still 'created') doesn't count: rule 5 already
+ *       proved nothing is packed on it, and the link closes it in the same transaction as the new leg;</li>
  *   <li>then ShipmentLinkService.tryMatchDelivery — the normal matcher (strong reference, the V169 generic-leg
  *       rule, the V104 one-live-forward-leg rule); linked → the row is resolved there; any other result → refused
  *       with that reason.</li>
@@ -157,8 +159,9 @@ public class BostaRelink {
             return REFUSED + "packed";
         }
         if (Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT EXISTS (SELECT 1 FROM shipments WHERE order_id = ? AND tenant_id = ? AND provider = 'bosta' " +
-                "  AND shipment_leg = 'forward' AND internal_state NOT IN ('terminated', 'cancelled'))",
+                "SELECT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = ? AND s.tenant_id = ? AND s.provider = 'bosta' " +
+                "  AND s.shipment_leg = 'forward' AND s.internal_state NOT IN ('terminated', 'cancelled') " +
+                "  AND NOT " + ShipmentLinkService.deadForwardLegSql("s") + ")",
                 Boolean.class, orderId, tenantId))) {
             return REFUSED + "active_forward_leg";
         }

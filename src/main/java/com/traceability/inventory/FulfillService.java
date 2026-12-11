@@ -1739,15 +1739,11 @@ public class FulfillService {
         int linesRestored = com.traceability.integrations.shopify.ShopifySyncService
             .restoreAddedLineQuantities(jdbc, tenantId, orderId);
         // BROEK BRK-48413-EG (2026-12-11): the waybill Bosta deleted was kept 'created' only because the parcel was
-        // packed on it (BostaDeletionService KEPT_PIECES_OUT). Unpacked, nothing holds it any more: close it the way a
-        // confirmed deletion does ('cancelled', no history row, no piece writes) so it stops holding the order's one
-        // live forward slot, then re-link the waybill the merchant booked again (after commit). Before, the dead leg
-        // stayed 'created' and every re-booking was refused 'active_forward_leg' — the order sat with no waybill.
-        boolean deadLegClosed = deadBostaLeg != null && jdbc.update(
-            "UPDATE shipments SET internal_state = 'cancelled'::shipment_internal_state " +
-            "WHERE id = ? AND tenant_id = ? AND provider = 'bosta' AND shipment_leg = 'forward' " +
-            "  AND internal_state = 'created' AND provider_deleted_at IS NOT NULL",
-            deadBostaLeg, tenantId) == 1;
+        // packed on it (BostaDeletionService KEPT_PIECES_OUT). Unpacked, the leg is left exactly as it is — still
+        // 'created', so the order stays the newest-leg-'created' order the pickable gate wants (in the queue, its stock
+        // reserved). Closing it here hid the order and released its stock until a new waybill arrived (review fix,
+        // 2026-12-11). The re-link after commit links a waybill the merchant already booked again; the link itself
+        // closes the dead leg in the same transaction as the new leg's INSERT (ShipmentLinkService.createOrFindShipment).
 
         Map<String, Object> audit = new LinkedHashMap<>();
         audit.put("reason", reason);
@@ -1756,9 +1752,9 @@ public class FulfillService {
         audit.put("previousStatus", status);
         audit.put("pieceIds", pieceIds);
         if (order.get("edit_diff") != null) audit.put("shopifyEditDiff", order.get("edit_diff"));
-        if (deadLegClosed) audit.put("deletedWaybillClosed", deadBostaLeg.toString());
+        if (deadBostaLeg != null) audit.put("deletedWaybillRelink", deadBostaLeg.toString());
         auditService.record(actorUserId, "order_unpacked", "order", orderId.toString(), audit);
-        if (deadLegClosed && bostaRelink != null) {
+        if (deadBostaLeg != null && bostaRelink != null) {
             com.traceability.integrations.bosta.BostaRelink relink = bostaRelink.getIfAvailable();
             if (relink != null) relink.relinkAfterCommit(tenantId, orderId, "unpack_deleted_waybill");
         }
