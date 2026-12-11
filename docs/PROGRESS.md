@@ -18,6 +18,21 @@
   Main level is the Part D P2 design; a partial send (send the −N for items with an active level, move the rest to
   `payload.excluded` reason `main_level_inactive` and out of `piece_ids` so their return adds no +1) needs Marawan's
   decision first.
+- `c7e4a4a` self-pickup hand-over: the Fulfill hand-over screen shows "Collected" only after
+  `POST /fulfill/{id}/handover` succeeds; a refusal or network error keeps the screen with the reason (EN + AR).
+  Tests: repackNeededHandOver.test.tsx (5).
+- `2d225c9` the top bar's open-alert count: `OpenExceptionCountCache` answers `GET /exceptions/count` from a per-tenant
+  cache (`exceptions.count-cache-seconds`, 60; 0 in tests = off), cleared when an alert opens / resolves in that tenant.
+  Tests: OpenExceptionCountCacheTest (8).
+- `abf235b` alert email flood: the immediate alert job sends at most `flood-threshold` (10) emails per tenant per
+  `flood-window-minutes` (60), then one summary; the digest / immediate formatter groups 5+ alerts of one type into
+  one section (`ExceptionEmailFormatter.GROUP_THRESHOLD`). Tests: ExceptionEmailGroupingTest g1–g7.
+- `c2c6fdb` BROEK BRK-48413-EG (ClickUp 123ru7v2nq1): unpacking an order (→ 'new') whose newest forward leg is a Bosta
+  waybill confirmed deleted before it moved closes that leg ('cancelled', no history, audit `deletedWaybillClosed`) and
+  re-links after commit; `BostaRelink.relinkStrandedUnlinked` now takes the NEWEST stranded delivery first (the one the
+  merchant printed), older ones are refused active_forward_leg. Not changed: other ingest link paths reviving a
+  cancelled order; the unpack-to-cancelled path. Test: BostaActiveForwardLegRelinkTest a11 (fails without either part).
+- Soccer Corner purge (ClickUp 123ru7v3tcd) is prod data — not touched.
 - Shopify review 2.2.2 plan, "Confirm in the code": `/auth/shopify/install` and `/auth/shopify/callback` exist
   (`ShopifyOAuthController`); toml `embedded = true`, `application_url = https://app.tracedtech.com`, managed install;
   no admin extensions (no `extensions/`); the reinstall relink lives in the token exchange only
