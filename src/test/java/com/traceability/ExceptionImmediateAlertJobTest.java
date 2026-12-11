@@ -384,4 +384,104 @@ class ExceptionImmediateAlertJobTest {
         verify(emailGateway, times(1)).send(eq(ownerAEmail), anyString(), anyString());
         verify(emailGateway, never()).send(eq(ownerBEmail), any(), any());
     }
+    // -----------------------------------------------------------------------
+    // (h) FLOOD WAIT: a type already emailed >= flood-threshold (10) times in the
+    //     last flood-window-minutes (60) is held — not emailed, not recorded —
+    //     and goes out once the window has passed. Other types are unaffected.
+    // -----------------------------------------------------------------------
+    private String criticalType(UUID tenantId) {
+        return TenantContext.runAs(tenantId, () ->
+                exceptionService.detectAllOpen().stream()
+                        .filter(e -> "CRITICAL".equals(e.get("severity")))
+                        .map(e -> String.valueOf(e.get("type")))
+                        .findFirst().orElseThrow());
+    }
+
+    private void seedSentLedgerRows(UUID tenantId, String type, int count, String age) {
+        for (int i = 0; i < count; i++) {
+            jdbc.update(
+                    "INSERT INTO exception_notifications (tenant_id, exception_type, subject_key, channel, notified_at) " +
+                    "VALUES (?, ?, ?, 'immediate', now() - ?::interval)",
+                    tenantId, type, "earlier-" + i, age);
+        }
+    }
+
+    private long ledgerCountForType(UUID tenantId, String type) {
+        return jdbc.queryForObject(
+                "SELECT COUNT(*) FROM exception_notifications " +
+                "WHERE tenant_id = ? AND channel = 'immediate' AND exception_type = ?",
+                Long.class, tenantId, type);
+    }
+
+    @Test
+    void floodWait_typeAtThreshold_heldAndNotRecorded_thenSentOnceWindowPasses() {
+        UUID tenantId = seedTenant("ImmH1");
+        UUID storeId = seedStore(tenantId);
+        String ownerEmail = "owner-" + UUID.randomUUID() + "@test.com";
+        seedUser(tenantId, ownerEmail, "owner", true);
+        seedCritical(tenantId, storeId);
+        seedHigh(tenantId, storeId);
+        String flooding = criticalType(tenantId);
+        seedSentLedgerRows(tenantId, flooding, 10, "10 minutes");
+
+        job.run();
+
+        // The HIGH item still goes out; the flooding CRITICAL type is held.
+        ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
+        verify(emailGateway, times(1)).send(eq(ownerEmail), anyString(), body.capture());
+        assertThat(body.getValue()).contains("must be physically unpacked");
+        assertThat(body.getValue()).doesNotContain("marked as lost");
+        assertThat(ledgerCountForType(tenantId, flooding)).isEqualTo(10L);   // held item not recorded
+        assertThat(immediateLedgerCount(tenantId)).isEqualTo(11L);            // + the HIGH row
+
+        // Still inside the window: nothing new.
+        reset(emailGateway);
+        job.run();
+        verify(emailGateway, never()).send(any(), any(), any());
+
+        // The window passes → the held item is sent and recorded.
+        jdbc.update("UPDATE exception_notifications SET notified_at = now() - interval '2 hours' " +
+                    "WHERE tenant_id = ? AND exception_type = ?", tenantId, flooding);
+        reset(emailGateway);
+        job.run();
+        ArgumentCaptor<String> later = ArgumentCaptor.forClass(String.class);
+        verify(emailGateway, times(1)).send(eq(ownerEmail), anyString(), later.capture());
+        assertThat(later.getValue()).contains("marked as lost");
+        assertThat(later.getValue()).doesNotContain("must be physically unpacked");
+        assertThat(ledgerCountForType(tenantId, flooding)).isEqualTo(11L);
+    }
+
+    @Test
+    void floodWait_everyNewItemFlooding_noEmailAtAll() {
+        UUID tenantId = seedTenant("ImmH2");
+        UUID storeId = seedStore(tenantId);
+        String ownerEmail = "owner-" + UUID.randomUUID() + "@test.com";
+        seedUser(tenantId, ownerEmail, "owner", true);
+        seedCritical(tenantId, storeId);
+        String flooding = criticalType(tenantId);
+        seedSentLedgerRows(tenantId, flooding, 12, "5 minutes");
+
+        job.run();
+
+        verify(emailGateway, never()).send(any(), any(), any());
+        assertThat(ledgerCountForType(tenantId, flooding)).isEqualTo(12L);
+    }
+
+    @Test
+    void floodWait_typeUnderThreshold_sentAsBefore() {
+        UUID tenantId = seedTenant("ImmH3");
+        UUID storeId = seedStore(tenantId);
+        String ownerEmail = "owner-" + UUID.randomUUID() + "@test.com";
+        seedUser(tenantId, ownerEmail, "owner", true);
+        seedCritical(tenantId, storeId);
+        String type = criticalType(tenantId);
+        seedSentLedgerRows(tenantId, type, 9, "10 minutes");      // one under the threshold
+
+        job.run();
+
+        ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
+        verify(emailGateway, times(1)).send(eq(ownerEmail), anyString(), body.capture());
+        assertThat(body.getValue()).contains("marked as lost");
+        assertThat(ledgerCountForType(tenantId, type)).isEqualTo(10L);
+    }
 }
