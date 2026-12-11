@@ -2,6 +2,7 @@ package com.traceability.inventory;
 
 import com.traceability.TestPostgres;
 import com.traceability.integrations.shopify.ShopifyGateway;
+import com.traceability.integrations.shopify.ShopifyException;
 import com.traceability.integrations.shopify.ShopifyLocationGateway;
 import com.traceability.integrations.shopify.ShopifyMainLevelInactiveException;
 import com.traceability.integrations.shopify.ShopifyTokenProvider;
@@ -319,6 +320,53 @@ class MainLevelInactiveGuardTest {
         Map<String, Object> a = critical(t, "transfer_out");
         assertThat(a).isNotNull();
         assertThat(a.toString()).contains("SKU-d6-hidden");
+    }
+
+    @Test
+    void d6b_transferOut_hiddenLeftOut_firstSendRejected_sweepRetrySucceeds_alertStillNamesTheHidden() {
+        T t = tenant("d6b");
+        UUID product2 = UUID.randomUUID(), variant2 = UUID.randomUUID();
+        String item2 = "gid://shopify/InventoryItem/d6c-" + variant2.toString().substring(0, 6);
+        jdbc.update("INSERT INTO products (id, tenant_id, store_id, external_id, title, status) VALUES (?, ?, ?, ?, 'P2', 'active')",
+            product2, t.tenant(), t.store(), "gid://shopify/Product/2-" + t.shop());
+        jdbc.update("INSERT INTO variants (id, tenant_id, product_id, external_id, title, sku, shopify_inventory_item_id) " +
+            "VALUES (?, ?, ?, ?, 'V2', 'SKU-d6b-hidden', ?)", variant2, t.tenant(), product2,
+            "gid://shopify/ProductVariant/2-" + t.shop(), item2);
+        String shown = piece(t);
+        String hidden = piece(t);
+        jdbc.update("UPDATE pieces SET variant_id = ? WHERE id = ?", variant2, hidden);
+        UUID sync = transferSync(t);
+        jdbc.update("UPDATE transfer_shopify_syncs SET deltas = ?::jsonb, piece_ids = ?::jsonb WHERE id = ?",
+            "{\"" + t.variant() + "\": 1, \"" + variant2 + "\": 1}", "[\"" + shown + "\", \"" + hidden + "\"]", sync);
+        when(shopifyGateway.inactiveMainLevels(eq(t.shop()), eq("tok"), eq(t.traced()), any()))
+            .thenAnswer(inv -> {
+                List<String> asked = inv.getArgument(3);
+                return asked.contains(item2) ? Set.of(item2) : Set.of();
+            });
+        doThrow(new ShopifyException("HTTP 422 userErrors: invalid"))
+            .doNothing()
+            .when(shopifyGateway).pushTransferOut(eq(t.shop()), eq("tok"), any(), eq(t.traced()), any(), any());
+
+        TenantContext.runAs(t.tenant(), () -> { transfers.pushNow(t.tenant(), sync); return null; });
+        Map<String, Object> afterFirst = jdbc.queryForMap("SELECT status, payload->>'excluded_note' AS note " +
+            "FROM transfer_shopify_syncs WHERE id = ?", sync);
+        assertThat(afterFirst).containsEntry("status", "failed");
+        assertThat((String) afterFirst.get("note")).contains("SKU-d6b-hidden");
+
+        TenantContext.runAs(t.tenant(), () -> transfers.sweep(t.tenant()));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<ShopifyGateway.InventoryDelta>> sent = ArgumentCaptor.forClass(List.class);
+        verify(shopifyGateway, times(2)).pushTransferOut(eq(t.shop()), eq("tok"), sent.capture(), eq(t.traced()), any(), any());
+        assertThat(sent.getAllValues()).allSatisfy(d -> assertThat(d).containsExactly(new ShopifyGateway.InventoryDelta(t.item(), -1)));
+        Map<String, Object> y = jdbc.queryForMap("SELECT status, error, attempt_count, payload->'excluded' AS excluded " +
+            "FROM transfer_shopify_syncs WHERE id = ?", sync);
+        assertThat(y).containsEntry("status", "pushed").containsEntry("attempt_count", 2);
+        assertThat(y.get("excluded").toString()).contains(hidden).contains(REASON);
+        assertThat((String) y.get("error")).as("the retry keeps the hidden items' note").contains("SKU-d6b-hidden");
+        Map<String, Object> a = critical(t, "transfer_out");
+        assertThat(a).isNotNull();
+        assertThat(a.toString()).contains("SKU-d6b-hidden");
     }
 
     @Test

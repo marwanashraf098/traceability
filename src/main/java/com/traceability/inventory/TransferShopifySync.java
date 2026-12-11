@@ -313,9 +313,8 @@ public class TransferShopifySync {
                         ShopifyMainLevelInactiveException.REASON, transferId, inactive);
                     return;
                 }
-                String names = tx.execute(s -> leaveOutHidden(tenantId, syncId, hidden));
-                partialNote = "Sent for the other items — not sent for " + hidden.size() + " item(s) with no active " +
-                    "level at the Traced location: " + names;
+                int hiddenCount = hidden.size();
+                partialNote = tx.execute(s -> leaveOutHidden(tenantId, syncId, hidden, hiddenCount));
                 log.warn("Transfer Shopify push leaves out {} item(s) ({}) transfer={} items={} — sending the rest",
                     hidden.size(), ShopifyMainLevelInactiveException.REASON, transferId, inactive);
                 p = new Prepared(p.shopDomain(), p.token(), p.locationGid(), sendable,
@@ -325,6 +324,10 @@ public class TransferShopifySync {
             mark(tenantId, syncId, "failed", "Not sent: " + e.getMessage());
             return;
         }
+        // A retry after a definite failure no longer sees the items an earlier attempt left out (their deltas are
+        // gone): their note lives in payload.excluded_note, so the 'pushed' row (and its CRITICAL alert) still
+        // names them.
+        if (partialNote == null) partialNote = tx.execute(s -> storedExcludedNote(tenantId, syncId));
         String key = ShopifyGateway.idempotencyKey(tenantId, "transfer_out",
             pushTriggerId(transferId, (UUID) claim.get("batch_id")), null, p.locationGid());
         try {
@@ -350,16 +353,33 @@ public class TransferShopifySync {
     private record Prepared(String shopDomain, String token, String locationGid, List<ShopifyGateway.InventoryDelta> deltas,
                             List<UUID> variantIds) {}
 
+    /** The note an earlier attempt stored when it left hidden items out (null when none). */
+    private String storedExcludedNote(UUID tenantId, UUID syncId) {
+        List<String> notes = jdbc.queryForList(
+            "SELECT payload->>'excluded_note' FROM transfer_shopify_syncs WHERE id = ? AND tenant_id = ?",
+            String.class, syncId, tenantId);
+        return notes.isEmpty() ? null : notes.get(0);
+    }
+
     /**
      * Takes the hidden variants out of a 'pending' claim before its one send: their deltas go, their pieces leave
-     * piece_ids for payload.excluded (reason main_level_inactive). Returns the items' names for the claim's note.
+     * piece_ids for payload.excluded (reason main_level_inactive). The note naming them is stored as
+     * payload.excluded_note (added to any earlier attempt's note) and returned, so a later attempt that succeeds
+     * still records it as the claim's error.
      */
-    private String leaveOutHidden(UUID tenantId, UUID syncId, List<UUID> hidden) {
+    private String leaveOutHidden(UUID tenantId, UUID syncId, List<UUID> hidden, int hiddenCount) {
+        List<String> names = jdbc.queryForList(
+            "SELECT COALESCE(NULLIF(v.sku, ''), p.title || ' / ' || v.title) FROM variants v " +
+            "JOIN products p ON p.id = v.product_id AND p.tenant_id = v.tenant_id " +
+            "WHERE v.tenant_id = ? AND v.id = ANY(?) ORDER BY 1", String.class, tenantId, hidden.toArray(new UUID[0]));
+        String newNote = "Sent for the other items — not sent for " + hiddenCount + " item(s) with no active " +
+            "level at the Traced location: " + String.join(", ", names);
         Map<String, Object> row = jdbc.queryForMap(
             "SELECT deltas::text AS deltas, COALESCE(piece_ids, '[]'::jsonb)::text AS piece_ids, " +
             "       COALESCE(payload, '{}'::jsonb)::text AS payload " +
             "FROM transfer_shopify_syncs WHERE id = ? AND tenant_id = ? AND status = 'pending' FOR UPDATE",
             syncId, tenantId);
+        String note;
         try {
             Map<String, Integer> deltas = new LinkedHashMap<>();
             mapper.readTree((String) row.get("deltas")).fields()
@@ -390,17 +410,16 @@ public class TransferShopifySync {
                 }
             }
             hiddenKeys.forEach(deltas::remove);
+            String earlier = payload.hasNonNull("excluded_note") ? payload.get("excluded_note").asText() : null;
+            note = earlier == null || earlier.isBlank() ? newNote : earlier + "; " + newNote;
+            payload.put("excluded_note", note);
             jdbc.update("UPDATE transfer_shopify_syncs SET deltas = ?::jsonb, piece_ids = ?::jsonb, payload = ?::jsonb " +
                 "WHERE id = ? AND tenant_id = ? AND status = 'pending'",
                 json(deltas), json(kept), payload.toString(), syncId, tenantId);
         } catch (java.io.IOException e) {
             throw new IllegalStateException("unreadable claim", e);
         }
-        List<String> names = jdbc.queryForList(
-            "SELECT COALESCE(NULLIF(v.sku, ''), p.title || ' / ' || v.title) FROM variants v " +
-            "JOIN products p ON p.id = v.product_id AND p.tenant_id = v.tenant_id " +
-            "WHERE v.tenant_id = ? AND v.id = ANY(?) ORDER BY 1", String.class, tenantId, hidden.toArray(new UUID[0]));
-        return String.join(", ", names);
+        return note;
     }
 
     /** Everything the call needs. The GID is read off the same main-warehouse row that must be linked. */
