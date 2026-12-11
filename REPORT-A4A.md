@@ -6,9 +6,12 @@ commit, rebased on origin/main (ce8d82ee, 2026-12-10). **Not pushed and not merg
 ## Migration number: V292 (not V287)
 
 V287 was free when I started. Main has since taken V287 (shipment_status_history index), V288 (billing customers per
-mode), V289 (free gate) and V290 (paid plan gate, 2026-12-11; ALTERs only, no new table). c2 (`variants_shopify_deleted`)
-and r4 (`shopify_exchange_hold`) both still hold a V290 of their own, so they will move to V291+. I used **V292**, which
-is free on main and in every worktree; the branch is rebased on main 770d8781. Fetch again right before merging; the number must still be free on main AND prod.
+mode), V289 (free gate), V290 (paid plan gate; ALTERs only) and V291 (R4 `shopify_exchange_hold`, merged 2026-12-11,
+not deployed). Prod's newest migration is V290 (checked 2026-12-11). **V292** is the next free number on main and prod;
+the branch is rebased on main d43dda09. c2 still holds its own V291 (`variants_shopify_deleted`) and must renumber after this.
+
+R4's V291 adds one tenant table, `shopify_exchange_holds` (FKs to return_requests / return_request_items / variants,
+nothing references it) — it is in `admin_purge_tables()` at L0. Fetch again right before merging; the number must still be free on main AND prod.
 
 Main's V289 added four tenant tables (`billing_free_gates`, `billing_keep_piece_choices`,
 `billing_keep_choice_variants`, `billing_keep_choice_scans`). They are in `admin_purge_tables()` (L0). Without that,
@@ -134,14 +137,27 @@ New test classes:
 - frontend `src/test/admin/actions.test.tsx` (6)
 
 Existing assertions changed (approved 2026-12-10):
-- `MigrationSmokeTest` 289 → 290 files (V38 and V291 unused).
-- `NotTracedBackfillTest` 234 → 235 (+V292; the same count change main makes with every migration).
+- `MigrationSmokeTest` 290 → 291 files (V1–V292, V38 never used).
+- `NotTracedBackfillTest` 235 → 236 (+V292; the same count change main makes with every migration).
 - `AdminSchemaTest.s4`: admin_sessions updatable columns gain `step_up_credential_id`.
+- `RecurringJobZonesTest.z1`: the daily-job list gains `tenant-purge-backup-cleanup` (approved 2026-12-11).
 - `adminApp.test.tsx`: "Soon" 3 → 2; Actions opens its page.
 
 ## Suites
 
-_Filled in after the run (paused while other worktrees' suites ran, as asked)._
+After the final rebase (main at V291), run serially on 2026-12-11, all green:
+MigrationSmokeTest 2, NotTracedBackfillTest 1, RecurringJobZonesTest 3, RlsTableCoverageTest 4, NoPublicRoleGrantsTest 6,
+AdminSchemaTest 7, AdminEndpointCoverageTest 6, AdminPurgeHatchTest 11, AdminActionsHttpAppUserTest 9 (49 tests).
+Frontend: admin tests 50/50, `tsc` clean; the full frontend suite (before the rebase) passed 2806, with only the known
+bazarC1 flake red.
+
+An earlier targeted run (02:29–02:44) was red for reasons that weren't regressions: a stale `V287__admin_a4a…` file left
+in `target/classes` from before the renumber ("more than one migration with version 287"; fixed by `mvn clean`), Docker
+overloaded by c2's suite starting at the same time (~80 containers, "Container startup failed"), and
+RecurringJobZonesTest.z1, which needed the new daily job in its list (edit approved).
+
+**The full backend suite was NOT run after the rebase.** Other worktrees' suites kept Docker busy, and the merge
+instruction (2026-12-11) asked for the migration tests. Run it on main before deploying.
 
 ## Not done / follow-ups
 

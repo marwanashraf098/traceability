@@ -210,7 +210,7 @@ SELECT ARRAY[
   'plan_hold_shopify_syncs','portal_fee_area_overrides','portal_fee_rules','portal_lookup_attempts',
   'put_away_session_pieces','receipt_factory_scans','receipt_lines','refresh_tokens','return_refunds',
   'return_request_amounts','return_request_events','return_request_photos','return_session_shipments',
-  'scan_relay_events','shipment_status_history','shipment_tracking_changes','shopify_exchange_shadow_lines',
+  'scan_relay_events','shipment_status_history','shipment_tracking_changes','shopify_exchange_holds','shopify_exchange_shadow_lines',
   'shopify_fulfillment_orders','shopify_inventory_adjustments','shopify_oauth_state','shopify_return_actions',
   'shopify_return_intakes','shopify_rfo_dispositions','shopify_webhook_events','stock_take_expected',
   'stock_take_scans','stock_take_scope_variants','stock_take_shopify_syncs','stock_take_untagged_counts',
