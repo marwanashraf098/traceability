@@ -189,6 +189,25 @@ describe('Self-pickup counter — the hand-over must succeed before "Collected"'
     expect(screen.getByRole('button', { name: 'Confirm Handover' })).not.toBeDisabled()
   })
 
+  test('a network error, then a retry (the server already handed it over: same 200), shows Collected', async () => {
+    reply = () => Promise.reject(new TypeError('Failed to fetch'))
+    const user = await confirmHandover()
+    expect((await screen.findByTestId('handover-failed')).textContent).toBe(en.fulfill.handoverNetworkError)
+    expect(screen.queryByText(/Collected/)).toBeNull()
+    reply = () => json({ deliveredPieces: 2, orderStatus: 'delivered' })
+    await user.click(screen.getByRole('button', { name: 'Confirm Handover' }))
+    expect(await screen.findByText(/Collected — 2 piece/)).toBeTruthy()
+    expect(screen.queryByTestId('handover-failed')).toBeNull()
+    expect(handoverCalls).toBe(2)
+  })
+
+  test('a 2xx that is not 200 is not Collected', async () => {
+    reply = () => json({ deliveredPieces: 1 }, 202)
+    await confirmHandover()
+    expect(await screen.findByTestId('handover-failed')).toBeTruthy()
+    expect(screen.queryByText(/Collected/)).toBeNull()
+  })
+
   test('the Arabic copy exists', () => {
     expect(ar.fulfill.handoverFailed).toBeTruthy()
     expect(ar.fulfill.handoverNetworkError).toBeTruthy()

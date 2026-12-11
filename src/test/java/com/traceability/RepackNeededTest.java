@@ -769,6 +769,37 @@ class RepackNeededTest {
         assertThat(status(fine.id())).isEqualTo("delivered");
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void p4b_selfPickupHandover_retryAfterDroppedConnection_sameAnswer_writesNothing() {
+        Shop s = new Shop("P4B");
+        Order o = s.order("#P4B-1", s.v40, 2);
+        jdbc.update("UPDATE orders SET is_self_pickup = true WHERE id = ?", o.id());
+        s.pack(o);
+        assertThat(status(o.id())).isEqualTo("self_pickup_pending");
+
+        ResponseEntity<Map> first = call(s.workerToken, HttpMethod.POST, "/api/v1/fulfill/" + o.id() + "/handover", Map.of());
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(((Number) first.getBody().get("deliveredPieces")).intValue()).isEqualTo(2);
+        assertThat(status(o.id())).isEqualTo("delivered");
+        Integer eventsAfterFirst = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM piece_events WHERE order_id = ?", Integer.class, o.id());
+
+        // The reply was lost: the counter asks again.
+        ResponseEntity<Map> retry = call(s.workerToken, HttpMethod.POST, "/api/v1/fulfill/" + o.id() + "/handover", Map.of());
+        assertThat(retry.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(((Number) retry.getBody().get("deliveredPieces")).intValue()).as("same count").isEqualTo(2);
+        assertThat(retry.getBody().get("orderStatus")).isEqualTo("delivered");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM piece_events WHERE order_id = ?", Integer.class, o.id()))
+            .as("no new ledger rows").isEqualTo(eventsAfterFirst);
+
+        // A delivered order that was never a self-pickup hand-over stays 409.
+        Order courier = s.order("#P4B-2", s.v40, 1);
+        jdbc.update("UPDATE orders SET status = 'delivered'::order_status WHERE id = ?", courier.id());
+        assertThat(call(s.workerToken, HttpMethod.POST, "/api/v1/fulfill/" + courier.id() + "/handover", Map.of())
+            .getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    }
+
     private void simulated(Shop s) {
         jdbc.update("INSERT INTO tenant_courier_simulation (tenant_id, note) VALUES (?, 'test')", s.f.tenant);
     }

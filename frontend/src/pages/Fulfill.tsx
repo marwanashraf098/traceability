@@ -567,8 +567,9 @@ function HandoverScreen({ order, onBack }: { order: QueueOrder; onBack: () => vo
         return
       }
       // ClickUp 123ru7v3tce: any other refusal / error (or a reply without the delivered count) is not a
-      // hand-over — show why, keep Confirm to try again.
-      if (status < 200 || status >= 300 || typeof data?.deliveredPieces !== 'number') {
+      // hand-over — show why, keep Confirm to try again. Only a 200 with the count is "Collected": a retry after
+      // a dropped connection gets the same 200 when the first try already handed the order over.
+      if (status !== 200 || typeof data?.deliveredPieces !== 'number') {
         setFailure({ en: refused?.message_en ?? refused?.message ?? t('fulfill.handoverFailed'), ar: refused?.message_ar })
         return
       }

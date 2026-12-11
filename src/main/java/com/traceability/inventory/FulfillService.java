@@ -1233,16 +1233,30 @@ public class FulfillService {
      * Confirms customer collection for a self-pickup order.
      * Transitions all packed pieces → delivered (event_type='handover').
      * Order advances to 'delivered'.
+     *
+     * Idempotent (review of PR #20): a repeat call for an order this hand-over already delivered — a self-pickup order
+     * now 'delivered' with its 'handover' ledger transitions recorded, e.g. the worker's retry after the first answer was
+     * lost to a dropped connection — returns the number of pieces that hand-over delivered and writes nothing. Every
+     * other status is still 409. The order row is locked so two concurrent calls can't both hand it over.
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public int handover(UUID orderId, UUID actorUserId) {
         UUID tenantId = TenantContext.require();
 
-        String status = jdbc.query(
-            "SELECT status FROM warehouse_orders WHERE id = ? AND tenant_id = ?",
-            rs -> rs.next() ? rs.getString("status") : null,
+        Map<String, Object> order = jdbc.query(
+            "SELECT status::text AS status, is_self_pickup FROM warehouse_orders WHERE id = ? AND tenant_id = ? FOR UPDATE",
+            rs -> rs.next() ? Map.<String, Object>of("status", rs.getString("status"),
+                                                     "self", rs.getBoolean("is_self_pickup")) : null,
             orderId, tenantId);
-        if (status == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Order not found");
+        if (order == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Order not found");
+        String status = (String) order.get("status");
+        if ("delivered".equals(status) && Boolean.TRUE.equals(order.get("self"))) {
+            Integer handedOver = jdbc.queryForObject(
+                "SELECT COUNT(DISTINCT piece_id) FROM piece_events " +
+                "WHERE tenant_id = ? AND order_id = ? AND event_type = 'handover' AND to_status = 'delivered'",
+                Integer.class, tenantId, orderId);
+            if (handedOver != null && handedOver > 0) return handedOver;
+        }
         if (!"self_pickup_pending".equals(status)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                 "Order must be in 'self_pickup_pending' to confirm handover (current: " + status + ")");
