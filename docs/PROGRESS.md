@@ -14,10 +14,13 @@
   two fitting orders → not linked. Tests: BostaReferenceParserTest p6, ExchangeReferenceShapesTest s10 (fails without
   the fix). Not fixed: a still-live, never-moved Shopify-app twin waybill keeps the fulfillment link waiting (D2 rule,
   by design); past waybills need a backfill (waits for Marawan's go).
-- Allshades one-way transfer skipped whole (ClickUp 123ru7v44dq): NOT changed. The whole-push skip on any inactive
-  Main level is the Part D P2 design; a partial send (send the −N for items with an active level, move the rest to
-  `payload.excluded` reason `main_level_inactive` and out of `piece_ids` so their return adds no +1) needs Marawan's
-  decision first.
+- Allshades one-way transfer skipped whole (ClickUp 123ru7v44dq): "Send what it can" (Marawan 2026-12-11). When some
+  items of a transfer have no active level at the Traced Main location, `TransferShopifySync.pushNow` leaves only
+  those out (`leaveOutHidden`: their variants dropped from `deltas`, their pieces moved from `piece_ids` to
+  `payload.excluded` reason `main_level_inactive`, so a return adds no +1) and sends the rest in the ONE
+  `pushTransferOut` attempt; the claim is 'pushed' with an error note naming the hidden items, and the CRITICAL
+  `void_hold_sync_failed` transfer_out alert stays open for it (ExceptionService). Every item hidden → skipped as
+  before. Test: MainLevelInactiveGuardTest d6 (fails on the old code); d4 unchanged.
 - `c7e4a4a` self-pickup hand-over: the Fulfill hand-over screen shows "Collected" only after
   `POST /fulfill/{id}/handover` succeeds; a refusal or network error keeps the screen with the reason (EN + AR).
   Tests: repackNeededHandOver.test.tsx (5).

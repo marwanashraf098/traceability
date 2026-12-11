@@ -54,7 +54,10 @@ import static org.mockito.Mockito.*;
  *   d2 — exchange dispatch: skipped main_level_inactive, no −1, CRITICAL alert
  *   d3 — stock-take write-off push: ANY inactive item refuses the whole push — nothing sent, 'failed' with the
  *        main_level_inactive error, not re-thrown (not auto-retried), CRITICAL alert
- *   d4 — transfer out: the whole push skipped main_level_inactive, nothing sent, CRITICAL alert
+ *   d4 — transfer out, every item hidden: the whole push skipped main_level_inactive, nothing sent, CRITICAL alert
+ *   d6 — transfer out, one of two items hidden ("send what it can", 2026-12-11): ONE pushTransferOut with only the
+ *        active item's −N; the claim 'pushed', the hidden variant gone from deltas, its piece moved from piece_ids
+ *        to payload.excluded (main_level_inactive) so its return adds no +1; the note names it; CRITICAL alert open
  *   d5 — Main reconcile Part 1: its Main read finds the level not stocked → nothing sent, 'failed' with the
  *        main_level_inactive error, CRITICAL alert
  */
@@ -279,6 +282,43 @@ class MainLevelInactiveGuardTest {
         active(t);
         TenantContext.runAs(t.tenant(), () -> { transfers.pushNow(t.tenant(), ok); return null; });
         verify(shopifyGateway, times(1)).pushTransferOut(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void d6_transferOut_oneOfTwoItemsHidden_sendsTheRest_listsTheHidden_criticalAlert() {
+        T t = tenant("d6");
+        UUID product2 = UUID.randomUUID(), variant2 = UUID.randomUUID();
+        String item2 = "gid://shopify/InventoryItem/d6b-" + variant2.toString().substring(0, 6);
+        jdbc.update("INSERT INTO products (id, tenant_id, store_id, external_id, title, status) VALUES (?, ?, ?, ?, 'P2', 'active')",
+            product2, t.tenant(), t.store(), "gid://shopify/Product/2-" + t.shop());
+        jdbc.update("INSERT INTO variants (id, tenant_id, product_id, external_id, title, sku, shopify_inventory_item_id) " +
+            "VALUES (?, ?, ?, ?, 'V2', 'SKU-d6-hidden', ?)", variant2, t.tenant(), product2,
+            "gid://shopify/ProductVariant/2-" + t.shop(), item2);
+        String shown = piece(t);
+        String hidden = piece(t);
+        jdbc.update("UPDATE pieces SET variant_id = ? WHERE id = ?", variant2, hidden);
+        UUID sync = transferSync(t);
+        jdbc.update("UPDATE transfer_shopify_syncs SET deltas = ?::jsonb, piece_ids = ?::jsonb WHERE id = ?",
+            "{\"" + t.variant() + "\": 1, \"" + variant2 + "\": 1}", "[\"" + shown + "\", \"" + hidden + "\"]", sync);
+        when(shopifyGateway.inactiveMainLevels(eq(t.shop()), eq("tok"), eq(t.traced()), any())).thenReturn(Set.of(item2));
+
+        TenantContext.runAs(t.tenant(), () -> { transfers.pushNow(t.tenant(), sync); return null; });
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<ShopifyGateway.InventoryDelta>> sent = ArgumentCaptor.forClass(List.class);
+        verify(shopifyGateway, times(1)).pushTransferOut(eq(t.shop()), eq("tok"), sent.capture(), eq(t.traced()), any(), any());
+        assertThat(sent.getValue()).containsExactly(new ShopifyGateway.InventoryDelta(t.item(), -1));
+
+        Map<String, Object> y = jdbc.queryForMap("SELECT status, error, deltas::text AS deltas, piece_ids::text AS piece_ids, " +
+            "payload->'excluded' AS excluded FROM transfer_shopify_syncs WHERE id = ?", sync);
+        assertThat(y).containsEntry("status", "pushed");
+        assertThat((String) y.get("deltas")).contains(t.variant().toString()).doesNotContain(variant2.toString());
+        assertThat((String) y.get("piece_ids")).contains(shown).doesNotContain(hidden);
+        assertThat(y.get("excluded").toString()).contains(hidden).contains(REASON);
+        assertThat((String) y.get("error")).contains("SKU-d6-hidden");
+        Map<String, Object> a = critical(t, "transfer_out");
+        assertThat(a).isNotNull();
+        assertThat(a.toString()).contains("SKU-d6-hidden");
     }
 
     @Test
