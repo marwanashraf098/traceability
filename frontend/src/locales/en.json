@@ -4937,11 +4937,16 @@
     "cancel": "Cancel",
     "done": "Store connected. Taking you back to Shopify…",
     "invalidTitle": "This link has expired or was already used.",
-    "invalidBody": "Open Traced in your Shopify admin and choose \"I already have a Traced account\" again.",
+    "invalidBody": "Open Traced from your Shopify admin again to get a new link.",
     "startAgain": "Start again from Shopify",
     "notOwnerTitle": "Only the account owner can connect a store.",
     "notOwnerBody": "Ask the owner of this Traced account to sign in and connect it.",
-    "genericError": "We couldn't connect your store. Try again."
+    "genericError": "We couldn't connect your store. Try again.",
+    "doneHere": "Store connected. Taking you to Settings…",
+    "signupTitle": "Create your Traced account",
+    "signupBody": "Your Shopify store will be connected to the new account.",
+    "createAndConnect": "Create account and connect store",
+    "emailTaken": "An account with this email already exists. Sign in instead to connect the store to it."
   },
   "analytics": {
     "crumb": "Finances",

@@ -1177,6 +1177,38 @@ export function shopifyPendingLinkConfirm(link: string) {
   })
 }
 
+// Shopify 2.2.2 — the signed-out half of /connect/shopify#link=…: a merchant who installed from the App Store with no
+// Traced account signs up right there. Plain fetch, never authFetch — these calls are public, so a 401 must never send
+// the visitor to /login, and a token of another account must never ride along. The nonce goes in the body only.
+async function publicPendingLinkCall<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (!res.ok) {
+    const b = await res.json().catch(() => null) as
+      { code?: string; message_en?: string; message_ar?: string } | null
+    if (b?.code && b.message_en != null && b.message_ar != null) {
+      throw new TransferCommandError(b as { code: string; message_en: string; message_ar: string })
+    }
+    throw new Error(`${res.status}: ${res.statusText}`)
+  }
+  return res.json()
+}
+
+export function shopifyPendingLinkPublicPreview(link: string) {
+  return publicPendingLinkCall<{ shopDomain: string }>('/shopify/pending-link/public/preview', { link })
+}
+
+export function shopifyPendingLinkSignup(link: string, form: {
+  tenantName: string; name: string; email: string; phone: string; password: string; consent: boolean
+}) {
+  return publicPendingLinkCall<{ accessToken: string; shopDomain: string }>(
+    '/shopify/pending-link/public/signup', { link, ...form })
+}
+
 export function shopifyInitiate() {
   return transferCommandRequest<{ consentUrl: string }>('/shopify/oauth/initiate', {
     method: 'POST',
