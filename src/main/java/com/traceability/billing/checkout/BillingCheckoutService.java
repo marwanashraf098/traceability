@@ -214,7 +214,7 @@ public class BillingCheckoutService {
      * safe code (KashierClient already reduced it to a token), or "invalid_request" when we refused to send.
      * Never a body, key or token.
      */
-    static void putKashierRefusal(ObjectNode d, RuntimeException cause) {
+    public static void putKashierRefusal(ObjectNode d, RuntimeException cause) {
         if (cause instanceof KashierException ke) {
             d.put("http_status", ke.httpStatus());
             d.put("kashier_outcome", ke.kind().name().toLowerCase(Locale.ROOT));
@@ -527,8 +527,11 @@ public class BillingCheckoutService {
         return tx.execute(s -> {
             List<Map<String, Object>> rows = jdbc.queryForList("""
                     SELECT id, status, plan_code, interval, amount_minor, kind, payment_method_id
-                      FROM billing_charge_attempts
-                     WHERE tenant_id = ? AND kind IN ('first', 'recovery', 'card_verify')
+                      FROM billing_charge_attempts a
+                     WHERE tenant_id = ? AND (kind IN ('first', 'recovery', 'card_verify')
+                           OR (kind = 'proration' AND """
+                    + com.traceability.billing.plan.BillingPlanChangeService.HOSTED_SQL + """
+                    ))
                      ORDER BY created_at DESC, id DESC LIMIT 1
                     """, tenantId);
             Map<String, Object> out = new LinkedHashMap<>();
@@ -543,6 +546,7 @@ public class BillingCheckoutService {
             out.put("interval", r.get("interval"));
             out.put("amountMinor", r.get("amount_minor"));
             if ("recovery".equals(r.get("kind"))) out.put("kind", "recovery");   // S6a: absent for a first payment
+            if ("proration".equals(r.get("kind"))) out.put("kind", "upgrade");   // a hosted upgrade (2026-12-11)
             if ("card_verify".equals(r.get("kind"))) {
                 out.put("kind", "card_update");
                 if (r.get("payment_method_id") != null) {

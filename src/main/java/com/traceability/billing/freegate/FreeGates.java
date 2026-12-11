@@ -92,15 +92,14 @@ public class FreeGates {
 
     /**
      * Paid plan gate's "Skip all of this" panel: true when an immediate upgrade can be bought right now — plan changes
-     * on (not a dry run), Kashier saving cards, and an active saved card in the running mode. Otherwise the panel says
-     * "Need a bigger plan? Contact us on WhatsApp".
+     * on (not a dry run) and Kashier configured. Since 2026-12-11 a store without a usable saved card pays the
+     * difference on Kashier's hosted page, so a card is no longer needed. Otherwise the panel says "Need a bigger plan?
+     * Contact us on WhatsApp".
      */
     public boolean upgradesAvailable(UUID tenantId) {
         if (planChanges == null || !planChanges.enabled() || planChanges.dryRun()) return false;
         KashierProvider k = kashier == null ? null : kashier.getIfAvailable();
-        if (k == null || !k.available() || !k.config().saveCardEnabled()) return false;
-        return !jdbc.queryForList("SELECT 1 FROM billing_payment_methods WHERE tenant_id = ? AND mode = ? "
-            + "AND status = 'active' LIMIT 1", tenantId, mode()).isEmpty();
+        return k != null && k.available();
     }
 
     /**
@@ -344,14 +343,21 @@ public class FreeGates {
     /** Paid plans (monthly, latest version) with what each would still remove, smallest first. */
     public List<Map<String, Object>> plans(Counts c) {
         List<Map<String, Object>> out = new ArrayList<>();
+        List<Map<String, Object>> catalog = Entitlements.catalog(jdbc);
         for (String code : PLAN_ORDER) {
-            for (Map<String, Object> p : Entitlements.catalog(jdbc)) {
+            for (Map<String, Object> p : catalog) {
                 if (!code.equals(p.get("code")) || !"month".equals(p.get("interval"))) continue;
                 Long pl = limit(p, "pieces"), ul = limit(p, "users"), ll = limit(p, "locations");
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("code", code);
                 m.put("interval", "month");
                 m.put("amountMinor", ((Number) p.get("amount_minor")).longValue());
+                // 2026-12-11: the yearly price of the same plan (the gate's Monthly / Yearly toggle).
+                for (Map<String, Object> y : catalog) {
+                    if (code.equals(y.get("code")) && "year".equals(y.get("interval"))) {
+                        m.put("amountYearMinor", ((Number) y.get("amount_minor")).longValue());
+                    }
+                }
                 Map<String, Object> lim = new LinkedHashMap<>();
                 lim.put("pieces", pl);
                 lim.put("users", ul);

@@ -119,11 +119,12 @@ describe('Finances on a plan without Analytics', () => {
     expect(analyticsCalls()).toEqual([])
   })
 
-  test('l4 Plus with no saved card → WhatsApp, even with plan changes on', async () => {
+  test('l4 Plus with no saved card + plan changes on → Upgrade (hosted page, 2026-12-11), no WhatsApp', async () => {
     stub({ me: LOCKED_ME, planChange: { dryRun: false },
            billing: { subscription: { state: 'active', planCode: 'plus' }, plans: PLANS, noSavedCard: 'save_card_off' } })
     renderAppAt('/analytics/summary')
-    expect(await screen.findByTestId('finances-locked-whatsapp')).toBeInTheDocument()
+    expect(await screen.findByTestId('finances-locked-upgrade')).toBeInTheDocument()
+    expect(screen.queryByTestId('finances-locked-whatsapp')).toBeNull()
   })
 
   test('l5 Plus, plan changes on + a saved card → Upgrade', async () => {

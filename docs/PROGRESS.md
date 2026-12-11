@@ -4,6 +4,31 @@
 
 ## Current state
 
+**Yearly everywhere + hosted upgrades (2026-12-11; NO migration; branch `feat/yearly-and-hosted-upgrade`, merged to
+main — NOT deployed).** Open item 3 below, plus Part 1:
+- **Yearly everywhere:** the Monthly / Yearly toggle ("2 months free") on every plan picker — Settings › Billing
+  (subscribe + Change plan, already had it), the gate's "Choose a plan" dialog (Free + paid gate; yearly paid gate =
+  yearly only), the Finances locked page (Upgrade on Yearly → `/settings?tab=billing&interval=year#plans`). The gate's
+  plan list carries `amountYearMinor` (FreeGates.plans). Checkout / upgrade send the chosen interval.
+- **Plural copy:** `billingUi.countText` + `settings.billing.count.*` (EN one/other, AR zero/one/two/few/many/other);
+  "1 location", "1 user" everywhere plan limits or store counts are listed (plan cards, fit badges, fit dialog, gate
+  intro / skip / plans dialog / confirm / ack).
+- **Hosted upgrades:** see CLAUDE.md › Billing › S7a "Hosted upgrade". With prod's `KASHIER_SAVE_CARD_ENABLED=false`
+  EVERY immediate upgrade (Plus→Pro/Max, Pro→Max, monthly→yearly same/higher) goes through the hosted page once plan
+  changes are on (`TRACED_BILLING_PLAN_CHANGES_ENABLED=true`, `…_DRY_RUN=false`). A hosted upgrade with save card off
+  leaves the store without a card — renewals still need Phase B (open item 2).
+- **Existing tests updated to the new behaviour (approved 2026-12-11):** frontend billingNoSaveCard u1, financesLocked
+  l4 (Upgrade, no WhatsApp), freeGate c1, paidPlanGate f2 + g3 (plurals); backend BillingNoSaveCardHttpAppUserTest.b5
+  (no card → hosted redirect) and PlanChangeGuardTest.g3 — narrowed: exactly ONE `sessions.createSession(` in
+  BillingPlanChangeService where `sessions` is the BillingKashier seam; `g3_negative_anyOtherCreateSessionStillFails`
+  proves another receiver, a second call, a non-seam `sessions`, another file or payWithToken still fail (revert-check:
+  a raw `client.createSession(` added to the service → g3 red).
+- Revert-checks (frontend, yearlyHostedUpgrade.test.tsx): redirect ignored → h1; hosted copy ignored → h1/h2; gate
+  pays monthly → y2 ×2; no gate hosted dialog → h4; Finances needs a card → y4; no "2 months free" → y1; EN plural
+  reverted → p1; return page kind ignored → h5 ×2; no ?interval → y4. Backend (HostedUpgradeHttpAppUserTest): amount
+  not compared → h7; open-page reuse removed → h4; settleByLookup not routing hosted → h2/h5/h7; never hosted → 8 red;
+  always hosted (card + save card on) → h8; expiry never marked → h5.
+
 **Billing go-live 10–11 Dec (2026-12-11) — PROD state.**
 - **Deployed:** main `770d8781`, 11 Dec ~01:55 Cairo. Migrations up to V290.
 - **Prod `.env` billing switches:** `KASHIER_MODE=live`, `KASHIER_SAVE_CARD_ENABLED=false`,

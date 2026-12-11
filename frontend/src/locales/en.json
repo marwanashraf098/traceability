@@ -3045,11 +3045,8 @@
         "max": "Max"
       },
       "price": "EGP {{amount}}",
-      "pieces": "Up to {{count}} pieces",
       "unlimitedPieces": "Unlimited pieces",
-      "users": "{{count}} users",
       "unlimitedUsers": "Unlimited users",
-      "locations": "{{count}} locations",
       "unlimitedLocations": "Unlimited locations",
       "analytics": "Analytics",
       "bazar": "Bazar POS",
@@ -3096,7 +3093,11 @@
         "error": "Your plan couldn't be changed. Nothing was charged — try again.",
         "cancelRow": "Cancel anytime. You keep {{plan}} until {{date}}, then move to Free. Nothing is deleted.",
         "cancelRowNoDate": "Cancel anytime. You keep your plan until the end of the paid period, then move to Free. Nothing is deleted.",
-        "upgradesSoon": "Upgrades will be available soon — contact us on WhatsApp"
+        "upgradesSoon": "Upgrades will be available soon — contact us on WhatsApp",
+        "upgradeHosted": "You'll pay EGP {{amount}} now for the rest of this period. Your renewal date stays {{date}}.",
+        "upgradeHostedYearly": "You'll pay EGP {{amount}} now for your first year — the yearly price minus EGP {{credit}} for the unused days of this month. Your yearly plan starts today and renews on {{date}}.",
+        "upgradeHostedNote": "You'll pay on Kashier's secure page; your plan switches as soon as the payment is confirmed.",
+        "confirmUpgradeHosted": "Continue to pay EGP {{amount}}"
       },
       "history": {
         "title": "Payment history",
@@ -3174,18 +3175,39 @@
         "fits": "Fits your store",
         "doesntFit": "Doesn't fit your store — you have {{have}}",
         "have": {
-          "users": "{{count}} users",
-          "locations": "{{count}} locations",
-          "pieces": "{{count}} pieces"
+          "users_one": "{{count}} user",
+          "users_other": "{{count}} users",
+          "locations_one": "{{count}} location",
+          "locations_other": "{{count}} locations",
+          "pieces_one": "{{count}} piece",
+          "pieces_other": "{{count}} pieces"
         },
         "sep": ", ",
-        "limits": "{{pieces}} pieces, {{users}} users and {{locations}} locations",
+        "limits": "{{pieces}}, {{users}} and {{locations}}",
         "unlimited": "unlimited",
         "dialogTitle": "{{plan}} doesn't fit your store",
         "dialogBody": "{{plan}} allows {{limits}}. After paying you'll choose what to keep; the rest is put aside.",
         "chooseInstead": "Choose {{plan}} instead",
         "continueWith": "Continue with {{plan}}"
-      }
+      },
+      "count": {
+        "users_one": "{{count}} user",
+        "users_other": "{{count}} users",
+        "locations_one": "{{count}} location",
+        "locations_other": "{{count}} locations",
+        "pieces_one": "{{count}} piece",
+        "pieces_other": "{{count}} pieces",
+        "unlimitedUsers": "unlimited users",
+        "unlimitedLocations": "unlimited locations",
+        "unlimitedPieces": "unlimited pieces"
+      },
+      "users_one": "{{count}} user",
+      "users_other": "{{count}} users",
+      "locations_one": "{{count}} location",
+      "locations_other": "{{count}} locations",
+      "pieces_one": "Up to {{count}} piece",
+      "pieces_other": "Up to {{count}} pieces",
+      "twoMonthsFree": "2 months free"
     },
     "sections": {
       "businessDetails": "Business details",
@@ -8493,6 +8515,24 @@
           "title": "The new card wasn't saved",
           "body": "The new card wasn't saved, so nothing changed — your renewals still use your saved card. Try again or use another card."
         }
+      },
+      "upgrade": {
+        "active": {
+          "title": "Upgraded",
+          "body": "Your payment is confirmed and your new plan is active now."
+        },
+        "declined": {
+          "title": "Payment declined",
+          "body": "Your card was declined. Nothing was charged and your plan hasn't changed."
+        },
+        "expired": {
+          "title": "Upgrade not completed",
+          "body": "The payment page expired before the payment was made. Nothing was charged and your plan hasn't changed."
+        },
+        "failed": {
+          "title": "Upgrade not completed",
+          "body": "The payment didn't go through. Nothing was charged and your plan hasn't changed."
+        }
       }
     },
     "keep": {
@@ -8649,7 +8689,7 @@
       "signOut": "Sign out"
     },
     "title": "Choose what to keep on Free",
-    "intro": "Your store is on the Free plan: {{users}} user, {{locations}} location and {{pieces}} pieces. Choose what stays — the rest is put aside until you subscribe. Nothing is deleted.",
+    "intro": "Your store is on the Free plan: {{users}}, {{locations}} and {{pieces}}. Choose what stays — the rest is put aside until you subscribe. Nothing is deleted.",
     "stepOf": "Step {{step}} of 4",
     "steps": {
       "users": "Users",
@@ -8660,7 +8700,7 @@
     "deadline": "If you don't choose by {{date}}, Traced keeps you, your main warehouse and your oldest pieces.",
     "skip": {
       "title": "Skip all of this",
-      "body": "{{plan}} fits your store as it is today — {{users}} users, {{locations}} locations, {{pieces}} pieces. Nobody is signed out and nothing is held.",
+      "body": "{{plan}} fits your store as it is today — {{users}}, {{locations}}, {{pieces}}. Nobody is signed out and nothing is held.",
       "bodyNoFit": "{{plan}} is the largest plan. It keeps the most of what your store has today.",
       "payNow": "Pay now — {{price}} / month",
       "seeAll": "See all plans"
@@ -8669,9 +8709,10 @@
       "title": "Choose a plan",
       "perMonth": "{{price}} / month",
       "pay": "Pay {{price}}",
-      "limits": "{{users}} users · {{locations}} locations · {{pieces}} pieces",
+      "limits": "{{users}} · {{locations}} · {{pieces}}",
       "unlimited": "unlimited",
-      "close": "Close"
+      "close": "Close",
+      "perYear": "{{price}} / year"
     },
     "users": {
       "title": "Who can sign in",
@@ -8751,8 +8792,6 @@
       "keepUser": "You ({{name}})",
       "keepLocation": "{{name}}",
       "keepPieces": "{{count}} pieces ({{sellable}} sellable + {{always}} always kept)",
-      "usersOut": "{{count}} users signed out",
-      "locationsArchived": "{{count}} locations archived",
       "piecesHeld": "{{count}} pieces held",
       "shopify": "Shopify stock goes down by {{count}} on {{date}}",
       "features": "Analytics and Bazar POS turned off",
@@ -8760,15 +8799,21 @@
       "recommended": "Recommended",
       "keepsAll": "Keeps everything",
       "stillRemoves": "Would still remove: {{what}}",
-      "removeUsers": "{{count}} users",
-      "removeLocations": "{{count}} locations",
       "removePieces": "{{count}} pieces",
       "payBig": "Pay now — {{plan}}, {{price}} / month",
-      "ack": "I understand {{pieces}} pieces will be held and my Shopify stock goes down by {{pieces}} on {{date}}, and {{users}} users will be signed out.",
+      "ack": "I understand {{piecesText}} will be held and my Shopify stock goes down by {{pieces}} on {{date}}, and {{usersText}} will be signed out.",
       "back": "Back",
       "continue": "Continue",
       "payInstead": "Pay now instead",
-      "confirmContinue": "Confirm and continue"
+      "confirmContinue": "Confirm and continue",
+      "usersOut_one": "{{count}} user signed out",
+      "usersOut_other": "{{count}} users signed out",
+      "locationsArchived_one": "{{count}} location archived",
+      "locationsArchived_other": "{{count}} locations archived",
+      "removeUsers_one": "{{count}} user",
+      "removeUsers_other": "{{count}} users",
+      "removeLocations_one": "{{count}} location",
+      "removeLocations_other": "{{count}} locations"
     },
     "waiting": {
       "title": "Waiting for your store owner",
@@ -8800,7 +8845,7 @@
     },
     "paid": {
       "title": "Choose what to keep on {{plan}}",
-      "intro": "Your store is on {{plan}}: {{users}} users, {{locations}} locations and {{pieces}} pieces. Choose what stays — the rest is put aside until you move to a bigger plan. Nothing is deleted.",
+      "intro": "Your store is on {{plan}}: {{users}}, {{locations}} and {{pieces}}. Choose what stays — the rest is put aside until you move to a bigger plan. Nothing is deleted.",
       "usersPick": "{{plan}} has {{limit}} users. You always keep access — tick who else keeps it. Everyone else is signed out; their accounts and history stay.",
       "usersInfo": "{{plan}} has {{limit}} user: you. Everyone else is signed out — their accounts and history stay.",
       "usersCount": "{{kept}} of {{limit}} kept",
@@ -8811,7 +8856,7 @@
       "aside": "Put aside until you move to a bigger plan",
       "topBar": "Need a bigger plan? Nothing is put aside on one that fits.",
       "whatsapp": "Need a bigger plan? Contact us on WhatsApp",
-      "skipBody": "{{plan}} fits your store as it is today — {{users}} users, {{locations}} locations, {{pieces}} pieces. Nobody is signed out and nothing is held.",
+      "skipBody": "{{plan}} fits your store as it is today — {{users}}, {{locations}}, {{pieces}}. Nobody is signed out and nothing is held.",
       "upgradeNow": "Upgrade to {{plan}}",
       "upgradeCharge": "Upgrade to {{plan}} — {{price}} now",
       "checking": "We're checking your payment with the bank. This page updates when it's confirmed.",

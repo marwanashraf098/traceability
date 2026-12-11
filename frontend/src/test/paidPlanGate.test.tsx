@@ -123,7 +123,7 @@ describe('plans screen', () => {
     await user.click(within(plus).getByRole('button', { name: 'Subscribe' }))
     const dialog = await screen.findByTestId('plan-fit-confirm')
     expect(dialog).toHaveTextContent(
-      "Plus allows 1000 pieces, 2 users and 1 locations. After paying you'll choose what to keep; the rest is put aside.")
+      "Plus allows 1000 pieces, 2 users and 1 location. After paying you'll choose what to keep; the rest is put aside.")
     expect(calls.some(c => c.path === '/billing/checkout')).toBe(false)
     await user.click(within(dialog).getByRole('button', { name: 'Choose Pro instead' }))
     await waitFor(() => expect(calls.find(c => c.path === '/billing/checkout')?.body)
@@ -280,7 +280,7 @@ describe('paid gate', () => {
       return undefined
     })
     const skip = await screen.findByTestId('free-gate-skip')
-    expect(skip).toHaveTextContent('Pro fits your store as it is today — 3 users, 1 locations, 1200 pieces.')
+    expect(skip).toHaveTextContent('Pro fits your store as it is today — 3 users, 1 location, 1200 pieces.')
     await user.click(within(skip).getByTestId('free-gate-skip-pay'))
     expect(screen.queryByTestId('plan-fit-confirm')).toBeNull()   // Pro fits: straight to the upgrade
     await waitFor(() => expect(upgraded).toBe(true))

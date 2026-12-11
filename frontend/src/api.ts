@@ -5884,8 +5884,9 @@ export interface CheckoutCurrent {
   planCode?: string
   interval?: string
   amountMinor?: number
-  /** S6a: 'recovery' for a "Use another card" payment; 'card_update' for Change card; absent for a first payment. */
-  kind?: 'recovery' | 'card_update'
+  /** S6a: 'recovery' for a "Use another card" payment; 'card_update' for Change card; 'upgrade' for an upgrade paid on
+   *  the hosted page (2026-12-11); absent for a first payment. */
+  kind?: 'recovery' | 'card_update' | 'upgrade'
   /** Change card: the new card, once saved. */
   card?: { brand?: string; last4?: string }
 }
@@ -5995,6 +5996,10 @@ export interface PlanChangeQuote {
   periodEnd: string
   /** Monthly → yearly: a new yearly cycle starts today. */
   newCycle?: boolean
+  /** 2026-12-11: no usable saved card — the difference is paid on Kashier's hosted page. Absent otherwise. */
+  hosted?: boolean
+  /** Upgrades: when the plan renews after the switch (same date, or a year from now for monthly → yearly). */
+  renewsAt?: string
   dryRun: boolean
 }
 
@@ -6058,7 +6063,9 @@ export function getPlanChangeQuote(planCode: string, interval: string) {
 
 /** The amount the owner was shown is sent back; a different price now → QUOTE_CHANGED (ServerMessageError). */
 export function upgradePlan(planCode: string, interval: string, expectedAmountMinor: number) {
-  return billingJson<{ status: 'upgraded' | 'declined' | 'not_charged' | 'checking' | 'dry_run' }>(
+  // 'redirect' (2026-12-11): no usable saved card — pay the difference on Kashier's hosted page at redirectUrl.
+  return billingJson<{ status: 'upgraded' | 'declined' | 'not_charged' | 'checking' | 'dry_run' | 'redirect';
+    redirectUrl?: string }>(
     '/billing/upgrade', 'POST', { planCode, interval, expectedAmountMinor })
 }
 
@@ -6093,6 +6100,8 @@ export interface FreeGatePlan {
   code: string
   interval: string
   amountMinor: number
+  /** 2026-12-11: the same plan's yearly price (the plans dialog's Monthly / Yearly toggle). */
+  amountYearMinor?: number
   limits: { pieces: number | null; users: number | null; locations: number | null }
   removes: { users: number; locations: number; pieces: number }
   fits: boolean

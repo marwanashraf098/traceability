@@ -75,6 +75,11 @@ public class BillingPlanChangeController {
         out.put("effectiveAt", q.effectiveAt().toInstant().toString());
         out.put("periodEnd", q.periodEnd().toInstant().toString());
         if (q.kind() == PlanChangeRules.Kind.INTERVAL_UPGRADE) out.put("newCycle", true);
+        // Hosted upgrade (2026-12-11): paid on Kashier's page (no usable saved card) — the screen says so first.
+        if (q.hosted()) out.put("hosted", true);
+        if (q.kind() == PlanChangeRules.Kind.UPGRADE || q.kind() == PlanChangeRules.Kind.INTERVAL_UPGRADE) {
+            out.put("renewsAt", q.renewsAt().toInstant().toString());
+        }
         out.put("dryRun", settings.dryRun());
         return ok(out);
     }
@@ -91,6 +96,7 @@ public class BillingPlanChangeController {
                 body.planCode(), body.interval(), body.expectedAmountMinor());
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", r.status());
+        if (r.redirectUrl() != null) out.put("redirectUrl", r.redirectUrl());
         return ok(out);
     }
 
