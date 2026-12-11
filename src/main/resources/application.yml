@@ -502,6 +502,11 @@ exceptions:
   # Needs-attention count (GET /exceptions/count): one run of the alert checks at a time per tenant, its answer kept
   # this many seconds (OpenExceptionCountCache, ClickUp 123ru7v4m8u). 0 = never kept (still one run at a time).
   count-cache-seconds: ${EXCEPTIONS_COUNT_CACHE_SECONDS:60}
+  # Immediate alert emails (ExceptionImmediateAlertJob, ClickUp 123ru7v460r): a type that already emailed this many
+  # items in the last window waits, so a mass event is one grouped email per window, not one every 5 minutes.
+  immediate:
+    flood-threshold: ${EXCEPTIONS_IMMEDIATE_FLOOD_THRESHOLD:10}
+    flood-window-minutes: ${EXCEPTIONS_IMMEDIATE_FLOOD_WINDOW_MINUTES:60}
   shipped-without-scan:
     enabled: ${EXCEPTIONS_SHIPPED_WITHOUT_SCAN_ENABLED:true}
     timeout-ms: ${EXCEPTIONS_SHIPPED_WITHOUT_SCAN_TIMEOUT_MS:10000}
