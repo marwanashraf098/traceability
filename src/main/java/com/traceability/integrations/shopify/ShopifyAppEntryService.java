@@ -33,8 +33,9 @@ import java.util.UUID;
  *       5xx) → OPEN_APP, no flow.</li>
  * </ol>
  *
- * START_FLOW sends the browser to {@code /auth/shopify/install} with the same parameters, which verifies them
- * again before it starts OAuth. The shop is never typed by a merchant (requirement 2.3.1). Never logs a token.
+ * START_FLOW: SpaController writes an OAuth state with no host and sends the browser straight to Shopify's consent
+ * page, so the callback returns the merchant to Traced itself, not into the Shopify admin. The shop is never typed by
+ * a merchant (requirement 2.3.1). Never logs a token.
  */
 @Service
 public class ShopifyAppEntryService {

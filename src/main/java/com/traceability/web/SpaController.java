@@ -120,9 +120,18 @@ public class SpaController {
                 log.debug("[SPA-ROOT] non-embedded open shop={} → landing (unverified)", shop);
                 return "forward:/index.html";
             }
-            String qs = paramsToQueryString(request.getParameterMap());
-            log.debug("[SPA-ROOT] non-embedded open shop={} → OAuth", shop);
-            return "redirect:/auth/shopify/install" + (qs.isEmpty() ? "" : "?" + qs);
+            // START_FLOW: the entry service already verified the shop, the HMAC and the timestamp. The state is
+            // written WITHOUT host, so the callback sends the merchant to Traced itself (never back into the Shopify
+            // admin — that would open this App URL again and loop). /auth/shopify/install is not used here because it
+            // keeps any host the request carries.
+            try {
+                String nonce = oauthService.initiateOAuth(null, shop, null);
+                log.debug("[SPA-ROOT] non-embedded open shop={} → OAuth", shop);
+                return "redirect:" + oauthService.buildConsentUrl(shop, nonce);
+            } catch (RuntimeException e) {
+                log.error("[SPA-ROOT] non-embedded open shop={} — could not start OAuth: {}", shop, e.getClass().getSimpleName());
+                return "redirect:" + oauthService.getAppUrl() + "/settings?tab=connections&shopify_error=INSTALL_FAILED";
+            }
         }
 
         if (host != null) {

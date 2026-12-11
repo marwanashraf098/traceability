@@ -161,33 +161,56 @@ public class ShopifyOAuthController {
 
         ShopifyOAuthService.LinkResult result = oauthService.linkOrProvision(stateRec, shop, code);
 
-        // Fix 2.3.3: redirect the top-level browser back to the Shopify ADMIN embedded-app
-        // URL (admin.shopify.com/store/{handle}/apps/{app-handle}), not our bare domain.
-        // `host` is NOT guaranteed on the OAuth callback (it's not a documented classic-OAuth
-        // callback param, and is normally absent on a fresh/cold install) — buildAdminAppUrl()
-        // prefers stateRec.host() (captured at install time, if Shopify gave it to us then)
-        // and otherwise falls back to a URL derived from `shop`, which is always present and
-        // HMAC-verified. Once the browser lands there, Shopify frames application_url (/) with
-        // host+shop+embedded=1, which SpaController already serves correctly as embedded.html.
-        String embeddedReturn = oauthService.buildAdminAppUrl(shop, stateRec.host());
+        // Where the browser goes next depends on how the flow started:
+        //  - The state carries a Shopify `host` (an install started from inside the Shopify admin — the embedded
+        //    app, kept so a config rollback to embedded = true still works): back into the Shopify admin
+        //    embedded-app URL for every outcome, exactly as before (fix 2.3.3).
+        //  - No host (the non-embedded install from the App URL, and every Reconnect from Settings — Shopify
+        //    review 2.2.2): straight into Traced. Never back into the Shopify admin: that would open the App URL
+        //    again and start another flow.
+        if (stateRec.host() != null) {
+            String embeddedReturn = oauthService.buildAdminAppUrl(shop, stateRec.host());
+            return switch (result.outcome()) {
+                case LINKED_NEW, LINKED_EXISTING -> ResponseEntity.status(HttpStatus.FOUND)
+                    .location(URI.create(embeddedReturn))
+                    .header("X-Store-Id", result.tenantId() != null ? result.tenantId().toString() : "")
+                    .build();
+                // Cold install created nothing (see ShopifyOAuthService.path2()): back into the embedded app,
+                // whose onboarding signs the merchant up or connects an existing account (Build D). A store whose
+                // row a Shopify-first open may not write (NOT_RELINKED) lands there too — its pause card.
+                case NOT_LINKED, NOT_RELINKED -> ResponseEntity.status(HttpStatus.FOUND)
+                    .location(URI.create(embeddedReturn))
+                    .build();
+                case REJECTED_CROSS_TENANT -> errorRedirect(BrowserError.SHOP_LINKED_ELSEWHERE);
+                // Write-site backstop to the initiate()-time bound-shop guard.
+                case REJECTED_SHOP_MISMATCH -> errorRedirect(BrowserError.SHOP_MISMATCH);
+            };
+        }
 
+        String appUrl = oauthService.getAppUrl();
         return switch (result.outcome()) {
+            // Reconnect from Settings (Path-1, a signed-in owner) → back to Connections.
+            // A Shopify-first open of a linked shop (Path-2) → the app itself.
             case LINKED_NEW, LINKED_EXISTING -> ResponseEntity.status(HttpStatus.FOUND)
-                .location(URI.create(embeddedReturn))
+                .location(URI.create(stateRec.tenantId() != null
+                    ? appUrl + "/settings?tab=connections"
+                    : appUrl + "/"))
                 .header("X-Store-Id", result.tenantId() != null ? result.tenantId().toString() : "")
                 .build();
-            // Cold install created nothing (see ShopifyOAuthService.path2()). Redirect back INTO
-            // the embedded app exactly like LINKED_NEW/LINKED_EXISTING — same embeddedReturn
-            // target — so App Bridge re-mounts, the embedded token-exchange call 401s with
-            // NOT_PROVISIONED again, and EmbeddedApp renders onboarding (Build D: sign up, or
-            // connect an existing Traced account). No payment step anywhere in this flow.
-            case NOT_LINKED -> ResponseEntity.status(HttpStatus.FOUND)
-                .location(URI.create(embeddedReturn))
+            // No Traced account owns the shop: the token was parked as a pending link. The nonce goes in the URL
+            // FRAGMENT only — browsers never send a fragment to a server, so it never reaches a server log; the
+            // page reads it and removes it from the address bar. Parking failed → nothing to continue with.
+            case NOT_LINKED -> result.pendingLinkNonce() != null
+                ? ResponseEntity.status(HttpStatus.FOUND)
+                    .location(URI.create(appUrl + "/connect/shopify#link=" + result.pendingLinkNonce()))
+                    .build()
+                : errorRedirect(BrowserError.INSTALL_FAILED);
+            // The shop's account exists but this open may not write its row (paused / custom app / bound to
+            // another shop): nothing changed — Connections shows the store as it is, with its own Reconnect.
+            case NOT_RELINKED -> ResponseEntity.status(HttpStatus.FOUND)
+                .location(URI.create(appUrl + "/settings?tab=connections"))
                 .build();
             case REJECTED_CROSS_TENANT -> errorRedirect(BrowserError.SHOP_LINKED_ELSEWHERE);
-            // Write-site backstop to the initiate()-time assertBoundShop() guard — should not
-            // be reachable in normal operation, but kept for switch exhaustiveness and defense
-            // in depth in case initiate() is ever bypassed.
             case REJECTED_SHOP_MISMATCH -> errorRedirect(BrowserError.SHOP_MISMATCH);
         };
     }

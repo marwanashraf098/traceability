@@ -128,6 +128,7 @@ public class ShopifyOAuthService {
     private final RegisterShopifyWebhooksJob webhooksJob;
     private final ShopifySameShopGuard      sameShopGuard;
     private final LegacyWebhookCleanup      legacyWebhookCleanup;
+    private final com.traceability.onboarding.PendingLinkStore pendingLinks;
     private final TransactionTemplate       tx;
     private final SecureRandom              rng = new SecureRandom();
 
@@ -147,6 +148,7 @@ public class ShopifyOAuthService {
             RegisterShopifyWebhooksJob webhooksJob,
             ShopifySameShopGuard sameShopGuard,
             LegacyWebhookCleanup legacyWebhookCleanup,
+            com.traceability.onboarding.PendingLinkStore pendingLinks,
             PlatformTransactionManager txm,
             @Value("${shopify.client-id}") String clientId,
             @Value("${shopify.client-secret}") String clientSecret,
@@ -162,6 +164,7 @@ public class ShopifyOAuthService {
         this.webhooksJob       = webhooksJob;
         this.sameShopGuard     = sameShopGuard;
         this.legacyWebhookCleanup = legacyWebhookCleanup;
+        this.pendingLinks      = pendingLinks;
         this.tx                = new TransactionTemplate(txm);
         this.clientId          = clientId;
         this.clientSecret      = clientSecret;
@@ -188,11 +191,31 @@ public class ShopifyOAuthService {
         REJECTED_CROSS_TENANT, // shop already owned by a different tenant
         // Write-site backstop to assertBoundShop() (initiate()-time guard): the intended tenant
         // already owns a DIFFERENT shop. Guards the write path if initiate() is ever bypassed.
-        REJECTED_SHOP_MISMATCH
+        REJECTED_SHOP_MISMATCH,
+        // Path-2 (Shopify-first open) found the shop's account but may not write its row (Shopify review 2.2.2,
+        // decision 3): a paused store (disconnected by the owner, or a NULL reason), a custom-app store
+        // (custom_app_cc / custom_app — they upgrade only through Settings' banner / Reconnect = Path-1), or an
+        // uninstalled store of a review tenant now bound to another shop. No token written, nothing enqueued.
+        NOT_RELINKED
     }
 
-    /** Result returned by linkOrProvision / linkPendingShop. */
-    public record LinkResult(UUID tenantId, UUID ownerUserId, LinkOutcome outcome) {}
+    /**
+     * Result returned by linkOrProvision / linkPendingShop. {@code pendingLinkNonce} is set only on a Path-2
+     * NOT_LINKED whose state carried no host (the non-embedded install): the code-grant token was parked in
+     * shopify_pending_links under that nonce for the signup / sign-in page. It is a secret — never logged
+     * ({@link #toString()} leaves it out) and only ever put in a URL fragment.
+     */
+    public record LinkResult(UUID tenantId, UUID ownerUserId, LinkOutcome outcome, String pendingLinkNonce) {
+        public LinkResult(UUID tenantId, UUID ownerUserId, LinkOutcome outcome) {
+            this(tenantId, ownerUserId, outcome, null);
+        }
+
+        @Override
+        public String toString() {
+            return "LinkResult[tenantId=" + tenantId + ", ownerUserId=" + ownerUserId + ", outcome=" + outcome
+                + ", pendingLink=" + (pendingLinkNonce == null ? "none" : "[redacted]") + "]";
+        }
+    }
 
     // ---- state lifecycle ----------------------------------------------
 
@@ -468,7 +491,7 @@ public class ShopifyOAuthService {
         if (state.tenantId() != null) {
             return path1(state.tenantId(), shop, tokens, owner);
         } else {
-            return path2(shop, tokens, owner);
+            return path2(state, shop, tokens, owner);
         }
     }
 
@@ -497,20 +520,67 @@ public class ShopifyOAuthService {
         }
     }
 
-    private LinkResult path2(String shop, ShopifyGateway.TokenResponse tokens, UUID owner) {
+    private LinkResult path2(StateRecord state, String shop, ShopifyGateway.TokenResponse tokens, UUID owner) {
         if (owner != null) {
-            UUID storeId = updateStoreToken(owner, shop, tokens);
-            enqueueImport(storeId, owner);
-            log.info("OAuth Path-2 existing link: shop={} tenant={}", shop, owner);
-            return new LinkResult(owner, null, LinkOutcome.LINKED_EXISTING);
+            return path2Relink(shop, tokens, owner, "existing link");
         } else {
-            // Cold Shopify-first install, no owning tenant: creates nothing, enqueues nothing;
-            // the exchanged token is discarded. The merchant lands back in the embedded app,
-            // whose onboarding signs them up or parks a pending link for their existing account
-            // (Build D) — a store is only ever linked to a tenant a person signed in to or created.
-            log.info("OAuth Path-2 cold install, no linked tenant — nothing provisioned: shop={}", shop);
-            return new LinkResult(null, null, LinkOutcome.NOT_LINKED);
+            // Cold Shopify-first install, no owning tenant: creates nothing, enqueues nothing — a store is
+            // only ever linked to a tenant a person signed in to or created.
+            //  - host present (the embedded app, kept for rollback): the token is discarded; the merchant
+            //    lands back in the embedded app, whose onboarding signs them up or parks a pending link (Build D).
+            //  - no host (the non-embedded install, Shopify review 2.2.2): the token is parked as a pending link
+            //    (the same table Build D uses) and the callback sends the merchant to Traced's signup /
+            //    sign-in page with the nonce in the URL fragment.
+            String nonce = null;
+            if (state.host() == null) {
+                try {
+                    nonce = pendingLinks.create(shop, tokens);
+                } catch (RuntimeException e) {
+                    log.warn("OAuth Path-2 cold install: could not park a pending link shop={} cause={}",
+                        shop, e.getClass().getSimpleName());
+                }
+            }
+            log.info("OAuth Path-2 cold install, no linked tenant — nothing provisioned: shop={} pendingLink={}",
+                shop, nonce != null ? "parked" : "none");
+            return new LinkResult(null, null, LinkOutcome.NOT_LINKED, nonce);
         }
+    }
+
+    /**
+     * Path-2 with an owning tenant: relink only a row that a Shopify-first open may write (decision 3, the same
+     * rules as the embedded token exchange): a live OAuth row (connected / needs_reauth), or a disconnected OAuth
+     * row Shopify uninstalled that doesn't break the shop binding rule. A paused row, a custom-app row or a
+     * review tenant's old row → NOT_RELINKED, nothing written.
+     */
+    private LinkResult path2Relink(String shop, ShopifyGateway.TokenResponse tokens, UUID owner, String what) {
+        String refusal = path2RelinkRefusal(owner, shop);
+        if (refusal != null) {
+            log.info("OAuth Path-2 {}: shop={} tenant={} not relinked ({})", what, shop, owner, refusal);
+            return new LinkResult(owner, null, LinkOutcome.NOT_RELINKED);
+        }
+        UUID storeId = updateStoreToken(owner, shop, tokens);
+        enqueueImport(storeId, owner);
+        log.info("OAuth Path-2 {}: shop={} tenant={}", what, shop, owner);
+        return new LinkResult(owner, null, LinkOutcome.LINKED_EXISTING);
+    }
+
+    /** Why Path-2 may not write {@code owner}'s row for {@code shop}, or null when it may. */
+    private String path2RelinkRefusal(UUID owner, String shop) {
+        record Row(String status, String connectionType, String disconnectReason) {}
+        Row row = TenantContext.runAs(owner, () -> tx.execute(s -> jdbc.query(
+            "SELECT status::text AS status, connection_type, disconnect_reason FROM stores " +
+            "WHERE tenant_id = ? AND shop_domain = ?",
+            rs -> rs.next() ? new Row(rs.getString("status"), rs.getString("connection_type"),
+                rs.getString("disconnect_reason")) : null,
+            owner, shop)));
+        if (row == null) return "no store row";
+        String connType = row.connectionType() != null ? row.connectionType() : "oauth";
+        if (!"oauth".equals(connType)) return "custom app — upgrades through Settings";
+        if ("disconnected".equals(row.status())) {
+            if (!"app_uninstalled".equals(row.disconnectReason())) return "paused by the owner";
+            if (tenantOwnsDifferentShop(owner, shop)) return "account bound to another shop";
+        }
+        return null;
     }
 
     /** After a 23505 race, re-resolve and idempotently link to the winner. */
@@ -522,6 +592,9 @@ public class ShopifyOAuthService {
         if (state.tenantId() != null && !winner.equals(state.tenantId())) {
             log.warn("OAuth cross-tenant race: shop={} intended={} winner={}", shop, state.tenantId(), winner);
             return new LinkResult(null, null, LinkOutcome.REJECTED_CROSS_TENANT);
+        }
+        if (state.tenantId() == null) {
+            return path2Relink(shop, tokens, winner, "race re-link");
         }
         UUID storeId = updateStoreToken(winner, shop, tokens);
         enqueueImport(storeId, winner);

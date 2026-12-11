@@ -51,6 +51,38 @@ class SpaRoutingTest {
         // tests below use a fake hmac, so the decision is stubbed (its real rules: ShopifyAppEntryHttpAppUserTest).
         when(entryService.decide(any())).thenReturn(ShopifyAppEntryService.Decision.START_FLOW);
         when(oauthService.getAppUrl()).thenReturn("https://app.example.test");
+        when(oauthService.initiateOAuth(isNull(), eq("test.myshopify.com"), isNull())).thenReturn("nonce-x");
+        when(oauthService.buildConsentUrl("test.myshopify.com", "nonce-x")).thenReturn(CONSENT);
+    }
+
+    private static final String CONSENT = "https://test.myshopify.com/admin/oauth/authorize?client_id=k&state=nonce-x";
+
+    /** 2.2.2: START_FLOW writes a state WITHOUT host — even when the open carries host — and goes straight to consent. */
+    @Test
+    void nonEmbeddedStartFlow_hostlessState_redirectsToConsent() throws Exception {
+        mvc.perform(get("/?shop=test.myshopify.com&hmac=abc&timestamp=123&host=YWRtaW4uc2hvcGlmeS5jb20v"))
+           .andExpect(status().is3xxRedirection())
+           .andExpect(redirectedUrl(CONSENT));
+        verify(oauthService).initiateOAuth(isNull(), eq("test.myshopify.com"), isNull());
+    }
+
+    /** 2.2.2: a state that can't be written lands on Connections with a plain error, never a loop or a 500. */
+    @Test
+    void nonEmbeddedStartFlow_stateFails_redirectsToConnectionsError() throws Exception {
+        when(oauthService.initiateOAuth(isNull(), eq("test.myshopify.com"), isNull()))
+            .thenThrow(new IllegalStateException("db down"));
+        mvc.perform(get("/?shop=test.myshopify.com&hmac=abc&timestamp=123"))
+           .andExpect(status().is3xxRedirection())
+           .andExpect(redirectedUrl("https://app.example.test/settings?tab=connections&shopify_error=INSTALL_FAILED"));
+    }
+
+    /** A bare /?shop= link (no hmac — not signed by Shopify) still goes through /auth/shopify/install, which verifies. */
+    @Test
+    void rootWithShopNoHmac_stillRedirectsToInstall() throws Exception {
+        mvc.perform(get("/?shop=test.myshopify.com"))
+           .andExpect(status().is3xxRedirection())
+           .andExpect(redirectedUrl("/auth/shopify/install?shop=test.myshopify.com"));
+        verify(entryService, never()).decide(any());
     }
 
     /** 2.2.2: the entry decision OPEN_APP sends the merchant to the app itself. */
@@ -179,9 +211,10 @@ class SpaRoutingTest {
      */
     @Test
     void rootWithShopParamOnlyRedirectsToInstall() throws Exception {
+        // 2.2.2: a signed hit with no embedded is the non-embedded App URL → START_FLOW → OAuth consent.
         mvc.perform(get("/?shop=test.myshopify.com&hmac=abc&timestamp=123"))
            .andExpect(status().is3xxRedirection())
-           .andExpect(redirectedUrl("/auth/shopify/install?shop=test.myshopify.com&hmac=abc&timestamp=123"));
+           .andExpect(redirectedUrl(CONSENT));
     }
 
     // Fix 2.3.3 (managed framed-open path): Shopify's legacy embedded-app bootstrap hit loads
@@ -279,10 +312,8 @@ class SpaRoutingTest {
            .andExpect(status().is3xxRedirection())
            .andExpect(result -> {
                String loc = result.getResponse().getHeader("Location");
-               if (loc == null || !loc.contains("/auth/shopify/install"))
-                   throw new AssertionError("Expected redirect to /auth/shopify/install, got: " + loc);
-               if (!loc.contains("shop=test.myshopify.com"))
-                   throw new AssertionError("shop param missing from redirect: " + loc);
+               if (!CONSENT.equals(loc))
+                   throw new AssertionError("Expected redirect to the OAuth consent URL, got: " + loc);
            });
     }
 
@@ -291,7 +322,7 @@ class SpaRoutingTest {
     void rootPostWithShopOnlyRedirectsToInstall() throws Exception {
         mvc.perform(post("/?shop=test.myshopify.com&hmac=abc&timestamp=123"))
            .andExpect(status().is3xxRedirection())
-           .andExpect(redirectedUrl("/auth/shopify/install?shop=test.myshopify.com&hmac=abc&timestamp=123"));
+           .andExpect(redirectedUrl(CONSENT));
     }
 
     /** /embedded must forward to embedded.html, NOT index.html. */

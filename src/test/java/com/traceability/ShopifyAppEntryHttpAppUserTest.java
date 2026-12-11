@@ -267,6 +267,7 @@ class ShopifyAppEntryHttpAppUserTest {
         ResponseEntity<String> r = open(p);
         String location = r.getHeaders().getFirst("Location");
         assertThat(location == null || !location.contains("/auth/shopify/install")).isTrue();
+        assertThat(location == null || !location.contains("/admin/oauth/authorize")).isTrue();
         verify(shopifyGateway, never()).checkStoredToken(anyString(), anyString());
         assertThat(status(store)).isEqualTo("connected");
     }
@@ -337,9 +338,16 @@ class ShopifyAppEntryHttpAppUserTest {
         return rest.getForEntity(java.net.URI.create("http://localhost:" + port + "/?" + qs), String.class);
     }
 
-    private static void assertInstall(ResponseEntity<String> r) {
+    private void assertInstall(ResponseEntity<String> r) {
         assertThat(r.getStatusCode().is3xxRedirection()).as("redirect").isTrue();
-        assertThat(r.getHeaders().getFirst("Location")).contains("/auth/shopify/install?");
+        String location = r.getHeaders().getFirst("Location");
+        // 2.2.2: straight to Shopify's consent page with a fresh state written WITHOUT host — so the callback
+        // returns to Traced itself, never into the Shopify admin (which would open this App URL again).
+        assertThat(location).contains("/admin/oauth/authorize?").contains("state=");
+        String state = location.replaceAll(".*[?&]state=([^&]+).*", "$1");
+        assertThat(pg.queryForObject(
+            "SELECT COUNT(*) FROM shopify_oauth_state WHERE nonce = ? AND host IS NULL AND tenant_id IS NULL",
+            Integer.class, state)).as("host-less, tenant-less state for the consent").isEqualTo(1);
     }
 
     private static void assertApp(ResponseEntity<String> r) {
