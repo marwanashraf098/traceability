@@ -4,8 +4,9 @@
 
 ## Current state
 
-**Yearly everywhere + hosted upgrades (2026-12-11; NO migration; branch `feat/yearly-and-hosted-upgrade`, merged to
-main — NOT deployed).** Open item 3 below, plus Part 1:
+**Yearly everywhere + hosted upgrades (2026-12-11; NO migration; merged to main ff204ba3, DEPLOYED 11 Dec 20:40).**
+Live-tested on tenant A: Plus→Pro, 200 EGP on the hosted page, settled by the reconcile path at 20:50 (Kashier sent no
+webhook); renewal date unchanged. Contents:
 - **Yearly everywhere:** the Monthly / Yearly toggle ("2 months free") on every plan picker — Settings › Billing
   (subscribe + Change plan, already had it), the gate's "Choose a plan" dialog (Free + paid gate; yearly paid gate =
   yearly only), the Finances locked page (Upgrade on Yearly → `/settings?tab=billing&interval=year#plans`). The gate's
@@ -29,8 +30,10 @@ main — NOT deployed).** Open item 3 below, plus Part 1:
   not compared → h7; open-page reuse removed → h4; settleByLookup not routing hosted → h2/h5/h7; never hosted → 8 red;
   always hosted (card + save card on) → h8; expiry never marked → h5.
 
-**Billing go-live 10–11 Dec (2026-12-11) — PROD state.**
-- **Deployed:** main `770d8781`, 11 Dec ~01:55 Cairo. Migrations up to V290.
+**Billing go-live 10–11 Dec (2026-12-11) — PROD state (updated 11 Dec 21:00).**
+- **Deployed:** main `ff204ba3`, 11 Dec 20:40 Cairo. Migrations up to V292 (V291 R4 exchange hold applied 18:21 — its
+  per-tenant switch is off everywhere; V292 A4a admin actions + tenant purge, hatch #20, applied 20:40). Before that:
+  `770d8781`, 11 Dec ~01:55, V290.
 - **Prod `.env` billing switches:** `KASHIER_MODE=live`, `KASHIER_SAVE_CARD_ENABLED=false`,
   `TRACED_BILLING_ENABLED=true`, `TRACED_BILLING_EXEMPT_TENANTS` = 1 tenant (moshpits),
   `TRACED_BILLING_PAID_START_DAY_ENABLED=true`, `TRACED_BILLING_FREE_GATE_ENABLED=true`,
@@ -40,24 +43,39 @@ main — NOT deployed).** Open item 3 below, plus Part 1:
 - **What shipped for go-live:** live first-checkout fix (V288); no-save-card Phase A; configurable paid start date;
   paid-start-day banner + popup (every page load); billing exemption list; Free plan gate + 3-method keep picker +
   Shopify drop at hide_at; busy-location auto-resolve at confirm (every keep step); paid plan gate for too-small plans
-  + fit badges + ops keep-required; Finances / Bazar POS lock on Free / Plus; plan limit enforcement on.
-- **Paying stores as of 11 Dec 02:00:** SXTEEN (Plus), Nuvira (Pro), MAVIS (Plus, over its users / locations limits,
-  NOT marked keep-required — decision pending).
+  + fit badges + ops keep-required; Finances / Bazar POS lock on Free / Plus; plan limit enforcement on. Then (11 Dec
+  20:40): Monthly / Yearly toggle in every plan picker, singular / plural limit copy (EN + AR), upgrades without a saved
+  card via Kashier's hosted page for the prorated difference (immediate upgrades are live — plan changes on, not dry
+  run).
+- **Paying stores as of 11 Dec 21:00:** Plus — SXTEEN, MAVIS (over its users / locations limits, NOT marked
+  keep-required — decision pending), Soccer Corner, Allura; Pro — Nuvira, Allshades; Max — Storm Denim.
 - **Open items, in priority order:**
   1. Kashier to enable save card / tokenization → flip `KASHIER_SAVE_CARD_ENABLED=true` and verify upgrades, Change
      card and renewals.
   2. Phase B (no-card renewal → past_due + Pay now, grace, wording) BEFORE 10 Jan 2027, unless (1) lands first.
-  3. Upgrades via a hosted payment page for the difference, if Kashier is slow.
-  4. Owner notification when a gate opens (email / WhatsApp at open, reminders on day 3 and day 6).
-  5. MAVIS keep-required decision.
-  6. Owner picks the kept location.
-  7. Trial paid-early option (b).
-  8. Card update while gated.
-  9. Deleted-draft-bazar transfer link 404 (`TransferService.java:2398`, `:2418`).
-  10. Entitlement notice emails (off — Resend volume).
-  11. Mode-blind first-attempt rule.
-  12. Flaky tests seen under load: PackScanFetchAfterCommitTest, BazarSellByProductTest, BazarBringBackByCountTest,
-      BostaPollJobTest.p6, bazarC1, printJobs.
+  3. ~~Upgrades via a hosted payment page for the difference~~ — DONE, live 11 Dec 20:40.
+  4. Return page checks Kashier at once on return (`/billing/return`): today a first payment / upgrade shows only
+     after the webhook or the reconcile sweep (live 11 Dec: no webhook, settled ~10 min later by the reconcile path);
+     settle the attempt's session from the return page's poll so it shows within seconds.
+  5. "Add a card" bar for existing payers once save card is on (every store that paid with save card off — first
+     payments and hosted upgrades — has no card; renewals need one or Phase B).
+  6. Flyway `lock_timeout` (none set, `application.yml` flyway block): an ALTER on a hot table (tenants,
+     return_requests) waiting behind a long transaction queues every reader behind it. Set a session lock_timeout for
+     migrations (+ retry) and say so in the deploy runbook.
+  7. Owner notification when a gate opens (email / WhatsApp at open, reminders on day 3 and day 6).
+  8. MAVIS keep-required decision.
+  9. Owner picks the kept location.
+  10. Trial paid-early option (b).
+  11. Card update while gated.
+  12. Deleted-draft-bazar transfer link 404 (`TransferService.java:2398`, `:2418`).
+  13. Entitlement notice emails (off — Resend volume).
+  14. Mode-blind first-attempt rule.
+  15. `BazarSellersTest.noNewSecurityDefinerHatch` red on main since A4a (`d013e31d`): its definer list
+      (`BazarSellersTest.java:619`) lacks hatch #20's `admin_purge_preview` / `admin_purge_execute` — two names to add
+      (needs OK, existing test).
+  16. Flaky tests seen under load: PackScanFetchAfterCommitTest, BazarSellByProductTest, BazarBringBackByCountTest,
+      BostaPollJobTest.p6, bazarC1, printJobs, MainReconcileSweepTest (context load after 29 min, 11 Dec full run on
+      ff204ba3 — green alone), frontend fulfillmentActivationCard (green alone).
 - **Watch dates:** 17 Dec — first hide_at Shopify drops (tenant A test at 17 Dec 17:00); 10 Jan 2027 — first live
   renewals; Dec 2027 — Kashier key expiry.
 - Ops procedures: `docs/runbooks/billing-ops.md`.

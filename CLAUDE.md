@@ -996,8 +996,8 @@ Tests: PaidStartDayTest, PaidStartDayHttpAppUserTest, frontend paidStartDay.test
 session sends no saveCard / retrieveSavedCard / interactionSource / agreement; a PAID first / recovery session with no
 card activates with NO payment-method row (no card replaced or deleted; reference, amount and PAID still checked — a
 card_verify still needs its card); GET /billing `noSavedCard` (`save_card_off` | `no_card` for a paid store with no
-active card) hides Change card, the saved-card Pay now and immediate upgrades; POST /billing/card and /billing/pay-now
-answer 409 while off. **Phase B (a no-card renewal → past_due + Pay now) must ship before the first live renewal
+active card) hides Change card and the saved-card Pay now (immediate upgrades go to the hosted page since 2026-12-11 —
+see S7a "Hosted upgrade"); POST /billing/card and /billing/pay-now answer 409 while off. **Phase B (a no-card renewal → past_due + Pay now) must ship before the first live renewal
 (10 Jan 2027)** — until then a no-card renewal is skipped `no_payment_method` and stays active.
 
 **Billing exemption (2026-12-10, no migration) — `TRACED_BILLING_EXEMPT_TENANTS`** (comma-separated tenant ids,
@@ -1093,7 +1093,7 @@ closeToFree) clears the mark; PaidPlanFit re-marks with a new time → a new gat
   plan's limit − always kept. `PlanKeep.applyGate` has a set-of-users / set-of-locations overload (the Free gate calls it
   with one of each).
 - **Owner screen** ("Choose what to keep on <Plan>"): skip panel = WhatsApp +20 122 165 0074 unless
-  `upgradesAvailable` (plan changes on, not dry run, save card on, an active saved card), then the smallest fitting
+  `upgradesAvailable` (plan changes on, not dry run, Kashier available — no card needed since 2026-12-11), then the smallest fitting
   plan above the gated one through the existing quote + `POST /billing/upgrade`.
 - **Plans screens** (Settings › Billing subscribe + Change plan, the gate's plan list): `billingUi.FitNote` — "Doesn't
   fit your store — you have <only the missed limits>" / "Fits your store" on the smallest fitting plan; a plan that

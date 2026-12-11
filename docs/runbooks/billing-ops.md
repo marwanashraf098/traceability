@@ -41,6 +41,18 @@ Only a renewal attempt in failed_ambiguous / needs_review sent ≥ 30 min ago. K
 exact-reference lookup every call): captured → settled; failed → declined / rejected; not found → `failed` +
 `ops_resolved_not_charged` (the next run charges the period with a new reference). Ambiguous lookup → refused.
 
+### Hosted upgrade (no saved card) — stuck or slow
+An upgrade with no usable card (save card off in prod) is a 'proration' attempt with a hosted Kashier session. It is
+settled ONLY by its session (webhook → `BillingProrationSettleJob`, or the reconcile job every 10 min UTC) — live
+11 Dec Kashier sent no webhook and the reconcile settled it ~10 min after payment. No ops endpoint is needed:
+- **Paid, still 'pending':** wait for the next reconcile run (≤ 10 min). Owner sees "Confirming…" on /billing/return.
+- **needs_review** (paid but reference / amount differ, or captured while the session says unpaid): plan NOT switched;
+  check the order in Kashier's dashboard, then decide by hand (operator email went out).
+- **Unpaid:** the attempt becomes 'expired' after the session ends (30 min + 2 min); nothing changes. The owner's next
+  Upgrade click settles a past-expiry page itself and opens a new one.
+- A store that upgraded this way still has NO card — its renewal needs save card on or Phase B.
+`/api/v1/ops/billing/attempts/{id}/resolve` is for renewal attempts only — it does not apply to upgrades.
+
 ### Chargeback
 `POST /api/v1/ops/billing/attempts/{attemptId}/chargeback` body `{"apply":true}`
 A succeeded charge the bank reversed (confirm in Kashier's dashboard first): the attempt stays 'succeeded' +
