@@ -14,6 +14,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
+import java.util.UUID;
+
 /**
  * Build D — onboarding inside the embedded Shopify app, for a shop no Traced tenant owns. The
  * shop always comes from the verified session token (principal.shopDomain()), never from input.
@@ -25,9 +27,14 @@ import org.springframework.stereotype.Service;
  *               shopify_app_store) + stores row (oauth, orders_ingest_from = now) → after commit:
  *               import + webhook registration + welcome email; the response carries the one-time
  *               "Open Traced" sign-in link — issued here and nowhere else.
- * pending link: rate limit → shop still unlinked → exchange → park the token under a 15-minute
+ * pending link: rate limit → shop still unlinked → exchange → park the token under a 30-minute
  *               single-use nonce (PendingLinkStore); the top-level window then opens
- *               {app}/connect/shopify?link=<nonce>, where a signed-in owner confirms.
+ *               {app}/connect/shopify#link=<nonce> (a fragment — never sent to a server, never in
+ *               a log), where a signed-in owner confirms or a new merchant signs up.
+ * signup with a pending link (Shopify 2.2.2, non-embedded install): the same signup rules,
+ *               rate limit, one trial per shop and onboarding gate as signup; the link is used
+ *               in the account's own transaction (a refused signup leaves it usable); the new
+ *               owner is signed in like /auth/signup (no magic link).
  * </pre>
  */
 @Service
@@ -100,13 +107,55 @@ public class EmbeddedOnboardingService {
         return new SignupResult(shop, req.email(), signInUrl, MagicLinkService.SIGN_IN_LINK_TTL_MINUTES);
     }
 
+    /** The new account and its session, after signing up with a pending link. */
+    public record LinkedSignup(String shopDomain, UUID tenantId, com.traceability.identity.model.TokenResponse session) {
+        @Override public String toString() { return "LinkedSignup[shop=" + shopDomain + ", tenant=" + tenantId + "]"; }
+    }
+
+    /**
+     * Shopify 2.2.2 — a merchant with no Traced account who installed from the App Store (the
+     * non-embedded install parked the token under a pending link) signs up on
+     * {app}/connect/shopify. The shop comes only from the link. Checks the link first (410 when
+     * expired / used / unknown), then the same steps as {@link #signup}: rate limit → shop still
+     * unlinked → signup rules → ONE transaction (tenant + owner + Main Warehouse + attribution +
+     * the link used + the stores row, which claims the shop's one trial) → import + webhooks.
+     */
+    public LinkedSignup signupWithPendingLink(String nonce, SignupRequest form, String clientIp, String userAgent) {
+        String shop = pendingLinks.peekShop(nonce);
+        rateLimiter.checkAndRecord(shop, clientIp);
+        requireUnlinked(shop);
+        ObjectNode attribution = JsonNodeFactory.instance.objectNode().put("utmSource", ATTRIBUTION_SOURCE);
+        SignupRequest req = new SignupRequest(form.tenantName(), form.name(), form.email(), form.phone(),
+                form.password(), form.consent(), attribution, form.intent());
+        String phone = authService.validateSignup(req);
+
+        AuthService.CreatedAccount account;
+        try {
+            account = authService.createAccount(req, phone, clientIp, userAgent, tenantId -> {
+                // Joins the account's transaction: a duplicate email rolls the claim back too.
+                PendingLinkStore.Claimed claimed = pendingLinks.claim(nonce, tenantId);
+                ShopifyStoredToken.requireExpiring(claimed.shopDomain(), claimed.tokens());
+                return oauth.insertStoreInCurrentTransaction(tenantId, claimed.shopDomain(), claimed.tokens());
+            });
+        } catch (DuplicateKeyException e) {
+            String msg = e.getMostSpecificCause().getMessage();
+            if (msg != null && msg.contains(USERS_EMAIL_CONSTRAINT)) throw OnboardingException.emailTaken();
+            throw ShopifyOAuthService.shopLinkedElsewhere();
+        }
+        oauth.afterStoreCreated(account.extraId(), account.tenantId(), shop);
+        log.info("PENDING_LINK_SIGNUP shop={} tenant={} store={}", shop, account.tenantId(), account.extraId());
+        return new LinkedSignup(shop, account.tenantId(), authService.issueSignupSession(account, userAgent));
+    }
+
     public PendingLinkResult createPendingLink(String shop, String sessionToken, String clientIp) {
         rateLimiter.checkAndRecord(shop, clientIp);
         requireUnlinked(shop);
         ShopifyGateway.TokenResponse tokens = gateway.exchangeSessionToken(shop, sessionToken);
         String nonce = pendingLinks.create(shop, tokens);
         log.info("PENDING_LINK_CREATED shop={}", shop);
-        return new PendingLinkResult(appUrl + "/connect/shopify?link=" + nonce);
+        // "&from=shopify_admin": after confirming, the page sends the owner back to the embedded app in
+        // the Shopify admin (a link from the non-embedded install has no "from" and stays in Traced).
+        return new PendingLinkResult(appUrl + "/connect/shopify#link=" + nonce + "&from=shopify_admin");
     }
 
     private void requireUnlinked(String shop) {

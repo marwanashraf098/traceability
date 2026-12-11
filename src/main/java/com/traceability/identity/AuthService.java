@@ -137,6 +137,20 @@ public class AuthService {
     }
 
     /**
+     * Shopify 2.2.2 (signup with a pending link): signs a just-created owner in, the same way
+     * {@link #signup} does — a refresh token (created_via 'signup') and an access token. Issues no
+     * magic link. The caller sets the refresh cookie.
+     */
+    public TokenResponse issueSignupSession(CreatedAccount account, String userAgent) {
+        return TenantContext.runAs(account.tenantId(), () -> {
+            AuthRepository.IssuedRefresh refresh =
+                    repo.issueRefreshToken(account.userId(), account.tenantId(), "signup", userAgent);
+            return new TokenResponse(
+                    jwt.issueAccessToken(account.userId(), account.tenantId(), "owner", refresh.id()), refresh.raw());
+        });
+    }
+
+    /**
      * The signup rules (shared by /auth/signup and embedded onboarding): tenant name, email and a
      * password of 8+ (400), consent and an Egyptian mobile (422). Returns the phone as E.164.
      */

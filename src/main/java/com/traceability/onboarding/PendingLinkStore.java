@@ -31,7 +31,7 @@ import java.util.UUID;
 @Component
 public class PendingLinkStore {
 
-    public static final int TTL_MINUTES = 15;
+    public static final int TTL_MINUTES = 30;   // Shopify 2.2.2 (was 15): time to sign up or sign in
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final JdbcTemplate jdbc;
