@@ -124,6 +124,10 @@ public class SecurityConfig {
                     "/auth/shopify/install",
                     "/auth/shopify/callback",
                     "/auth/magic",
+                    // Shopify 2.2.2 — the signed-out half of /connect/shopify#link=…: see the shop of a pending
+                    // link and sign up with it (PendingLinkPublicController). The nonce (256 bits, single use,
+                    // 30 min) travels in the body; the signed-in preview / confirm stay OWNER-only.
+                    "/api/v1/shopify/pending-link/public/**",
                     // Bazar B6b / B10 — a seller invite link: the GET only redirects to the landing page; its check
                     // (reads) and redeem (hatch #6 consume_magic_link) are the two POSTs below.
                     "/auth/seller-invite",

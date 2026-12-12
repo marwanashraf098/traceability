@@ -583,6 +583,9 @@ class ShadowOrderLeakTest {
         reg("POST /api/v1/shopify/custom-app-deletion/confirm", skip(R_CONFIG));
         reg("POST /api/v1/shopify/pending-link/preview", skip(R_IDENTITY));
         reg("POST /api/v1/shopify/pending-link/confirm", skip(R_IDENTITY));
+        // 2.2.2 S3: public pending-link preview / signup (no tenant yet, no order data)
+        reg("POST /api/v1/shopify/pending-link/public/preview", skip(R_IDENTITY));
+        reg("POST /api/v1/shopify/pending-link/public/signup", skip(R_IDENTITY));
 
         // ── Tenant, users, auth, station, misc ─────────────────────────────
         reg("GET /api/v1/me",                            list());

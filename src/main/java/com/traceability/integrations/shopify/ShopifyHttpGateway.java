@@ -558,6 +558,38 @@ class ShopifyHttpGateway implements ShopifyGateway {
         return storeExistence.check(shopDomain);
     }
 
+    private static final String STORED_TOKEN_CHECK_QUERY = "query TracedTokenCheck { shop { id } }";
+
+    @Override
+    public StoredTokenCheck checkStoredToken(String shopDomain, String token) {
+        if (shopDomain == null || token == null || token.isBlank()) return StoredTokenCheck.UNKNOWN;
+        String url = "https://" + shopDomain + "/admin/api/" + apiVersion + "/graphql.json";
+        ObjectNode body = mapper.createObjectNode().put("query", STORED_TOKEN_CHECK_QUERY);
+        body.set("variables", mapper.createObjectNode());
+        JsonNode response;
+        try {
+            // One attempt on the token client (5 s connect / 10 s read) — no Resilience4j retry.
+            response = tokenRestClient.post()
+                .uri(url)
+                .header("X-Shopify-Access-Token", token)
+                .header("Content-Type", "application/json")
+                .body(body)
+                .retrieve()
+                .body(JsonNode.class);
+        } catch (HttpClientErrorException e) {
+            int code = e.getStatusCode().value();
+            log.info("Shopify stored-token check shop={} result=http_{}", shopDomain, code);
+            return code == 401 ? StoredTokenCheck.INVALID : StoredTokenCheck.UNKNOWN;
+        } catch (RuntimeException e) {
+            log.info("Shopify stored-token check shop={} result=no_answer ({})", shopDomain, e.getClass().getSimpleName());
+            return StoredTokenCheck.UNKNOWN;
+        }
+        String id = response == null ? "" : response.path("data").path("shop").path("id").asText("");
+        if (!id.isEmpty()) return StoredTokenCheck.VALID;
+        log.info("Shopify stored-token check shop={} result=no_shop_id", shopDomain);
+        return StoredTokenCheck.UNKNOWN;
+    }
+
     @Override
     public void forgetOrderPiiTier(String shopDomain) {
         if (shopDomain != null) orderPiiTiers.remove(shopDomain);

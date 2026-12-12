@@ -472,7 +472,12 @@ public class ShopifyTokenProvider {
         return expiresAt != null && expiresAt.isAfter(Instant.now().plusSeconds(REFRESH_BUFFER_SECONDS));
     }
 
-    private void markNeedsReauth(UUID storeId) {
+    /**
+     * Marks the store needs_reauth in its own committed transaction. Public since the 2.2.2 entry handler
+     * (ShopifyAppEntryService), which calls it when Shopify answers 401 to the stored token. The caller must
+     * hold the store's tenant context (RLS).
+     */
+    public void markNeedsReauth(UUID storeId) {
         tx.execute(s -> {
             jdbc.update(SET_NEEDS_REAUTH, storeId);
             return null;

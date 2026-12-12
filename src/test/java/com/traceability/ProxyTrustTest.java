@@ -168,14 +168,17 @@ class ProxyTrustTest {
         return h;
     }
 
+    // 2.2.2 (S1): a shop + hmac hit with no embedded parameter is the non-embedded App URL entry (SpaController
+    // branch 0, ShopifyAppEntryService); an unverifiable one is the landing page. The /auth/shopify/install redirect
+    // these tests guard is still reached by an unsigned shop link, so they use that.
     @Test
     void installRedirect_isHttpsAppHost() {
         ResponseEntity<String> resp = http.exchange(
-            base() + "/?shop=proxy-test.myshopify.com&hmac=abc&timestamp=123",
+            base() + "/?shop=proxy-test.myshopify.com&timestamp=123",
             HttpMethod.GET, new HttpEntity<>(nginxHeaders()), String.class);
         assertThat(resp.getStatusCode().is3xxRedirection()).isTrue();
         assertThat(resp.getHeaders().getFirst(HttpHeaders.LOCATION)).isEqualTo(
-            "https://app.tracedtech.com/auth/shopify/install?shop=proxy-test.myshopify.com&hmac=abc&timestamp=123");
+            "https://app.tracedtech.com/auth/shopify/install?shop=proxy-test.myshopify.com&timestamp=123");
     }
 
     @Test
@@ -193,7 +196,7 @@ class ProxyTrustTest {
         HttpHeaders h = nginxHeaders();
         h.add("Forwarded", "host=evil.example;proto=http");
         ResponseEntity<String> resp = http.exchange(
-            base() + "/?shop=proxy-test.myshopify.com&hmac=abc&timestamp=123",
+            base() + "/?shop=proxy-test.myshopify.com&timestamp=123",
             HttpMethod.GET, new HttpEntity<>(h), String.class);
         assertThat(resp.getHeaders().getFirst(HttpHeaders.LOCATION))
             .startsWith("https://app.tracedtech.com/auth/shopify/install?")

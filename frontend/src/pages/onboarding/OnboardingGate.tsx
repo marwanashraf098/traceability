@@ -189,6 +189,7 @@ export function ConnectedSummary({ name, onContinue }: { name: string | null; on
               marketCheck={conn?.tracedMarketCheck}
               notAddedFor={conn?.tracedNotAddedFor}
               marketsRequestUrl={conn?.newPermissions?.marketsRequestUrl}
+              marketsReconnect={!!conn?.newPermissions?.marketsReconnect}
               onConfirmed={reload} onChecked={reload} />
           </div>
         )}

@@ -121,7 +121,7 @@ export default function ExchangesRefunds() {
     if (getRoleFromToken() !== 'owner') return
     let live = true
     getConnections()
-      .then(c => { if (live) setPermissionsNote(!!c?.shopify?.newPermissions?.openAppUrl) })
+      .then(c => { if (live) setPermissionsNote(!!(c?.shopify?.newPermissions?.openAppUrl || c?.shopify?.newPermissions?.reconnect)) })
       .catch(() => {})
     return () => { live = false }
   }, [])

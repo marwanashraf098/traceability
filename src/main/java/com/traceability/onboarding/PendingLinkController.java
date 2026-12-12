@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Build D — the Traced side of "I already have a Traced account": {app}/connect/shopify?link=<nonce>
+ * Build D — the Traced side of "I already have a Traced account": {app}/connect/shopify#link=<nonce>
  * shows "Connect <shop> to <business>?" to a signed-in OWNER, who confirms. The nonce travels in
  * the request BODY (never a path or query of these API calls). Linking uses the existing rules:
  * the same-shop rule (409 SHOPIFY_SHOP_MISMATCH naming the linked shop) and one tenant per shop

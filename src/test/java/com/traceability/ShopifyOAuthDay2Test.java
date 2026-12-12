@@ -140,6 +140,7 @@ class ShopifyOAuthDay2Test {
     @BeforeEach
     void cleanState() {
         jdbc.execute("DELETE FROM shopify_oauth_state");
+        jdbc.execute("DELETE FROM shopify_pending_links");
         // Remove test stores but not the owner's tenant/user (created in @BeforeAll)
         jdbc.execute("DELETE FROM stores WHERE shop_domain IN ('" + SHOP_PATH1 + "','" +
             SHOP_PATH2 + "','" + SHOP_CROSS + "','" + SHOP_RACE + "','" + SHOP_ATOMIC + "')");
@@ -171,8 +172,8 @@ class ShopifyOAuthDay2Test {
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.FOUND);
         assertThat(resp.getHeaders().getFirst("Location"))
-            .as("LINKED_NEW must also redirect into the Shopify admin embedded app")
-            .isEqualTo("https://admin.shopify.com/store/path1/apps/" + appHandle);
+            .as("Shopify review 2.2.2: a Reconnect (no host) returns to Traced's Connections, never the Shopify admin")
+            .isEqualTo(appUrl + "/settings?tab=connections");
 
         Integer count = jdbc.queryForObject(
             "SELECT COUNT(*) FROM stores WHERE shop_domain = ? AND tenant_id = ?",
@@ -284,7 +285,7 @@ class ShopifyOAuthDay2Test {
     //    `appBase` ternary fails this new isEqualTo assertion.
     // -----------------------------------------------------------------------
     @Test
-    void path2_newShop_coldInstall_createsNothing_redirectsToAdminAppUrl() {
+    void path2_newShop_coldInstall_createsNothing_parksPendingLink_redirectsToConnectPage() {
         when(shopifyGateway.exchangeCode(eq(SHOP_PATH2), eq(CODE_A))).thenReturn(EXCHANGE_A);
 
         String nonce = insertState(null, SHOP_PATH2, Instant.now()); // host absent — the cold-install case
@@ -294,8 +295,19 @@ class ShopifyOAuthDay2Test {
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.FOUND);
         String location = resp.getHeaders().getFirst("Location");
         assertThat(location)
-            .as("NOT_LINKED must redirect into the Shopify admin embedded app, never our bare domain")
-            .isEqualTo("https://admin.shopify.com/store/path2-new/apps/" + appHandle);
+            .as("Shopify review 2.2.2: a non-embedded cold install goes to Traced's connect page, the nonce in the fragment")
+            .startsWith(appUrl + "/connect/shopify#link=")
+            .doesNotContain("?");
+        String linkNonce = location.substring(location.indexOf("#link=") + "#link=".length());
+        assertThat(linkNonce).hasSizeGreaterThanOrEqualTo(40);
+        // The token was parked as ONE live pending link for this shop, keyed by sha256(nonce) — never the nonce.
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM shopify_pending_links WHERE shop_domain = ? AND consumed_at IS NULL " +
+            "AND expires_at > now() AND nonce_hash = encode(sha256(convert_to(?, 'UTF8')), 'hex')",
+            Integer.class, SHOP_PATH2, linkNonce)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM shopify_pending_links WHERE nonce_hash = ?", Integer.class, linkNonce))
+            .as("the raw nonce is never stored").isEqualTo(0);
 
         // Zero tenant, owner, store rows — nothing created
         Integer tenantCount = jdbc.queryForObject(
@@ -325,7 +337,7 @@ class ShopifyOAuthDay2Test {
     //     test-fixture domains used elsewhere in this file).
     // -----------------------------------------------------------------------
     @Test
-    void coldInstall_reviewerShopPattern_redirectsToAdminAppUrl() {
+    void coldInstall_reviewerShopPattern_redirectsToConnectPage() {
         String reviewerShop = "app-review-fb112dfb-r88.myshopify.com";
         jdbc.update("DELETE FROM stores WHERE shop_domain = ?", reviewerShop);
 
@@ -339,9 +351,39 @@ class ShopifyOAuthDay2Test {
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.FOUND);
         assertThat(resp.getHeaders().getFirst("Location"))
-            .isEqualTo("https://admin.shopify.com/store/app-review-fb112dfb-r88/apps/" + appHandle);
+            .startsWith(appUrl + "/connect/shopify#link=");
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM shopify_pending_links WHERE shop_domain = ?", Integer.class, reviewerShop))
+            .isEqualTo(1);
 
         jdbc.update("DELETE FROM stores WHERE shop_domain = ?", reviewerShop);
+    }
+
+    // -----------------------------------------------------------------------
+    // 4b-2. Rollback path (config back to embedded = true): an install started inside the Shopify admin
+    //       carries a host → the callback still returns into the Shopify admin, and parks NOTHING
+    //       (the embedded onboarding makes its own pending link, Build D).
+    // -----------------------------------------------------------------------
+    @Test
+    void coldInstall_withHost_embeddedRollback_redirectsToAdminApp_parksNothing() {
+        String shop = "rollback-cold.myshopify.com";
+        jdbc.update("DELETE FROM stores WHERE shop_domain = ?", shop);
+        String host = Base64.getEncoder().encodeToString(
+            "admin.shopify.com/store/rollback-cold".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        when(shopifyGateway.exchangeCode(eq(shop), eq("fake-code-rb"))).thenReturn(EXCHANGE_A);
+
+        String nonce = insertState(null, shop, Instant.now(), host);
+        var resp = noRedirectRest.getForEntity(
+            base() + "/auth/shopify/callback?" + callbackParams(nonce, shop, "fake-code-rb"), Void.class);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.FOUND);
+        assertThat(resp.getHeaders().getFirst("Location"))
+            .isEqualTo("https://admin.shopify.com/store/rollback-cold");
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM shopify_pending_links WHERE shop_domain = ?", Integer.class, shop))
+            .isEqualTo(0);
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM stores WHERE shop_domain = ?", Integer.class, shop)).isEqualTo(0);
     }
 
     // -----------------------------------------------------------------------
@@ -398,8 +440,8 @@ class ShopifyOAuthDay2Test {
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.FOUND);
         assertThat(resp.getHeaders().getFirst("Location"))
-            .as("LINKED_EXISTING must also redirect into the Shopify admin embedded app")
-            .isEqualTo("https://admin.shopify.com/store/path2-new/apps/" + appHandle);
+            .as("Shopify review 2.2.2: a Shopify-first open of a linked shop (no host) opens Traced itself")
+            .isEqualTo(appUrl + "/");
 
         long tenantCountAfter = jdbc.queryForObject(
             "SELECT COUNT(*) FROM tenants WHERE name = 'Path2 New Shop'", Long.class);

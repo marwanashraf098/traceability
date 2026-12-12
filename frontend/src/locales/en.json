@@ -2888,7 +2888,12 @@
         "cta": "Open Traced in Shopify",
         "marketsTitle": "Let Traced check your shipping rates",
         "marketsBody": "Your store uses Shopify’s market-based shipping. Allow Traced to read your markets (read only) so it can confirm Traced Main Warehouse is in your shipping rates. Nothing changes until you allow it.",
-        "marketsCta": "Allow in Shopify"
+        "marketsCta": "Allow in Shopify",
+        "reconnectBody": "Traced needs a few new Shopify permissions. Reconnect your store and approve them in Shopify.",
+        "reconnectCta": "Reconnect to approve",
+        "marketsReconnectCta": "Reconnect to allow",
+        "reconnecting": "Opening Shopify…",
+        "reconnectError": "Couldn't open Shopify. Try again."
       },
       "attention": {
         "title": "Reconnect your store",
@@ -4955,11 +4960,16 @@
     "cancel": "Cancel",
     "done": "Store connected. Taking you back to Shopify…",
     "invalidTitle": "This link has expired or was already used.",
-    "invalidBody": "Open Traced in your Shopify admin and choose \"I already have a Traced account\" again.",
+    "invalidBody": "Open Traced from your Shopify admin again to get a new link.",
     "startAgain": "Start again from Shopify",
     "notOwnerTitle": "Only the account owner can connect a store.",
     "notOwnerBody": "Ask the owner of this Traced account to sign in and connect it.",
-    "genericError": "We couldn't connect your store. Try again."
+    "genericError": "We couldn't connect your store. Try again.",
+    "doneHere": "Store connected. Taking you to Settings…",
+    "signupTitle": "Create your Traced account",
+    "signupBody": "Your Shopify store will be connected to the new account.",
+    "createAndConnect": "Create account and connect store",
+    "emailTaken": "An account with this email already exists. Sign in instead to connect the store to it."
   },
   "analytics": {
     "crumb": "Finances",

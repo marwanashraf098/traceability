@@ -248,6 +248,19 @@ public interface ShopifyGateway {
         return ShopifyStoreExistence.Result.INCONCLUSIVE;
     }
 
+    /** Outcome of {@link #checkStoredToken}: does Shopify still accept the stored token? */
+    enum StoredTokenCheck { VALID, INVALID, UNKNOWN }
+
+    /**
+     * Shopify review 2.2.2 (non-embedded app): one cheap Admin API call ({@code shop { id }}) with the stored
+     * token, made when a merchant opens Traced from the Shopify admin. ONE attempt, no retry, short timeouts.
+     * INVALID only on HTTP 401 (Shopify refused the token); VALID only on a 2xx carrying a shop id; anything
+     * else (timeout, 5xx, 403, unreadable body) is UNKNOWN. Never logs the token or the body.
+     */
+    default StoredTokenCheck checkStoredToken(String shopDomain, String token) {
+        return StoredTokenCheck.UNKNOWN;
+    }
+
     /**
      * Lists all webhook subscriptions for the store (up to 100).
      * Used to detect stale subscriptions owned by a different app before re-registering.

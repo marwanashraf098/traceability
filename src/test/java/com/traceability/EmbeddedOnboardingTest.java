@@ -65,7 +65,7 @@ import static org.mockito.Mockito.*;
  *   s5 duplicate email → 409 EMAIL_TAKEN with the web signup's wording, nothing created.
  *   s6 the one-time link works once, expires, and is never issued outside the signup response.
  *   s7 rate limit per shop.
- *   p1 pending link: only for a verified session of an unlinked shop; stored hashed + encrypted, 15 minutes.
+ *   p1 pending link: only for a verified session of an unlinked shop; stored hashed + encrypted, 30 minutes (Shopify 2.2.2, was 15).
  *   p2 confirm links the shop to the signed-in owner's tenant and sends the browser to Shopify admin; the
  *      nonce is single-use; an expired one is refused.
  *   p3 refused for a non-owner and for a tenant bound to another shop (the link stays usable).
@@ -407,7 +407,7 @@ class EmbeddedOnboardingTest {
         String nonce = pendingLink(shop);
         Map<String, Object> row = owner.queryForMap(
             "SELECT shop_domain, access_token_encrypted, refresh_token_encrypted, " +
-            "       expires_at BETWEEN now() + interval '14 minutes' AND now() + interval '15 minutes 5 seconds' AS ttl_ok, " +
+            "       expires_at BETWEEN now() + interval '29 minutes' AND now() + interval '30 minutes 5 seconds' AS ttl_ok, " +
             "       consumed_at FROM shopify_pending_links WHERE nonce_hash = ?", AuthRepository.sha256(nonce));
         assertThat(row).containsEntry("shop_domain", shop).containsEntry("ttl_ok", true);
         assertThat(row.get("consumed_at")).isNull();
@@ -531,8 +531,9 @@ class EmbeddedOnboardingTest {
         String shop = newShop("p4");
         ResponseEntity<Map> created = embeddedMap(HttpMethod.POST, "/api/v1/embedded/onboarding/pending-link", shop);
         String url = (String) created.getBody().get("url");
-        assertThat(url).startsWith(appUrl + "/connect/shopify?link=");
-        String nonce = url.substring(url.indexOf("link=") + 5);
+        assertThat(url).startsWith(appUrl + "/connect/shopify#link=").endsWith("&from=shopify_admin")
+            .as("Shopify 2.2.2: the nonce rides in the fragment, never a query").doesNotContain("?");
+        String nonce = url.substring(url.indexOf("link=") + 5, url.indexOf("&from="));
         assertThat(url).doesNotContain(ACCESS).doesNotContain(REFRESH).doesNotContain(shop);
 
         UUID t = tenant("P4 Co");
@@ -842,7 +843,8 @@ class EmbeddedOnboardingTest {
         ResponseEntity<Map> r = embeddedMap(HttpMethod.POST, "/api/v1/embedded/onboarding/pending-link", shop);
         assertThat(r.getStatusCode()).as("%s", r.getBody()).isEqualTo(HttpStatus.OK);
         String url = (String) r.getBody().get("url");
-        return url.substring(url.indexOf("link=") + 5);
+        String rest = url.substring(url.indexOf("link=") + 5);
+        return rest.contains("&") ? rest.substring(0, rest.indexOf('&')) : rest;
     }
 
     @SuppressWarnings("unchecked")

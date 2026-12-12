@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { AlertTriangle, ArrowUpRight, Check, RefreshCw } from 'lucide-react'
 import {
   tracedLocationAdminUrls, confirmTracedShippingRates, checkTracedShipping, getRoleFromToken, TransferCommandError,
+  shopifyInitiate,
 } from '../../../api'
 import type { TracedMarketCheck } from '../../../api'
 
@@ -19,7 +20,7 @@ import type { TracedMarketCheck } from '../../../api'
  * Shown by the onboarding gate and the connection card — never a "Ready".
  */
 export default function ShippingRatesInstruction({
-  shopDomain, locationNumber, profileNumber, model, removed, marketCheck, notAddedFor, marketsRequestUrl,
+  shopDomain, locationNumber, profileNumber, model, removed, marketCheck, notAddedFor, marketsRequestUrl, marketsReconnect,
   onConfirmed, onChecked,
 }: {
   shopDomain: string | null | undefined
@@ -36,6 +37,8 @@ export default function ShippingRatesInstruction({
   notAddedFor?: string[] | null
   /** Owner, market-driven, read_markets not granted: Shopify's optional-scope request URL. */
   marketsRequestUrl?: string | null
+  /** Shopify 2.2.2 (legacy install flow): the same ask through the owner's Reconnect, read_markets included. */
+  marketsReconnect?: boolean
   /** Called after the owner's "I've added it" was recorded (the parent reloads). */
   onConfirmed?: () => void | Promise<void>
   /** Called after a "Check again" read (the parent reloads). */
@@ -47,6 +50,20 @@ export default function ShippingRatesInstruction({
   const isOwner = role === 'owner'
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [reconnecting, setReconnecting] = useState(false)
+  const [reconnectFailed, setReconnectFailed] = useState(false)
+
+  async function reconnectWithMarkets() {
+    setReconnecting(true)
+    setReconnectFailed(false)
+    try {
+      const { consentUrl } = await shopifyInitiate({ withMarkets: true })
+      window.location.href = consentUrl
+    } catch {
+      setReconnectFailed(true)
+      setReconnecting(false)
+    }
+  }
 
   if (model === 'legacy') {
     return (
@@ -123,6 +140,19 @@ export default function ShippingRatesInstruction({
             {t('tracedShipping.addRates.allowMarkets')}
             <ArrowUpRight size={14} className="rtl:-scale-x-100" aria-hidden="true" />
           </a>
+        </div>
+      )}
+      {isOwner && !marketsRequestUrl && marketsReconnect && (
+        <div className="space-y-1" data-testid="traced-shipping-allow-markets">
+          <p className="text-xs text-muted">{t('tracedShipping.addRates.allowMarketsBody')}</p>
+          <button type="button" disabled={reconnecting} onClick={reconnectWithMarkets}
+            className="text-small text-trace-blue hover:text-trace-blue-hover inline-flex items-center gap-1"
+            data-testid="traced-shipping-allow-markets-reconnect">
+            {t('connections.shopify.newPermissions.marketsReconnectCta')}
+          </button>
+          {reconnectFailed && (
+            <p className="text-xs text-danger" role="alert">{t('connections.shopify.newPermissions.reconnectError')}</p>
+          )}
         </div>
       )}
       {/* "I've added it" is the owner's word for a store Traced can't read; a verified 'not_covered' beats it. */}

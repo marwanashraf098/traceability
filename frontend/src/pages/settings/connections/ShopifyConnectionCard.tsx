@@ -160,34 +160,74 @@ export function NewPermissionsNotice({ shopify }: { shopify: ConnectionsStatus['
   const { t } = useTranslation()
   const url = shopify.newPermissions?.openAppUrl
   const marketsUrl = shopify.newPermissions?.marketsRequestUrl
-  if ((!url && !marketsUrl) || getRoleFromToken() !== 'owner') return null
+  const reconnect = !!shopify.newPermissions?.reconnect
+  const marketsReconnect = !!shopify.newPermissions?.marketsReconnect
+  const [busy, setBusy] = useState<'all' | 'markets' | null>(null)
+  const [error, setError] = useState(false)
+  if ((!url && !marketsUrl && !reconnect && !marketsReconnect) || getRoleFromToken() !== 'owner') return null
+
+  // Shopify 2.2.2: the legacy install flow can't request scopes from the app — the owner's Reconnect asks Shopify,
+  // carrying read_markets when the markets card's button is used (the server also keeps one the token already holds).
+  async function startReconnect(withMarkets: boolean) {
+    setBusy(withMarkets ? 'markets' : 'all')
+    setError(false)
+    try {
+      const { consentUrl } = await shopifyInitiate(withMarkets ? { withMarkets: true } : undefined)
+      window.location.href = consentUrl
+    } catch {
+      setError(true)
+      setBusy(null)
+    }
+  }
+
   return (
     <>
-      {url && (
+      {(url || reconnect) && (
         <div data-testid="shopify-new-permissions" className="rounded-xl border border-line bg-elevated p-4 space-y-3">
           <div className="space-y-1">
             <h4 className="text-body font-semibold text-primary">{t('connections.shopify.newPermissions.title')}</h4>
-            <p className="text-small text-muted">{t('connections.shopify.newPermissions.body')}</p>
+            <p className="text-small text-muted">
+              {t(url ? 'connections.shopify.newPermissions.body' : 'connections.shopify.newPermissions.reconnectBody')}
+            </p>
           </div>
-          <a href={url} target="_blank" rel="noopener noreferrer"
-             className="inline-flex items-center gap-1.5 text-small font-medium text-accent hover:underline">
-            {t('connections.shopify.newPermissions.cta')}
-            <ArrowUpRight size={14} />
-          </a>
+          {url ? (
+            <a href={url} target="_blank" rel="noopener noreferrer"
+               className="inline-flex items-center gap-1.5 text-small font-medium text-accent hover:underline">
+              {t('connections.shopify.newPermissions.cta')}
+              <ArrowUpRight size={14} />
+            </a>
+          ) : (
+            <button type="button" className="btn btn-outline text-small" data-testid="shopify-new-permissions-reconnect"
+              disabled={busy !== null} onClick={() => startReconnect(false)}>
+              {t(busy === 'all' ? 'connections.shopify.newPermissions.reconnecting' : 'connections.shopify.newPermissions.reconnectCta')}
+            </button>
+          )}
         </div>
       )}
-      {marketsUrl && (
+      {(marketsUrl || marketsReconnect) && (
         <div data-testid="shopify-markets-permission" className="rounded-xl border border-line bg-elevated p-4 space-y-3">
           <div className="space-y-1">
             <h4 className="text-body font-semibold text-primary">{t('connections.shopify.newPermissions.marketsTitle')}</h4>
             <p className="text-small text-muted">{t('connections.shopify.newPermissions.marketsBody')}</p>
           </div>
-          <a href={marketsUrl} target="_blank" rel="noopener noreferrer" data-testid="shopify-markets-permission-link"
-             className="inline-flex items-center gap-1.5 text-small font-medium text-accent hover:underline">
-            {t('connections.shopify.newPermissions.marketsCta')}
-            <ArrowUpRight size={14} />
-          </a>
+          {marketsUrl ? (
+            <a href={marketsUrl} target="_blank" rel="noopener noreferrer" data-testid="shopify-markets-permission-link"
+               className="inline-flex items-center gap-1.5 text-small font-medium text-accent hover:underline">
+              {t('connections.shopify.newPermissions.marketsCta')}
+              <ArrowUpRight size={14} />
+            </a>
+          ) : (
+            <button type="button" className="btn btn-outline text-small" data-testid="shopify-markets-permission-reconnect"
+              disabled={busy !== null} onClick={() => startReconnect(true)}>
+              {t(busy === 'markets' ? 'connections.shopify.newPermissions.reconnecting' : 'connections.shopify.newPermissions.marketsReconnectCta')}
+            </button>
+          )}
         </div>
+      )}
+      {error && (
+        <p className="text-small text-danger" role="alert" data-testid="shopify-new-permissions-error">
+          {t('connections.shopify.newPermissions.reconnectError')}
+        </p>
       )}
     </>
   )

@@ -4,6 +4,50 @@
 
 ## Current state
 
+**Shopify 2.2.2 — fully non-embedded, PR 1 = S1–S4 (2026-12-12; NO migration; branch
+`feat/non-embedded-2-2-2-pr1`, PR open for Marawan's review — NOT merged, NOT deployed).** Step 0 audit approved
+2026-12-11 with changes (ClickUp 123ru7v4eum). PR 1 keeps the embedded=1 path working, so flipping the config back
+is the rollback. PR 2 (remove the four dead FreeGateFilter lines, ShopifyEntryDiagFilter, the rest of the embedded
+path) only after his live test.
+- **S1 App URL entry:** a signed (HMAC) open of `/` WITHOUT `embedded=1` decides by store state. No row / an uninstalled
+  OAuth row → the code flow. A row that reads connected makes ONE `shop { id }` Admin call with the stored token:
+  401 / invalid token → `needs_reauth` + the code flow; success → the app; any other error (timeout, 5xx) → the app, no
+  flow started. `embedded=1` keeps the embedded path unchanged (`ShopifyAppEntryHttpAppUserTest`).
+- **S2 install return:** the OAuth state no longer needs `host`. Callback: Path-1 (a signed-in owner's Reconnect) →
+  Settings › Connections; Path-2 linked → the app. A cold install (shop linked to no tenant) parks the token in a
+  pending link and goes to `/connect/shopify#link=…` — the code in the URL FRAGMENT only (never a query, a redirect
+  log or a server log line). Path-2 relinks only a live OAuth row or an `app_uninstalled` OAuth row; a pause, a NULL
+  reason, a review-tenant mismatch or a `custom_app_cc` row → NOT_RELINKED, no write (`ShopifyPath2RelinkGuardHttpAppUserTest`).
+- **S3 sign up from the pending link:** public `POST /api/v1/shopify/pending-link/public/{preview,signup}` (no JWT);
+  the same signup rules as embedded onboarding (validation, rate limit, one trial per shop, the onboarding gate
+  afterwards). Link lifetime 15 → 30 min. `/connect/shopify` works signed out: reads the fragment, strips it with
+  `history.replaceState`, keeps it in sessionStorage across /login. Both endpoints are classified in
+  PortalOrderLeakTest / ShadowOrderLeakTest (skip, identity).
+- **S4 Reconnect for new scopes:** `SHOPIFY_LEGACY_INSTALL_FLOW` (`shopify.legacy-install-flow`, default false). On:
+  `ShopifyOAuthService.consentUrlFor(shop, nonce, withMarkets)` = required scopes + the optional scopes the stored
+  token already holds (`optionalScopesHeld`, read under runAs + tx; a failed read → none) + `read_markets` when asked.
+  `/oauth/initiate {withMarkets}`; `/connections` `newPermissions.reconnect / marketsReconnect` replace the managed
+  links; Settings notice, onboarding shipping-rates step and the Requests note show Reconnect buttons (owner only).
+  Off = the old consent URL and the managed links, byte-identical. `shopify.app.toml`: `embedded = false`,
+  `use_legacy_install_flow = true` — pushed by Marawan, never by a PR.
+- **Rollout (Marawan):** merge → deploy with `SHOPIFY_LEGACY_INSTALL_FLOW=true` (`up -d --force-recreate app`) → push
+  the toml config → live test on the test store. **Rollback:** push `embedded = true`, `use_legacy_install_flow = false`
+  and set the env flag false; PR 1 still serves embedded.html for `embedded=1`.
+- **Not tested live:** the real legacy-flow install and consent with read_markets (no Shopify call from tests).
+- **Tests:** ShopifyLegacyConsentUrlTest c1–c6, ShopifyLegacyInstallScopesHttpAppUserTest l1–l7 (app_user),
+  AppEntry, Path2Relink, PendingLinkPublicSignup, frontend shopifyLegacyReconnect r1–r7 + the S3 page tests.
+  Revert checks red → green for every slice. Frontend full suite on 2026-12-12: 8 red, all also red on clean main
+  f905732 — `bazarC1` (known) and 7 in `pickPlaces.test.tsx` / `putAwayLists.test.tsx` (off-snapshot goldens;
+  NEW red on main, not from this branch — needs its own ClickUp task).
+  Backend full suite on 2026-12-12 (6,366 tests, forkCount 3): two reds came from this branch and are fixed —
+  `PortalPageSecurityTest` (the SpaController slice needed a mock of the new `ShopifyAppEntryService`) and
+  `ProxyTrustTest` (its install-redirect URL carried `hmac`, which is now the App URL entry; it uses an unsigned shop
+  link, same intent). The rest are not from this branch: ExchangeBackfillTest (expected), PortalOnDemandLookupTest e1
+  and ShopifyNativeReturnsMirrorTest z1 (known), and five timestamp-precision reds in BillingReceipts g1,
+  BillingFailedPayments r1 / p1 and BillingRenewal s2 / r1 (Java nanoseconds vs Postgres microseconds on this Linux
+  clock — the same five fail on clean main f905732) plus MainReconcileLockingTest l3 (truncates to micros while
+  Postgres rounds — fails about half the time, green on main by chance). Both quirks need their own ClickUp task.
+
 **Deleted variants Part B — DEPLOYED + backfill applied (2026-12-12).** V293 applied on prod 2026-12-12 02:09 (main
 `d6398f5f`).
 - Webhook topics v3 on 56 / 57 connected stores; **mashwar (wu8khc-e0.myshopify.com) stayed on v2** — the products/delete

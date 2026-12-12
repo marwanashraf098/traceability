@@ -3002,7 +3002,12 @@
         "cta": "افتح Traced في شوبيفاي",
         "marketsTitle": "دَع Traced يتحقق من أسعار الشحن لديك",
         "marketsBody": "متجرك يستخدم الشحن حسب الأسواق في Shopify. اسمح لـ Traced بقراءة أسواقك (قراءة فقط) ليتأكد من أن «Traced Main Warehouse» مضاف إلى أسعار الشحن. لا يتغير شيء حتى تسمح بذلك.",
-        "marketsCta": "اسمح في Shopify"
+        "marketsCta": "اسمح في Shopify",
+        "reconnectBody": "يحتاج Traced إلى بعض الصلاحيات الجديدة في Shopify. أعد ربط متجرك ووافق عليها في Shopify.",
+        "reconnectCta": "أعد الربط للموافقة",
+        "marketsReconnectCta": "أعد الربط للسماح",
+        "reconnecting": "جارٍ فتح Shopify…",
+        "reconnectError": "تعذّر فتح Shopify. حاول مرة أخرى."
       },
       "attention": {
         "title": "أعد ربط متجرك",
@@ -5165,11 +5170,16 @@
     "cancel": "إلغاء",
     "done": "تم ربط المتجر. نعيدك إلى Shopify…",
     "invalidTitle": "انتهت صلاحية هذا الرابط أو تم استخدامه بالفعل.",
-    "invalidBody": "افتح Traced من لوحة تحكم Shopify واختر \"لديّ حساب على Traced بالفعل\" مرة أخرى.",
+    "invalidBody": "افتح Traced من لوحة تحكم Shopify مرة أخرى للحصول على رابط جديد.",
     "startAgain": "ابدأ من جديد من Shopify",
     "notOwnerTitle": "يمكن لمالك الحساب فقط ربط متجر.",
     "notOwnerBody": "اطلب من مالك حساب Traced هذا تسجيل الدخول وربطه.",
-    "genericError": "تعذّر ربط متجرك. حاول مرة أخرى."
+    "genericError": "تعذّر ربط متجرك. حاول مرة أخرى.",
+    "doneHere": "تم ربط المتجر. نأخذك إلى الإعدادات…",
+    "signupTitle": "أنشئ حسابك على Traced",
+    "signupBody": "سيتم ربط متجر Shopify الخاص بك بالحساب الجديد.",
+    "createAndConnect": "أنشئ الحساب واربط المتجر",
+    "emailTaken": "يوجد حساب بهذا البريد الإلكتروني بالفعل. سجّل الدخول بدلاً من ذلك لربط المتجر به."
   },
   "analytics": {
     "crumb": "المالية",
