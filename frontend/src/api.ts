@@ -1786,6 +1786,39 @@ export interface InventoryStockVariant {
   /** null at a location other than the main warehouse — nothing there can be picked. */
   available: number | null
   shopifySync: ShopifySyncStatus
+  /** Deleted variants Part B: present (true) only when the variant was deleted in Shopify and still holds pieces. */
+  shopifyDeleted?: true
+}
+
+// ── Deleted variants Part B — move a deleted Shopify variant's pieces to its live twin ──
+
+export interface RemapCandidate {
+  variantId: string
+  title: string
+  sku: string | null
+  /** would_apply | refused */
+  status: string
+  reason: string | null
+  moving: Record<string, number> | null
+}
+
+export interface RemapCandidates {
+  variantId: string
+  productTitle: string
+  title: string
+  shopifyDeleted: boolean
+  candidates: RemapCandidate[]
+}
+
+export function getRemapCandidates(variantId: string) {
+  return request<RemapCandidates>(`/variants/${variantId}/remap-candidates`)
+}
+
+export function remapVariant(variantId: string, toVariantId: string) {
+  return request<unknown>(`/variants/${variantId}/remap`, {
+    method: 'POST',
+    body: JSON.stringify({ toVariantId }),
+  })
 }
 
 export interface InventoryStockProduct {
@@ -4408,6 +4441,23 @@ export interface ShopifySyncState {
   canMarkRefundRecorded?: boolean
   /** R3 — a refund recorded in Shopify was voided in Traced afterwards (present only when true). */
   refundVoidedAfterRecorded?: boolean
+  /** R4 — the exchange item Traced put aside in Shopify (present only when the request has one). */
+  exchangeHold?: ShopifyExchangeHoldState
+}
+
+/** R4 — ShopifyExchangeHoldRules.drawer. */
+export interface ShopifyExchangeHoldState {
+  /** In order, each present once it happened. */
+  steps: Array<'put_aside' | 'released' | 'shipped' | 'fulfilled_in_shopify' | 'undone'>
+  /** What a person must do in Shopify (absent when nothing). */
+  action?: 'fulfil_in_shopify' | 'undo_in_shopify' | 'hold_in_shopify'
+  trackingNumber?: string
+  /** R4d — why the hold ended while the request goes on (absent otherwise). */
+  note?: 'released_not_approved' | 'new_return_coming'
+  /** With note released_not_approved: the store's release window (absent = keep held). */
+  releaseDays?: number
+  /** R4e — what Shopify shows that Traced doesn't (absent when nothing). */
+  warnings?: Array<{ code: 'stale_balance' | 'price_unmatched' | 'processed_no_refund', amount?: string }>
 }
 
 /** R3 — ShopifyReturnSyncService.refundStates. */
@@ -4485,6 +4535,8 @@ export interface ShopifyReturnsSyncSettings {
   enabled?: boolean
   since?: string | null
   permissionGranted?: boolean
+  /** R4 — "Put exchange items aside in Shopify" + auto-release (releaseDays null = keep held until I act). */
+  exchangeHold?: { enabled: boolean; since?: string | null; releaseDays: number | null; permissionGranted: boolean }
 }
 
 export function getShopifyReturnsSync() {
@@ -4494,6 +4546,12 @@ export function getShopifyReturnsSync() {
 export function setShopifyReturnsSync(enabled: boolean) {
   return transferCommandRequest<ShopifyReturnsSyncSettings>('/tenant/shopify-returns-sync',
     { method: 'PUT', body: JSON.stringify({ enabled }) })
+}
+
+/** R4 — the owner's exchange hold switch and release setting. */
+export function setShopifyExchangeHold(enabled: boolean, releaseDays: number | null) {
+  return transferCommandRequest<ShopifyReturnsSyncSettings>('/tenant/shopify-returns-sync/exchange-hold',
+    { method: 'PUT', body: JSON.stringify({ enabled, releaseDays }) })
 }
 
 /** 'failed' → book again. */
@@ -5859,8 +5917,9 @@ export interface CheckoutCurrent {
   planCode?: string
   interval?: string
   amountMinor?: number
-  /** S6a: 'recovery' for a "Use another card" payment; 'card_update' for Change card; absent for a first payment. */
-  kind?: 'recovery' | 'card_update'
+  /** S6a: 'recovery' for a "Use another card" payment; 'card_update' for Change card; 'upgrade' for an upgrade paid on
+   *  the hosted page (2026-12-11); absent for a first payment. */
+  kind?: 'recovery' | 'card_update' | 'upgrade'
   /** Change card: the new card, once saved. */
   card?: { brand?: string; last4?: string }
 }
@@ -5970,6 +6029,10 @@ export interface PlanChangeQuote {
   periodEnd: string
   /** Monthly → yearly: a new yearly cycle starts today. */
   newCycle?: boolean
+  /** 2026-12-11: no usable saved card — the difference is paid on Kashier's hosted page. Absent otherwise. */
+  hosted?: boolean
+  /** Upgrades: when the plan renews after the switch (same date, or a year from now for monthly → yearly). */
+  renewsAt?: string
   dryRun: boolean
 }
 
@@ -6033,7 +6096,9 @@ export function getPlanChangeQuote(planCode: string, interval: string) {
 
 /** The amount the owner was shown is sent back; a different price now → QUOTE_CHANGED (ServerMessageError). */
 export function upgradePlan(planCode: string, interval: string, expectedAmountMinor: number) {
-  return billingJson<{ status: 'upgraded' | 'declined' | 'not_charged' | 'checking' | 'dry_run' }>(
+  // 'redirect' (2026-12-11): no usable saved card — pay the difference on Kashier's hosted page at redirectUrl.
+  return billingJson<{ status: 'upgraded' | 'declined' | 'not_charged' | 'checking' | 'dry_run' | 'redirect';
+    redirectUrl?: string }>(
     '/billing/upgrade', 'POST', { planCode, interval, expectedAmountMinor })
 }
 
@@ -6068,6 +6133,8 @@ export interface FreeGatePlan {
   code: string
   interval: string
   amountMinor: number
+  /** 2026-12-11: the same plan's yearly price (the plans dialog's Monthly / Yearly toggle). */
+  amountYearMinor?: number
   limits: { pieces: number | null; users: number | null; locations: number | null }
   removes: { users: number; locations: number; pieces: number }
   fits: boolean

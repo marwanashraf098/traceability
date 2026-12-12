@@ -200,6 +200,24 @@ public class MerchantsService {
         return flagsJson(flags.update(p, tenantId, c, client));
     }
 
+    /**
+     * A4a purge finder: per tenant, the Merchants page's masked owner email, shop domains and duplicate hints (the same
+     * in-memory HMACs — never a plaintext contact). Tenants not in the snapshot are left out.
+     */
+    public Map<UUID, Map<String, Object>> cards(java.util.Collection<UUID> tenantIds) {
+        Map<UUID, Map<String, Object>> out = new java.util.LinkedHashMap<>();
+        for (Entry e : snapshot().entries()) {
+            if (!tenantIds.contains(e.tenant().id())) continue;
+            Map<String, Object> m = new java.util.LinkedHashMap<>();
+            m.put("ownerEmail", e.ownerEmail());
+            m.put("shopDomains", e.shopDomains());
+            m.put("duplicateHints", e.duplicateHints());
+            m.put("demoOrSimulated", e.demoOrSimulated());
+            out.put(e.tenant().id(), m);
+        }
+        return out;
+    }
+
     // ── snapshot ────────────────────────────────────────────────────────────────────────────────────────────────
 
     /** Built per load from the stored snapshot (one SELECT) and the in-memory directory — never a per-tenant read. */

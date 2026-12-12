@@ -27,6 +27,8 @@ class ShopifyReturnsWriteGuardTest {
 
     static final Path MAIN = Path.of("src/main/java");
     static final String IMPL = "com/traceability/integrations/shopify/ShopifyReturnsWriteGatewayImpl.java";
+    /** R4 (approved 2026-12-08): the exchange-hold gateway — guarded on its own by ShopifyExchangeHoldGuardTest. */
+    static final String R4_IMPL = "com/traceability/integrations/shopify/ShopifyExchangeHoldGatewayImpl.java";
 
     /** A returns mutation in GraphQL text: its root field followed by an argument ("name(arg:"). */
     static final Pattern RETURN_MUTATION = Pattern.compile(
@@ -50,6 +52,10 @@ class ShopifyReturnsWriteGuardTest {
         for (Map.Entry<String, String> e : sources().entrySet()) {
             Matcher m = RETURN_MUTATION.matcher(e.getValue());
             while (m.find()) {
+                if (e.getKey().equals(R4_IMPL)) {
+                    assertThat(m.group(1)).as("R4 gateway returns mutation").isIn("returnCreate", "returnProcess", "refundCreate");
+                    continue;
+                }
                 assertThat(e.getKey()).as("returns mutation %s outside the write gateway", m.group(1)).isEqualTo(IMPL);
                 found.add(m.group(1));
             }
@@ -79,7 +85,7 @@ class ShopifyReturnsWriteGuardTest {
         Map<String, String> src = sources();
         for (Map.Entry<String, String> e : src.entrySet()) {
             if (e.getValue().contains("executeReturnsWriteOnce(")) {
-                assertThat(e.getKey()).isIn(IMPL, "com/traceability/integrations/shopify/ShopifyGateway.java",
+                assertThat(e.getKey()).isIn(IMPL, R4_IMPL, "com/traceability/integrations/shopify/ShopifyGateway.java",
                     "com/traceability/integrations/shopify/ShopifyHttpGateway.java");
             }
             for (String call : List.of(".returnCreate(", ".returnProcessNotRestocked(", ".removeFromReturn(", ".returnClose(",

@@ -159,6 +159,28 @@ export interface HealthBilling {
   rules: { rule: string; title: string; firing: { tenantId?: string; tenantName?: string; numbers: Record<string, unknown> }[] }[]
 }
 
+// A4a — Actions (code-registered only: sign_out, purge)
+export type ActionKind = 'sign_out' | 'purge'
+export interface ActionCheck { key: string; ok: boolean; count: number }
+export interface ActionPreview {
+  kind: ActionKind; found: boolean; tenant: { id: string; name: string; created_at: string }
+  checks: ActionCheck[]; counts?: Record<string, number>; tables?: Record<string, number>; total_rows?: number
+  backup_bytes_estimate?: number; row_limit?: number; cross_tenant_links?: Record<string, number>
+  signed_out_at?: string | null; trial_claims?: number; stores?: { shop_domain: string; status: string; reason?: string | null }[]
+  courier_accounts?: number; liveRunId?: string
+}
+export interface ActionRun {
+  id: string; kind: ActionKind; kindLabel: string; tenantId: string; tenantName: string; status: string
+  createdBy: string; createdAt: string; confirmedBy?: string | null; confirmedAt?: string | null
+  executedAt?: string | null; endedAt?: string | null; error?: string | null
+  backupDeletedAt?: string | null; backupKeptUntil?: string | null; totalRows?: number
+  params?: Record<string, unknown>; dryRun?: ActionPreview; result?: Record<string, unknown> | null
+}
+export interface PurgeAccount {
+  tenantId: string; tenantName: string; matchedAs: string[]; ownerEmail?: string | null; shopDomains?: string[]
+  duplicateHints?: Hint[]; demoOrSimulated?: boolean
+}
+
 export const adminApi = {
   session: () => call<SessionInfo>('GET', '/auth/session'),
   loginPassword: (email: string, password: string) =>
@@ -201,6 +223,19 @@ export const adminApi = {
   refreshMerchantSnapshot: (tenantId: string) =>
     call<{ computing?: boolean; computedAt?: string; tier?: string }>('POST', `/snapshot/${encodeURIComponent(tenantId)}/refresh`),
   refreshSnapshot: () => call<{ queued: boolean }>('POST', '/snapshot/refresh'),
+  actions: (filter: { kind?: string; status?: string; tenantId?: string } = {}) => {
+    const q = new URLSearchParams(Object.entries(filter).filter(([, v]) => v) as [string, string][]).toString()
+    return call<{ runs: ActionRun[] }>('GET', `/actions${q ? `?${q}` : ''}`)
+  },
+  action: (id: string) => call<ActionRun>('GET', `/actions/${encodeURIComponent(id)}`),
+  actionFind: (q: string) => call<{ accounts: PurgeAccount[] }>('GET', `/actions/find?q=${encodeURIComponent(q)}`),
+  actionPreview: (kind: ActionKind, tenantId: string) =>
+    call<ActionPreview>('GET', `/actions/preview?kind=${kind}&tenantId=${encodeURIComponent(tenantId)}`),
+  actionCreate: (kind: ActionKind, tenantId: string, releaseTrialClaim = false) =>
+    call<ActionRun>('POST', '/actions', { kind, tenantId, releaseTrialClaim }),
+  actionConfirm: (id: string, typedName: string) =>
+    call<ActionRun>('POST', `/actions/${encodeURIComponent(id)}/confirm`, { typedName }),
+  actionCancel: (id: string) => call<ActionRun>('POST', `/actions/${encodeURIComponent(id)}/cancel`),
   record: (type: string, tenantId: string, id: string) =>
     call<RecordResponse>('GET',
       `/records/${encodeURIComponent(type)}/${encodeURIComponent(tenantId)}/${encodeURIComponent(id)}`),

@@ -44,9 +44,12 @@ public class CatalogController {
         this.stockService = stockService;
     }
 
+    /** shopifyDeleted (Part B): present only when the variant was deleted in Shopify (and still holds pieces). */
     public record VariantRow(
         String id, String title, String sku, BigDecimal price,
-        Map<String, Long> pieceCounts, long committed, long available) {}
+        Map<String, Long> pieceCounts, long committed, long available,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Boolean shopifyDeleted) {}
 
     public record ProductRow(
         String id, String title, String status, String imageUrl,
@@ -107,9 +110,15 @@ public class CatalogController {
                 params.add(like);
                 params.add(like);
             }
-            if (variantIds != null && !variantIds.isEmpty()) {
+            boolean byIds = variantIds != null && !variantIds.isEmpty();
+            if (byIds) {
                 sql.append(" AND EXISTS (SELECT 1 FROM variants v WHERE v.product_id = pr.id AND v.id = ANY(?))");
                 params.add(variantIds.toArray(UUID[]::new));
+            } else {
+                // Part B: a product whose every variant is hidden (deleted in Shopify, nothing in custody) is left out.
+                sql.append(" AND (NOT EXISTS (SELECT 1 FROM variants v WHERE v.product_id = pr.id) " +
+                           "OR EXISTS (SELECT 1 FROM variants v WHERE v.product_id = pr.id AND NOT " +
+                           VariantDeletion.hiddenSql("v") + "))");
             }
             if (after != null) {
                 sql.append(" AND (pr.title, pr.id) > (?, ?)");
@@ -147,10 +156,13 @@ public class CatalogController {
             List<UUID> pageVariantIds = new ArrayList<>();
             jdbc.query(con -> {
                 var ps = con.prepareStatement(
-                    "SELECT id, product_id, title, sku, price FROM variants " +
-                    "WHERE product_id = ANY(?) AND tenant_id = ? ORDER BY product_id, title");
+                    "SELECT v.id, v.product_id, v.title, v.sku, v.price, v.shopify_deleted_at IS NOT NULL AS deleted FROM variants v " +
+                    "WHERE v.product_id = ANY(?) AND v.tenant_id = ? " +
+                    // Part B: hidden variants are left out — unless the caller asked for them by id.
+                    "  AND (NOT " + VariantDeletion.hiddenSql("v") + " OR v.id = ANY(?)) ORDER BY v.product_id, v.title");
                 ps.setArray(1, con.createArrayOf("uuid", productIds));
                 ps.setObject(2, tenantId);
+                ps.setArray(3, con.createArrayOf("uuid", byIds ? variantIds.toArray() : new Object[0]));
                 return ps;
             }, (RowCallbackHandler) rs -> {
                 Map<String, Object> m = new HashMap<>();
@@ -159,6 +171,7 @@ public class CatalogController {
                 m.put("title", rs.getString("title"));
                 m.put("sku", rs.getString("sku"));
                 m.put("price", rs.getBigDecimal("price"));
+                m.put("deleted", rs.getBoolean("deleted"));
                 pageVariantIds.add(id);
                 variantsByProduct.computeIfAbsent(rs.getObject("product_id", UUID.class), k -> new ArrayList<>()).add(m);
             });
@@ -214,7 +227,8 @@ public class CatalogController {
                         (BigDecimal) vr.get("price"),
                         pieceCounts,
                         stock.committed(),
-                        stock.available()
+                        stock.available(),
+                        Boolean.TRUE.equals(vr.get("deleted")) ? Boolean.TRUE : null
                     ));
                 }
 

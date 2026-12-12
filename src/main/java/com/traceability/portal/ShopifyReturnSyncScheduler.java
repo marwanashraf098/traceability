@@ -24,6 +24,11 @@ public class ShopifyReturnSyncScheduler {
         this.rollout = rollout;
     }
 
+    /** R4 — the tenant is listed for "Create returns in Shopify" (one of the hold's conditions). */
+    public boolean listed(UUID tenantId) {
+        return tenantId != null && rollout.listed(tenantId);
+    }
+
     public void nudge(UUID tenantId, UUID requestId) {
         if (tenantId == null || requestId == null || !rollout.listed(tenantId)) return;
         if (TransactionSynchronizationManager.isSynchronizationActive()) {

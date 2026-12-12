@@ -412,7 +412,7 @@ class PasswordResetTest {
     }
 
     // -----------------------------------------------------------------------
-    // V291 — mixed-case emails (ClickUp 123ru7v2j7r). users.email keeps the case typed at
+    // V295 — mixed-case emails (ClickUp 123ru7v2j7r). users.email keeps the case typed at
     // signup; sign-in and reset used to match it case-sensitively, so an owner stored as
     // "Tina@…" who typed "tina@…" got no code and could not log in.
     // -----------------------------------------------------------------------
@@ -429,7 +429,7 @@ class PasswordResetTest {
         String typed  = "tina.envogue-" + n + "@reset.test";
         signup("Mixed Case Co", stored, "password123");
 
-        // Before V291 this sent nothing: the request answered 200 and no code was issued.
+        // Before V295 this sent nothing: the request answered 200 and no code was issued.
         String code = requestResetAndCaptureCode(typed);
         assertThat(resetPassword("  " + typed.toUpperCase() + " ", code, "newpassword1").getStatusCode())
                 .as("the reset code is accepted whatever the case / spaces of the typed email")

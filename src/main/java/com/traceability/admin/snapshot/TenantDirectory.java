@@ -57,6 +57,11 @@ public class TenantDirectory {
                 Map.copyOf(keys), domains));
     }
 
+    /** A4a: a purged tenant leaves the directory at once (it would otherwise stay until the next identity pass). */
+    public void remove(UUID tenantId) {
+        entries.remove(tenantId);
+    }
+
     public Entry get(UUID tenantId) {
         return entries.get(tenantId);
     }

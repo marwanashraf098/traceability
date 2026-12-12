@@ -500,6 +500,14 @@ public class ShopifyInventoryService {
 
     private record DispatchRow(UUID variantId, UUID locationId) {}
 
+    /** R4c — optional (unit tests build this service without it). */
+    private com.traceability.portal.ShopifyExchangeHoldDispatch exchangeHoldDispatch;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setExchangeHoldDispatch(com.traceability.portal.ShopifyExchangeHoldDispatch d) {
+        this.exchangeHoldDispatch = d;
+    }
+
     /** {@code storedLocationId}: the re-push path passes the location of the original attempt. */
     private void processExchangeDispatch(String pieceId, UUID storedLocationId) {
         UUID tenantId = TenantContext.require();
@@ -527,6 +535,15 @@ public class ShopifyInventoryService {
             pieceId, tenantId));
         if (row == null) return;   // not an internal exchange replacement — nothing to do
 
+        // R4c: a held exchange's replacement left — its exchange line is fulfilled in Shopify (live path only).
+        if (storedLocationId == null && exchangeHoldDispatch != null) {
+            try {
+                exchangeHoldDispatch.onLeft(tenantId, pieceId);
+            } catch (RuntimeException e) {
+                log.warn("R4 exchange dispatch nudge failed piece={} cause={}", pieceId, e.getClass().getSimpleName());
+            }
+        }
+
         UUID locationId = storedLocationId != null ? storedLocationId : row.locationId();
         if (locationId == null || !isFulfillmentLocation(tenantId, locationId, "exchange_dispatch", pieceId)) {
             return;
@@ -553,6 +570,15 @@ public class ShopifyInventoryService {
                 tenantId, batchId, row.variantId(), locationId, pieceId, initialPayload.toString(),
                 ShopifyNativeExchange.SKIP_REASON));
             log.info("Shopify inventory: exchange_dispatch skipped ({}) piece={}", ShopifyNativeExchange.SKIP_REASON, pieceId);
+            return;
+        }
+
+        // R4 (approved 2026-12-08): the replacement of an exchange whose unit Shopify holds on the return's exchange
+        // line at Main — Traced fulfils that line in Shopify (the eleventh named stock write), which takes the unit out;
+        // a −1 here would take it out twice. Recorded 'skipped', never sent, live path and re-push alike.
+        if (Boolean.TRUE.equals(tx.execute(st -> com.traceability.portal.ShopifyExchangeHoldRules.isHoldReplacementPiece(
+                jdbc, tenantId, pieceId, storedLocationId != null)))) {
+            recordExchangeLineSkip(tenantId, batchId, row.variantId(), locationId, pieceId, initialPayload);
             return;
         }
 
@@ -605,6 +631,44 @@ public class ShopifyInventoryService {
         sendExchangeDispatch(tenantId, pieceId, row.variantId(), locationId);
     }
 
+    /** R4: the exchange_dispatch claim of a held exchange line — skipped, same overwrite rule as the native skip. */
+    /**
+     * R4e — a held exchange whose hold was DROPPED before Shopify ever held its line (the store lost a scope / the
+     * switch went off before the create): an exchange_dispatch already recorded skipped {@code shopify_exchange_line}
+     * for its replacement is owed after all — the claim becomes 'failed' (a definite, never-sent state), so the existing
+     * re-push and the void_hold_sync_failed alert take it from there. Caller's transaction; never sends anything.
+     */
+    public static int reopenExchangeLineSkips(JdbcTemplate jdbc, UUID tenantId, UUID requestId) {
+        return jdbc.update(
+            "UPDATE shopify_inventory_adjustments a SET status = 'failed', skip_reason = NULL, " +
+            "    error = 'exchange hold dropped before Shopify held the line — the -1 is owed' " +
+            "WHERE a.tenant_id = ? AND a.trigger_type = 'exchange_dispatch' AND a.status = 'skipped' " +
+            "  AND a.skip_reason = ? AND a.trigger_id IN (SELECT al.piece_id FROM return_requests rr " +
+            "      JOIN order_items oi ON oi.tenant_id = rr.tenant_id AND oi.order_id = " +
+            "          COALESCE(rr.replacement_order_id, (SELECT x.outbound_order_id FROM exchanges x WHERE x.tenant_id = rr.tenant_id " +
+            "              AND x.return_request_id = rr.id AND x.outbound_order_id IS NOT NULL ORDER BY x.created_at DESC LIMIT 1)) " +
+            "      JOIN allocations al ON al.order_item_id = oi.id AND al.tenant_id = oi.tenant_id " +
+            "      WHERE rr.id = ? AND rr.tenant_id = ?)",
+            tenantId, com.traceability.portal.ShopifyExchangeHoldRules.SKIP_REASON, requestId, tenantId);
+    }
+
+    private void recordExchangeLineSkip(UUID tenantId, UUID batchId, UUID variantId, UUID locationId, String pieceId,
+                                        ObjectNode payload) {
+        tx.execute(st -> jdbc.update(
+            "INSERT INTO shopify_inventory_adjustments " +
+            "(tenant_id, batch_id, variant_id, location_id, delta, trigger_type, trigger_id, payload, status, skip_reason) " +
+            "VALUES (?, ?, ?, ?, -1, 'exchange_dispatch', ?, ?::jsonb, 'skipped', ?) " +
+            "ON CONFLICT (trigger_type, trigger_id, variant_id, location_id) DO UPDATE " +
+            "  SET status = 'skipped', skip_reason = EXCLUDED.skip_reason " +
+            "  WHERE shopify_inventory_adjustments.status IN ('queued', 'failed') " +
+            "     OR (shopify_inventory_adjustments.status = 'skipped' " +
+            "         AND shopify_inventory_adjustments.skip_reason IN " + ArrivalRevisit.REVISIT_REASONS_SQL + ")",
+            tenantId, batchId, variantId, locationId, pieceId, payload.toString(),
+            com.traceability.portal.ShopifyExchangeHoldRules.SKIP_REASON));
+        log.info("Shopify inventory: exchange_dispatch skipped ({}) piece={}",
+                 com.traceability.portal.ShopifyExchangeHoldRules.SKIP_REASON, pieceId);
+    }
+
     /**
      * Sends exchange_dispatch claims held while the store needed a reconnect ('queued'), once it is connected again:
      * each goes queued → pending through a conditional UPDATE (the one-sender guard — a claim is sent exactly once,
@@ -641,6 +705,18 @@ public class ShopifyInventoryService {
                 ShopifyNativeExchange.SKIP_REASON, tenantId, pieceId, variantId, locationId));
             log.info("Shopify inventory: exchange_dispatch skipped before send ({}) piece={}",
                      ShopifyNativeExchange.SKIP_REASON, pieceId);
+            return;
+        }
+        // R4 backstop: a claim queued / flipped before the hold row existed is never sent for a held exchange line.
+        if (Boolean.TRUE.equals(tx.execute(st -> com.traceability.portal.ShopifyExchangeHoldRules.isHoldReplacementPiece(
+                jdbc, tenantId, pieceId, true)))) {
+            tx.execute(st -> jdbc.update(
+                "UPDATE shopify_inventory_adjustments SET status = 'skipped', skip_reason = ? " +
+                "WHERE tenant_id = ? AND trigger_type = 'exchange_dispatch' AND trigger_id = ? " +
+                "  AND variant_id = ? AND location_id = ? AND status = 'pending'",
+                com.traceability.portal.ShopifyExchangeHoldRules.SKIP_REASON, tenantId, pieceId, variantId, locationId));
+            log.info("Shopify inventory: exchange_dispatch skipped before send ({}) piece={}",
+                     com.traceability.portal.ShopifyExchangeHoldRules.SKIP_REASON, pieceId);
             return;
         }
         Preconditions p = resolvePreconditions(tenantId, variantId, locationId, "exchange_dispatch", pieceId);
@@ -764,7 +840,8 @@ public class ShopifyInventoryService {
                 "    last_attempt_at = now() " +
                 "WHERE sia.id = ? AND sia.tenant_id = ? AND sia.trigger_type IN " + PieceShopifyRules.PIECE_TRIGGERS_SQL +
                 "  AND " + PieceShopifyRules.LIVE_SQL +
-                "  AND (sia.status = 'queued' OR (sia.status = 'failed' AND (sia.attempt_count < ? OR ?))) " +
+                "  AND (sia.status = 'queued' OR (sia.status = 'failed' AND (sia.attempt_count < ? OR ?) " +
+                "       AND sia.failure_class IS DISTINCT FROM 'variant_deleted')) " +
                 "RETURNING trigger_type, trigger_id, variant_id, location_id, attempt_count",
                 claimId, tenantId, PieceShopifyRules.MAX_ATTEMPTS, manual);
             return rows.isEmpty() ? null : rows.get(0);
@@ -902,6 +979,26 @@ public class ShopifyInventoryService {
                  skipReason, claimId);
     }
 
+    /** markIncrementResult's UPDATE arguments, in placeholder order (the failure class is bound twice, or three
+     *  times when a next attempt is computed). */
+    private static Object[] incrementResultArgs(String status, String error, String itemId, String locId, String cls,
+                                                boolean nextAttempt, String sentKey, Integer sentBaseline, UUID tenantId,
+                                                String triggerType, String triggerId, UUID variantId, UUID locationId) {
+        List<Object> a = new java.util.ArrayList<>(java.util.Arrays.asList(status, error, itemId, locId, cls, cls));
+        a.addAll(java.util.Arrays.asList(sentKey, sentBaseline, sentKey, sentKey, sentKey));
+        if (nextAttempt) a.add(cls);
+        a.addAll(java.util.Arrays.asList(status, tenantId, triggerType, triggerId, variantId, locationId));
+        return a.toArray();
+    }
+
+    /**
+     * Deleted variants, Part B: a definite failure (never_sent / rejected) on a variant confirmed deleted in Shopify is
+     * recorded as 'variant_deleted' — never retried, raises only shopify_variant_deleted (catalog.VariantDeletion).
+     * SQL over the row being updated (shopify_inventory_adjustments, unaliased).
+     */
+    static final String ON_DELETED_VARIANT_SQL =
+        "EXISTS (SELECT 1 FROM variants dv WHERE dv.id = shopify_inventory_adjustments.variant_id AND dv.tenant_id = shopify_inventory_adjustments.tenant_id AND dv.shopify_deleted_at IS NOT NULL)";
+
     private void markPieceResult(UUID tenantId, long claimId, String status, String error, String failureClass,
                                  String shopifyInventoryItemId, String shopifyLocationId) {
         if (!"applied".equals(status) && ShopifyLocationState.fromError(error) != null) {
@@ -910,12 +1007,14 @@ public class ShopifyInventoryService {
                 UUID.class, claimId, tenantId), error));
         }
         Integer n = tx.execute(st -> jdbc.update(
-            "UPDATE shopify_inventory_adjustments SET status = ?, error = ?, failure_class = ?, " +
+            "UPDATE shopify_inventory_adjustments SET status = ?, error = ?, " +
+            "    failure_class = CASE WHEN ?::text = 'failed' AND ?::text IN ('never_sent', 'rejected') AND " + ON_DELETED_VARIANT_SQL +
+            "                         THEN 'variant_deleted' ELSE ?::text END, " +
             "    shopify_inventory_item_id = COALESCE(?, shopify_inventory_item_id), " +
             "    shopify_location_id = COALESCE(?, shopify_location_id), " +
             "    applied_at = CASE WHEN ? = 'applied' THEN now() ELSE applied_at END " +
             "WHERE id = ? AND tenant_id = ? AND (status = 'pending' OR ? = 'applied')",
-            status, error, failureClass, shopifyInventoryItemId, shopifyLocationId, status,
+            status, error, status, failureClass, failureClass, shopifyInventoryItemId, shopifyLocationId, status,
             claimId, tenantId, status));
         if (!"applied".equals(status)) {
             log.warn("Shopify piece sync recorded as {}: claim={} error={}", status, claimId, error);
@@ -1932,24 +2031,26 @@ public class ShopifyInventoryService {
                 "  status = ?, error = ?, " +
                 "  shopify_inventory_item_id = COALESCE(?, shopify_inventory_item_id), " +
                 "  shopify_location_id = COALESCE(?, shopify_location_id), " +
-                "  failure_class = ?, " +
+                "  failure_class = CASE WHEN ?::text IN ('never_sent', 'rejected') AND " + ON_DELETED_VARIANT_SQL +
+                "                       THEN 'variant_deleted' ELSE ?::text END, " +
                 "  change_from_quantity = CASE WHEN ?::text IS NOT NULL THEN ?::int ELSE change_from_quantity END, " +
                 "  sent_key_first_at = CASE WHEN ?::text IS NOT NULL AND ?::text IS DISTINCT FROM sent_idempotency_key " +
                 "                           THEN now() ELSE sent_key_first_at END, " +
                 "  sent_idempotency_key = COALESCE(?::text, sent_idempotency_key), " +
                 "  first_attempt_at = COALESCE(first_attempt_at, now()), " +
                 "  last_attempt_at = now(), " +
-                "  next_attempt_at = " + (failed && !markProbeStale ? IncrementRecoveryRules.NEXT_ATTEMPT_AFTER_FAILURE_SQL : "NULL") + ", " +
+                "  next_attempt_at = " + (failed && !markProbeStale
+                    ? "CASE WHEN ?::text IN ('never_sent', 'rejected') AND " + ON_DELETED_VARIANT_SQL + " THEN NULL ELSE "
+                      + IncrementRecoveryRules.NEXT_ATTEMPT_AFTER_FAILURE_SQL + " END" : "NULL") + ", " +
                 (markProbeStale ? "  payload = COALESCE(payload, '{}'::jsonb) || jsonb_build_object('" +
                     IncrementRecoveryRules.PROBE_STALE_KEY + "', true), " : "") +
                 "  attempt_count = attempt_count + 1, " +
                 "  applied_at = CASE WHEN ? = 'applied' THEN now() ELSE applied_at END " +
                 "WHERE tenant_id = ? AND trigger_type = ? AND trigger_id = ? " +
                 "  AND variant_id = ? AND location_id = ?",
-                status, error, shopifyInventoryItemId, shopifyLocationId,
-                failed && failureClass != null ? failureClass.db() : null,
-                sentKey, sentBaseline, sentKey, sentKey, sentKey, status,
-                tenantId, triggerType, triggerId, variantId, locationId) > 0;
+                incrementResultArgs(status, error, shopifyInventoryItemId, shopifyLocationId,
+                    failed && failureClass != null ? failureClass.db() : null, failed && !markProbeStale,
+                    sentKey, sentBaseline, tenantId, triggerType, triggerId, variantId, locationId)) > 0;
             // Drift fix (2026-10-30): this receipt's units are in Shopify's count now — the departures skipped while
             // they weren't (and still away) are owed. Flipped to 'queued' in THIS transaction (ArrivalRevisit).
             if (updated && "applied".equals(status) && "receiving_session".equals(triggerType)) {

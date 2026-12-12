@@ -317,6 +317,15 @@ public class LookupExchangeService {
         lifecycle.event(tenantId, requestId, "approved", actorUserId, ReturnRequestLifecycle.meta(
             "type", "exchange", "source", ORIGIN_LOOKUP));
 
+        // R4e (V287): on a store that puts exchange items aside in Shopify, the Lookup exchange is held like a portal
+        // one — its return + exchange line are created in Shopify (process → move to Main → hold), and the dispatch
+        // below / later fulfils it there with the tracking number. Traced's own stock check is the Lookup piece itself
+        // (available, tagged, at the main warehouse — checked above). Off / scopes missing / not listed → as before.
+        if (shopifySync != null && ShopifyExchangeHoldService.decide(jdbc, tenantId, orderId, shopifySync.listed(tenantId))) {
+            jdbc.update("UPDATE return_requests SET shopify_exchange_hold = true WHERE id = ? AND tenant_id = ?",
+                requestId, tenantId);
+        }
+
         // G4b's replacement order, unchanged — then 'confirmed': outside the pick queue's statuses, nothing to pick.
         UUID replacementOrder = GenericExchanges.attachGenericForRequest(jdbc, tenantId, requestId);
         if (replacementOrder == null) throw new IllegalStateException("Lookup exchange " + requestId + " has no replacement order");

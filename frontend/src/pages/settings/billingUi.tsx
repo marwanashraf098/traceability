@@ -48,6 +48,16 @@ export function BillingCard({ children, className, ...rest }: React.HTMLAttribut
 }
 
 /** Monthly / Yearly — a radiogroup (role "radio" per option), shared by Subscribe and Change plan. */
+/** `?interval=year` on the Billing URL (the Finances locked page's Yearly → Upgrade): open the plans on Yearly. */
+export function requestedInterval(): 'month' | 'year' | null {
+  try {
+    const v = new URLSearchParams(window.location.search).get('interval')
+    return v === 'year' || v === 'month' ? v : null
+  } catch {
+    return null
+  }
+}
+
 export function IntervalToggle({ value, onChange, className }: {
   value: 'month' | 'year'
   onChange: (v: 'month' | 'year') => void
@@ -59,9 +69,15 @@ export function IntervalToggle({ value, onChange, className }: {
       className={cn('inline-grid grid-cols-2 rounded-xl bg-elevated p-[3px] max-sm:w-full', className)}>
       {(['month', 'year'] as const).map(iv => (
         <button key={iv} type="button" role="radio" aria-checked={value === iv} onClick={() => onChange(iv)}
-          className={cn('h-9 px-4 rounded-[10px] text-small font-semibold transition-colors',
+          aria-label={t(`settings.billing.interval.${iv}`)}
+          className={cn('h-9 px-4 rounded-[10px] text-small font-semibold transition-colors inline-flex items-center justify-center gap-1.5',
             value === iv ? 'bg-surface text-primary shadow-e1' : 'text-muted hover:text-primary')}>
           {t(`settings.billing.interval.${iv}`)}
+          {iv === 'year' && (
+            <span className="text-caption font-semibold text-success whitespace-nowrap" data-testid="interval-year-saving">
+              {t('settings.billing.twoMonthsFree')}
+            </span>
+          )}
         </button>
       ))}
     </div>
@@ -100,13 +116,41 @@ export function missesText(misses: { dim: FitDim; used: number }[], t: TFunction
   return misses.map(m => t(`settings.billing.fit.have.${m.dim}`, { count: m.used })).join(t('settings.billing.fit.sep'))
 }
 
+/**
+ * "1 user", "2 locations", "unlimited pieces" — THE plan-limit phrase, with plural forms (EN one / other, AR zero …
+ * other). Every place that lists plan limits builds its counts through this (2026-12-11: no more "1 locations").
+ */
+export function countText(dim: FitDim, n: number | null | undefined, t: TFunction): string {
+  if (n == null) {
+    return t(`settings.billing.count.unlimited${dim.charAt(0).toUpperCase()}${dim.slice(1)}`)
+  }
+  return t(`settings.billing.count.${dim}`, { count: n })
+}
+
+/** The three phrases for a plan's limits (or a store's counts), ready for a template. */
+export function countTexts(c: { users: number | null | undefined; locations: number | null | undefined;
+                                pieces: number | null | undefined }, t: TFunction) {
+  return { users: countText('users', c.users, t), locations: countText('locations', c.locations, t),
+           pieces: countText('pieces', c.pieces, t) }
+}
+
+/**
+ * Before Kashier's hosted page opens for an upgrade (2026-12-11, no usable saved card): "You'll pay EGP X now for the
+ * rest of this period. Your renewal date stays <date>." — or the yearly equivalent for monthly → yearly.
+ */
+export function hostedUpgradeText(q: { chargeMinor: number; creditMinor?: number; newCycle?: boolean; renewsAt?: string;
+                                       periodEnd: string }, t: TFunction, lang: string) {
+  const amount = egp(q.chargeMinor, lang)
+  const date = cairoDate(q.renewsAt ?? q.periodEnd, lang === 'ar' ? 'ar' : 'en')
+  const lead = q.newCycle
+    ? t('settings.billing.change.upgradeHostedYearly', { amount, credit: egp(q.creditMinor ?? 0, lang), date })
+    : t('settings.billing.change.upgradeHosted', { amount, date })
+  return `${lead} ${t('settings.billing.change.upgradeHostedNote')}`
+}
+
 /** "1,000 pieces, 2 users and 1 location" — a plan's limits for the confirm dialog. */
 export function limitsText(limits: Limits, t: TFunction) {
-  return t('settings.billing.fit.limits', {
-    users: limits.users == null ? t('settings.billing.fit.unlimited') : limits.users,
-    locations: limits.locations == null ? t('settings.billing.fit.unlimited') : limits.locations,
-    pieces: limits.pieces == null ? t('settings.billing.fit.unlimited') : limits.pieces,
-  })
+  return t('settings.billing.fit.limits', countTexts(limits, t))
 }
 
 /** A plan card's fit line: "Fits your store" (the smallest fitting plan) or "Doesn't fit your store — you have …". */

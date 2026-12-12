@@ -72,16 +72,14 @@ public class ReturnCaseService {
     private static final String LABEL_AGG =
         "SELECT array_agg(x.label ORDER BY x.label) FROM (";
 
-    /** A — portal requests. Param: tenant, in-stock replacement variant ids (uuid[] text). */
+    /** A — portal requests. Param: the sold-out requested exchanges' ids (uuid[] text — {@link #baseParams}), tenant. */
     private static final String CASES_A =
         "SELECT 'A' AS case_type, rr.id, rr.type AS kind, rr.reference, 'returns_page' AS source, " +
         "       CASE WHEN o.pii_redacted_at IS NULL THEN o.customer_name END AS customer_name, o.number AS order_number, " +
         "       rr.status::text AS status, rr.booking_status, rr.booking_error, " +
         "       CASE " +
         "         WHEN " + ReturnCaseRules.BOOKING_PROBLEM_SQL + " THEN 'booking_problem' " +
-        "         WHEN rr.status = 'requested' AND rr.type = 'exchange' AND EXISTS (SELECT 1 FROM return_request_items i " +
-        "              WHERE i.request_id = rr.id AND i.tenant_id = rr.tenant_id AND i.active AND i.replacement_variant_id IS NOT NULL " +
-        "                AND NOT (i.replacement_variant_id = ANY (?::uuid[]))) THEN 'choose_replacement' " +
+        "         WHEN rr.status = 'requested' AND rr.type = 'exchange' AND rr.id = ANY (?::uuid[]) THEN 'choose_replacement' " +
         "         WHEN rr.status = 'requested' THEN 'approve' " +
         "         WHEN rr.status::text IN ('approved', 'pickup_booked', 'received') AND cnt.arrived > 0 THEN 'inspect' " +
         "         WHEN rr.status = 'refund_pending' THEN 'record_refund' " +
@@ -413,24 +411,39 @@ public class ReturnCaseService {
     }
 
     /**
-     * Params for CASES: the in-stock replacement variants (A's sold-out check), then the tenant
-     * for A, B and C. Stock is VariantStockService.computeAll() — the same derivation approve()
-     * re-checks with — computed at most once per call, and only when the tenant has a requested
-     * exchange (otherwise the list is irrelevant and an empty array is passed).
+     * Params for CASES: the SOLD-OUT requested exchanges (A's sold-out check), then the tenant for A, B and C. A
+     * requested exchange is sold out when one of its live items' replacement has nothing available for it: the
+     * variant's available (VariantStockService.computeAll() — the same derivation approve() re-checks with) plus the
+     * units that request holds itself (R4, held from submit — {@link VariantStockService#heldByRequests}; R4 fix 1,
+     * 2026-12-11: a held request was listed "choose replacement" for its own commitment). Computed at most once per
+     * call, and only when the tenant has a requested exchange (otherwise an empty array is passed).
      */
     private List<Object> baseParams(UUID tenantId) {
         Boolean anyRequestedExchange = jdbc.queryForObject(
             "SELECT EXISTS (SELECT 1 FROM return_requests WHERE tenant_id = ? AND type = 'exchange' AND status = 'requested')",
             Boolean.class, tenantId);
-        String inStock = "{}";
+        String soldOut = "{}";
         if (Boolean.TRUE.equals(anyRequestedExchange)) {
+            VariantStockService stockService = new VariantStockService(jdbc);
+            Map<UUID, VariantStockService.VariantStock> stock = stockService.computeAll();
+            Map<UUID, Map<UUID, Long>> held = VariantStockService.heldByRequests(jdbc, tenantId);
+            java.util.Set<UUID> out = new java.util.LinkedHashSet<>();
+            jdbc.query(
+                "SELECT i.request_id, i.replacement_variant_id FROM return_request_items i " +
+                "JOIN return_requests rr ON rr.id = i.request_id AND rr.tenant_id = i.tenant_id " +
+                "WHERE rr.tenant_id = ? AND rr.type = 'exchange' AND rr.status = 'requested' " +
+                "  AND i.active AND i.replacement_variant_id IS NOT NULL",
+                (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
+                    UUID request = rs.getObject("request_id", UUID.class);
+                    UUID variant = rs.getObject("replacement_variant_id", UUID.class);
+                    long own = held.getOrDefault(request, Map.of()).getOrDefault(variant, 0L);
+                    if (stockService.forVariant(stock, variant).available() + own <= 0) out.add(request);
+                }, tenantId);
             StringJoiner j = new StringJoiner(",", "{", "}");
-            new VariantStockService(jdbc).computeAll().forEach((variantId, stock) -> {
-                if (stock.available() > 0) j.add(variantId.toString());
-            });
-            inStock = j.toString();
+            out.forEach(r -> j.add(r.toString()));
+            soldOut = j.toString();
         }
-        return new ArrayList<>(List.of(inStock, tenantId, tenantId, tenantId, tenantId));
+        return new ArrayList<>(List.of(soldOut, tenantId, tenantId, tenantId, tenantId));
     }
 
     private static void applyFilters(Filter f, StringBuilder where, List<Object> params, boolean withStageAndTile) {

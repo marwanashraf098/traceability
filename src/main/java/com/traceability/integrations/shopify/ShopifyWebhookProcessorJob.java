@@ -193,6 +193,12 @@ public class ShopifyWebhookProcessorJob {
         this.returnsStore = returnsStore;
     }
 
+    /** Deleted variants, Part B: products/update and products/delete name candidates; a nodes(ids:) read decides. */
+    private com.traceability.catalog.VariantDeletion variantDeletion;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setVariantDeletion(com.traceability.catalog.VariantDeletion variantDeletion) { this.variantDeletion = variantDeletion; }
+
     /** S3b: shadow orders are reconciled after the order-side exchange-line link. */
     private com.traceability.inventory.ShopifyShadowOrders shadows;
 
@@ -368,6 +374,7 @@ public class ShopifyWebhookProcessorJob {
             case "orders/updated" -> ingest = handleOrderUpdated(tenantId, shopDomain, payload);
             case "orders/cancelled"                 -> handleOrderCancelled(tenantId, shopDomain, payload);
             case "products/create", "products/update" -> handleProductUpsert(tenantId, shopDomain, payload);
+            case "products/delete"                  -> handleProductDelete(tenantId, shopDomain, payload);
             case "app/uninstalled"                  -> { return handleAppUninstalled(tenantId, eventId, shopDomain); }
             case "customers/data_request"           -> handleDataRequest(tenantId, eventId, shopDomain, payload);
             case "customers/redact"                 -> handleCustomersRedact(tenantId, shopDomain, payload);
@@ -498,6 +505,12 @@ public class ShopifyWebhookProcessorJob {
             String lineGid = line.has("admin_graphql_api_id")
                 ? line.path("admin_graphql_api_id").asText()
                 : "gid://shopify/LineItem/" + line.path("id").asLong();
+            // R4: the exchange line of a return Traced created is the replacement's, never an edit of this order
+            // (stored at quantity 0 by the ingest, so it reads 0 on both sides).
+            if (com.traceability.portal.ShopifyExchangeHoldRules.isTracedExchangeLine(jdbc, tenantId, lineGid)) {
+                incomingQty.put(lineGid, 0);
+                continue;
+            }
             // Shopify's CURRENT quantity — an edit keeps a removed line with current_quantity 0 and its
             // original quantity unchanged, so reading quantity never saw a removal (2026-10-21).
             incomingQty.put(lineGid, ShopifySyncService.restLineQuantity(line));
@@ -641,6 +654,7 @@ public class ShopifyWebhookProcessorJob {
             return;
         }
         List<UUID> newVariants = syncService.ingestProductWebhook(storeId, tenantId, payload);
+        checkDeletedVariants(tenantId, storeId, payload);
         // A variant added in Shopify after connect is activated at the Traced location right away
         // when its product is ACTIVE (the same policy as the connect import) — after the upsert has
         // committed; a failure is logged and never fails the product upsert. A draft / archived
@@ -659,6 +673,49 @@ public class ShopifyWebhookProcessorJob {
                     newVariants.size(), shopDomain, e.getMessage());
             }
         }
+    }
+
+    /**
+     * Deleted variants, Part B (products/update, products/create): the product's variants Traced holds that the payload
+     * no longer lists — and marked ones it lists again — are read with nodes(ids:); null = deleted (marked), present =
+     * live (a mark cleared). A REST payload alone never marks anything. Never fails the event.
+     */
+    private void checkDeletedVariants(UUID tenantId, UUID storeId, JsonNode payload) {
+        if (variantDeletion == null) return;
+        String productGid = payload.path("admin_graphql_api_id").asText("");
+        if (productGid.isEmpty() || !payload.path("variants").isArray()) return;
+        try {
+            List<String> gids = new java.util.ArrayList<>();
+            for (JsonNode v : payload.path("variants")) {
+                String g = v.path("admin_graphql_api_id").asText(null);
+                gids.add(g != null ? g : "gid://shopify/ProductVariant/" + v.path("id").asLong());
+            }
+            List<UUID> candidates = variantDeletion.webhookCandidates(tenantId, storeId, productGid, gids);
+            if (!candidates.isEmpty()) {
+                variantDeletion.check(tenantId, storeId, candidates, com.traceability.catalog.VariantDeletion.Source.WEBHOOK, true);
+            }
+        } catch (RuntimeException e) {
+            log.warn("products webhook: deleted-variant check failed product={}: {}", productGid, e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * products/delete (Part B, approved): every variant of the product is a candidate; nodes(ids:) decides. The product
+     * and variant rows stay (pieces and history point at them). Payload: {"id": <numeric product id>}.
+     */
+    private void handleProductDelete(UUID tenantId, String shopDomain, JsonNode payload) {
+        UUID storeId = syncService.resolveStore(tenantId, shopDomain);
+        long id = payload.path("id").asLong(0);
+        if (storeId == null || id <= 0 || variantDeletion == null) {
+            log.warn("products/delete: nothing to check shop={} storeFound={} id={}", shopDomain, storeId != null, id);
+            return;
+        }
+        String productGid = "gid://shopify/Product/" + id;
+        List<UUID> candidates = variantDeletion.productCandidates(tenantId, storeId, productGid);
+        if (candidates.isEmpty()) return;
+        com.traceability.catalog.VariantDeletion.Outcome out = variantDeletion.check(
+            tenantId, storeId, candidates, com.traceability.catalog.VariantDeletion.Source.PRODUCTS_DELETE, true);
+        if (out.error() != null) throw new IllegalStateException("products/delete: deleted-variant check not done (" + out.error() + ")");
     }
 
     /**

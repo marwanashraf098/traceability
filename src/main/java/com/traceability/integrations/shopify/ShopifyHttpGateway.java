@@ -2572,6 +2572,31 @@ class ShopifyHttpGateway implements ShopifyGateway {
         return out;
     }
 
+    private static final String VARIANT_NODES_QUERY = """
+            query VariantNodes($ids: [ID!]!) {
+              nodes(ids: $ids) { id }
+            }
+            """;
+
+    @Override
+    public java.util.Set<String> missingVariantNodes(String shopDomain, String token, List<String> variantGids) {
+        java.util.Set<String> missing = new java.util.LinkedHashSet<>();
+        for (List<String> chunk : chunks(variantGids, MAX_INPUT_ARRAY)) {
+            ObjectNode vars = mapper.createObjectNode();
+            vars.set("ids", mapper.valueToTree(chunk));
+            JsonNode nodes = executeGraphQL(shopDomain, token, VARIANT_NODES_QUERY, vars).path("nodes");
+            // nodes(ids:) answers one entry per id, in order — null for an id Shopify doesn't have.
+            if (!nodes.isArray() || nodes.size() != chunk.size()) {
+                throw new ShopifyException("nodes(ids:) answered " + (nodes.isArray() ? nodes.size() : -1)
+                    + " entries for " + chunk.size() + " ids");
+            }
+            for (int i = 0; i < chunk.size(); i++) {
+                if (nodes.get(i) == null || nodes.get(i).isNull()) missing.add(chunk.get(i));
+            }
+        }
+        return missing;
+    }
+
     /**
      * N aliased inventoryActivate fields in one mutation document. Each alias has its own item
      * variable and its own @idempotent key variable; the location is shared. No quantity argument
@@ -2778,6 +2803,14 @@ class ShopifyHttpGateway implements ShopifyGateway {
             }
             if (codes.contains("ACCESS_DENIED") && noData) {
                 return ReturnsWriteResponse.of(ReturnsWriteResponse.Kind.ACCESS_DENIED, null, response, "ACCESS_DENIED");
+            }
+            // R4 fix 1 (2026-12-11): the document / its variables failed GraphQL validation, so Shopify never ran it
+            // ("If your query or its variables fail validation, then the mutation doesn't run." — Admin API docs).
+            // Only when there is no data at all and EVERY error carries a validation code; an unknown code stays
+            // AMBIGUOUS.
+            if ((data == null || data.isNull()) && ReturnsWriteResponse.allValidationErrors(errors)) {
+                return ReturnsWriteResponse.of(ReturnsWriteResponse.Kind.DEFINITE, null, response,
+                    "GraphQL validation " + codes);
             }
             return ReturnsWriteResponse.of(ReturnsWriteResponse.Kind.AMBIGUOUS, null, response,
                 "GraphQL error " + codes);

@@ -131,8 +131,9 @@ public class AdminLoginService {
     public void stepUpFinish(AdminPrincipal p, String responseJson, Client c) {
         if (ipLocked(c.ip()) || adminLocked(p.adminUserId())) throw AdminException.tooManyAttempts();
         AssertionResult r = verify(p, responseJson, c, "step_up_failed");
-        String nickname = useCredential(r.getCredential().getCredentialId().getBytes(), r.getSignatureCount());
-        sessions.markSteppedUp(p.sessionId());
+        byte[] credId = r.getCredential().getCredentialId().getBytes();
+        String nickname = useCredential(credId, r.getSignatureCount());
+        sessions.markSteppedUp(p.sessionId(), credId);
         audit.record(p.adminUserId(), "step_up", c.ip(), c.userAgent(), Map.of("passkey", nickname));
     }
 

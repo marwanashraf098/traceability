@@ -441,6 +441,7 @@ class ShadowOrderLeakTest {
         }
         reg("GET /api/v1/tenant/shopify-returns-sync", skip(R_CONFIG));
         reg("PUT /api/v1/tenant/shopify-returns-sync", skip(R_CONFIG));
+        reg("PUT /api/v1/tenant/shopify-returns-sync/exchange-hold", skip(R_CONFIG));
         reg("PUT /api/v1/return-requests/{id}/amounts", skip(R_RETURNS));          // F2: fee override
         // C2 (2026-10-28): Lookup Exchange — the original-order search reads merchant_orders minus internal orders;
         // what can come back is by order id; the create takes the order in its body (merchant_orders → ORDER_NOT_FOUND
@@ -641,6 +642,9 @@ class ShadowOrderLeakTest {
         reg("POST /api/v1/ops/billing/tenants/{tenantId}/keep-required", skip(R_OPS));
         reg("POST /api/v1/ops/shopify-shadows/backfill",  skip(R_OPS));   // S3b one-off, per tenant, under that tenant
         reg("POST /api/v1/ops/variant-remap",            skip(R_OPS));   // Part A one-off, per tenant, under that tenant
+        reg("POST /api/v1/ops/variant-deletion/backfill", skip(R_OPS));  // Part B one-off, marks variant metadata only
+        reg("GET /api/v1/variants/{id}/remap-candidates", skip("Part B — a variant's live twins (dry run); reads variants / pieces / claims, no order"));
+        reg("POST /api/v1/variants/{id}/remap",           skip("Part B — moves pieces dead → live variant (VariantRemapService); no order read or written"));
         reg("POST /api/v1/ops/mystery-kit-void",         skip(R_OPS));   // 2026-12-10 one-off, Soccer Corner only
         reg("GET /api/v1/ops/mystery-kit-void",          skip(R_OPS));
         reg("POST /api/v1/admin/incidents/2212102474-pick-error/reverse", skip("one fixed incident order by number — reads merchant_orders"));

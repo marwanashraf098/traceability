@@ -109,7 +109,9 @@ public class InventoryStockController {
 
     public record StockVariant(
         String id, String title, String sku, BigDecimal price,
-        long onHand, Long committed, Long available, String shopifySync) {}
+        long onHand, Long committed, Long available, String shopifySync,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Boolean shopifyDeleted) {}
 
     public record StockProduct(
         String id, String title, String imageUrl, String status,
@@ -229,7 +231,7 @@ public class InventoryStockController {
                 "WHERE p.tenant_id = ? AND " + atLocationPredicate("p", otherLocation) + " " + availLocPredicate + " " +
                 "GROUP BY p.variant_id) " +
                 "SELECT DISTINCT pr.id, pr.title, pr.image_url, pr.status FROM products pr " +
-                "JOIN variants v ON v.product_id = pr.id " +
+                "JOIN variants v ON v.product_id = pr.id AND NOT " + com.traceability.catalog.VariantDeletion.hiddenSql("v") + " " +
                 "LEFT JOIN avail a ON a.variant_id = v.id " +
                 "WHERE pr.tenant_id = ? " + qPredicate + " " + statusPredicate + " " + lowStockPredicate + " " + cursorPredicate + " " +
                 "ORDER BY pr.title ASC, pr.id ASC LIMIT ?";
@@ -253,8 +255,9 @@ public class InventoryStockController {
             // Variants for this page of products.
             List<Map<String, Object>> variantRows = jdbc.query(con -> {
                 var ps = con.prepareStatement(
-                    "SELECT id, product_id, title, sku, price FROM variants " +
-                    "WHERE product_id = ANY(?) AND tenant_id = ? ORDER BY title ASC");
+                    "SELECT v.id, v.product_id, v.title, v.sku, v.price, v.shopify_deleted_at IS NOT NULL AS deleted " +
+                    "FROM variants v WHERE v.product_id = ANY(?) AND v.tenant_id = ? AND NOT " + com.traceability.catalog.VariantDeletion.hiddenSql("v") +
+                    " ORDER BY v.title ASC");
                 ps.setArray(1, con.createArrayOf("uuid", productIds));
                 ps.setObject(2, tenantId);
                 return ps;
@@ -265,6 +268,7 @@ public class InventoryStockController {
                 m.put("title", rs.getString("title"));
                 m.put("sku", rs.getString("sku"));
                 m.put("price", rs.getBigDecimal("price"));
+                m.put("deleted", rs.getBoolean("deleted"));
                 return m;
             });
 
@@ -359,7 +363,8 @@ public class InventoryStockController {
                     variants.add(new StockVariant(
                         varId.toString(), (String) vr.get("title"), (String) vr.get("sku"),
                         (BigDecimal) vr.get("price"), onHand, committed, available,
-                        syncByVariant.getOrDefault(varId, "none")));
+                        syncByVariant.getOrDefault(varId, "none"),
+                        Boolean.TRUE.equals(vr.get("deleted")) ? Boolean.TRUE : null));
                 }
 
                 out.add(new StockProduct(

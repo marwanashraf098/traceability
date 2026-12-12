@@ -215,6 +215,8 @@ public class BazarSetupService {
             "        WHERE p.tenant_id = v.tenant_id AND p.variant_id = v.id AND p.status = 'available') AS at_main " +
             "FROM products pr JOIN variants v ON v.product_id = pr.id AND v.tenant_id = pr.tenant_id " +
             "WHERE pr.tenant_id = ? AND pr.status = 'active' " +
+            // Part B: a variant deleted in Shopify can't go to a bazar — never offered.
+            "  AND NOT " + com.traceability.catalog.VariantDeletion.deletedSql("v") + " " +
             "ORDER BY lower(pr.title), pr.id, " + VARIANT_ORDER_SQL,
             rs -> {
                 UUID pid = (UUID) rs.getObject("product_id");

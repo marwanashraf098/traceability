@@ -11,6 +11,7 @@ One line per requirement · [M] Must / [S] Should / [C] Could · use as the buil
   - [x] 1.6a A1a RLS + grant hardening (V259) · [x] 1.6b A1b admin foundation — traced_admin role + admin tables, separate chain on admin.tracedtech.com, password + passkey sign-in, sessions, audit log, CLI enrollment (V267; not deployed) · [x] 1.6c A2a global search (built 2026-12-04 on feat/admin-a2a-search, not merged) — hatch #18 (V269) + indexes V270–V278, masked results, reveal with step-up, audited
   - [x] 1.6d A3 (built 2026-12-05, merged + deployed 2026-12-06) — A3a merchants list + signups / demo leads + founder flags (V282) · A3b platform health + founder alerts (hatch #19 V283, ADMIN_ALERTS_ENABLED default off) · A3c Shopify stock sync, read-only (drift from stored Main reconcile sweeps)
   - [x] 1.6e A3p (built + merged + deployed 2026-12-06, main bd6fd28e) — background tenant snapshot (V284 `admin_tenant_snapshot`, job every 5 min, tiers), Merchants / Health / Stock sync read it (< 100 ms), Refresh now, `snapshot_stale` alert, hatch #19 cached 30 s
+  - [x] 1.6f A4a (built 2026-12-08 → 12-10, branch `admin-a4a`, NOT merged) — action framework (`admin_action_runs`, dry run → passkey step-up + typed name → execute, 10-min expiry, founder e-mails without PII, Actions history + run detail) + guided tenant purge (hatch #20 V292: release checks, backup to `ops_backup`, one-transaction delete, zero-row verify, trial-claim tombstone, 30-day backup cleanup)
 
 ## FR-2 Auth, Users & Permissions
 - [x] 2.1 [M] Email+password login, JWT access (15m) + refresh, logout-everywhere
@@ -287,6 +288,7 @@ Built 2026-08-15 on branch `returns-rebuild`, single cutover, not yet merged. Mo
 - [x] EX.6 [S] Merchant "Change area" for exchanges offers and accepts only districts that are pickup- AND drop-off-available (Step 5c)
 - [x] EX.7 [M] Defect replacement: portal "Replace with the same item" for damaged / wrong_item (V248 exchange_kind), never a price difference, fee only with "Charge fees on defect replacements", labels / Bosta / Shopify wording / analytics apart (S0–S4)
 - [x] EX.8 [S] Q5: an exchange with an unknown paid price charges no difference; quote + drawer say so
+- [x] EX.9 [L] Returns → Shopify R4: Traced exchanges held in Shopify from submit (exchange line + appliedDiscount, move to Main, hold), fulfilled with tracking at dispatch (11th named stock write, Step 5a skipped), undone on every end; auto-release setting; merge / add item; Lookup; drawer steps + warnings EN/AR (V291, branch r4-shopify-exchange — not merged)
 - [ ] EX.9 [S] Defect replacement S5: returned piece grading (damaged → Damaged primary, Restock confirm) + courier-swap warning
 - [x] UT.1 [M] Step 6a: portal returns/exchanges for untracked order lines — unit-bound request items (V114), per-item Arrived (drawer + session) with undo, request_item_to_receive, canonical rule clause (backend)
 - [x] UT.2 [M] Step 6b: screens — portal untracked lines, Arrived buttons on parcel cards and the drawer; drawer-arrival leg intake (V115)

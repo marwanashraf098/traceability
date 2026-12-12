@@ -2,12 +2,12 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ExternalLink } from 'lucide-react'
 import {
-  ReturnRequestDetail, TransferCommandError, checkShopifySync, markShopifyRefundRecorded, markShopifySyncChecked, retryShopifySync,
+  ReturnRequestDetail, ShopifyExchangeHoldState, TransferCommandError, checkShopifySync, markShopifyRefundRecorded, markShopifySyncChecked, retryShopifySync,
 } from '../../api'
 import { Button, useToast } from '../../components/ui'
 
 /** R2 — end blockers the drawer has copy for (ShopifyReturnSyncRules.endBlockers). */
-const END_BLOCKERS = new Set(['item_pending', 'refund_not_recorded'])
+const END_BLOCKERS = new Set(['item_pending', 'refund_not_recorded', 'exchange_fo_open'])
 
 /** R3 — the refund record's states and their copy keys. */
 const REFUND_COPY: Record<string, { key: string, tone: string }> = {
@@ -124,6 +124,7 @@ export default function ShopifySyncState({ detail, onChanged }: {
       {s.refundVoidedAfterRecorded && (
         <p className="text-small text-warning-text" data-testid="shopify-sync-refund-voided">{t(`${k}.refundVoidedAfterRecorded`)}</p>
       )}
+      {s.exchangeHold && <ExchangeHoldSteps hold={s.exchangeHold} />}
       {link}
       {refused && <p role="alert" className="text-small text-critical" data-testid="shopify-sync-refused">{refused}</p>}
       {(s.canRetry || s.canRetryEnd || s.status === 'failed_ambiguous' || s.canMarkChecked || s.canMarkRefundRecorded) && (
@@ -156,6 +157,51 @@ export default function ShopifySyncState({ detail, onChanged }: {
           )}
         </div>
       )}
+    </div>
+  )
+}
+
+const HOLD_STEPS = new Set(['put_aside', 'released', 'shipped', 'fulfilled_in_shopify', 'undone'])
+const HOLD_ACTIONS = new Set(['fulfil_in_shopify', 'undo_in_shopify', 'hold_in_shopify'])
+const HOLD_WARNINGS = new Set(['stale_balance', 'price_unmatched', 'processed_no_refund'])
+
+/** R4 — the exchange item Traced put aside in Shopify: the steps so far, what a person must do, what Shopify shows. */
+function ExchangeHoldSteps({ hold }: { hold: ShopifyExchangeHoldState }) {
+  const { t } = useTranslation()
+  const k = 'exchangesRefunds.requests.drawer.shopify.exchangeHold'
+  return (
+    <div className="space-y-1 text-small" data-testid="shopify-exchange-hold">
+      <p className="font-medium">{t(`${k}.title`)}</p>
+      <ol className="space-y-0.5">
+        {hold.steps.filter(st => HOLD_STEPS.has(st)).map(st => (
+          <li key={st} data-testid={`shopify-exchange-hold-step-${st}`}>
+            {st === 'shipped'
+              ? (hold.trackingNumber
+                ? <>{t(`${k}.steps.shipped`)} <bdi dir="ltr" className="font-medium">{hold.trackingNumber}</bdi></>
+                : t(`${k}.steps.shippedNoTracking`))
+              : t(`${k}.steps.${st}`)}
+          </li>
+        ))}
+      </ol>
+      {hold.action && HOLD_ACTIONS.has(hold.action) && (
+        <p role="alert" className="text-warning-text" data-testid={`shopify-exchange-hold-action-${hold.action}`}>
+          {t(`${k}.actions.${hold.action}`)}
+        </p>
+      )}
+      {hold.note === 'released_not_approved' && (
+        <p className="text-muted" data-testid="shopify-exchange-hold-note-released_not_approved">
+          {hold.releaseDays ? t(`${k}.notes.released_not_approved`, { days: hold.releaseDays })
+            : t(`${k}.notes.released_not_approved_keep`)}
+        </p>
+      )}
+      {hold.note === 'new_return_coming' && (
+        <p className="text-muted" data-testid="shopify-exchange-hold-note-new_return_coming">{t(`${k}.notes.new_return_coming`)}</p>
+      )}
+      {(hold.warnings ?? []).filter(w => HOLD_WARNINGS.has(w.code)).map(w => (
+        <p key={w.code} className="text-warning-text" data-testid={`shopify-exchange-hold-warning-${w.code}`}>
+          {t(`${k}.warnings.${w.code}`, { amount: w.amount ? formatAmount(w.amount) : '' })}
+        </p>
+      ))}
     </div>
   )
 }

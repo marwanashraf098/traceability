@@ -269,6 +269,8 @@ public class ExceptionService {
         all.addAll(detectShopifyLocationInactive(tenantId));
         // A transfer left out pieces whose arrival hadn't reached Shopify; it has since — Shopify counts them at main.
         all.addAll(detectTransferStockNotRemoved(tenantId));
+        // Deleted variants Part B (V293): a variant deleted in Shopify still holding pieces — they can't sync.
+        all.addAll(detectShopifyVariantDeleted(tenantId));
         // Shopify-native returns S3b — exchange shadow orders (V219): stock short for a kept-aside replacement, and a
         // replacement Shopify fulfilled while Traced still had it on the shelf.
         all.addAll(detectShopifyExchangeShort(tenantId));
@@ -414,6 +416,7 @@ public class ExceptionService {
         Map.entry("bosta_key_rejected/courier_account",        OrderLink.NONE),
         Map.entry("shopify_location_inactive/location",        OrderLink.NONE),
         Map.entry("transfer_stock_not_removed/transfer",       OrderLink.NONE),
+        Map.entry("shopify_variant_deleted/variant",           OrderLink.NONE),
         Map.entry("shopify_exchange_short/variant",            OrderLink.NONE),           // per variant (shadows are never in Orders)
         Map.entry("shopify_exchange_shipped_in_shopify/order", OrderLink.DIRECT),         // order_id = the ORIGINAL order
         Map.entry("shopify_exchange_still_waiting/order",      OrderLink.DIRECT),         // order_id = the ORIGINAL order
@@ -546,6 +549,9 @@ public class ExceptionService {
         Map.entry("bosta_key_rejected",            "BOSTA_KEY_UPDATED"),
         Map.entry("shopify_location_inactive",     "SHOPIFY_LOCATION_ACTIVE"),
         Map.entry("shopify_exchange_short",        "STOCK_COVERS_EXCHANGES"),
+        // Part B: clears when no piece in custody is left on the deleted variant (moved to the live one), or the
+        // variant is found in Shopify again.
+        Map.entry("shopify_variant_deleted",       "VARIANT_PIECES_MOVED"),
         Map.entry("shopify_exchange_still_waiting", "EXCHANGE_EXPLAINED_OR_RELEASED"),
         Map.entry("shopify_return_open_after_intake", "SHOPIFY_RETURN_PROCESSED"),
         // S5a: cleared from the request drawer ("I checked it in Shopify" / "Try again").
@@ -859,6 +865,8 @@ public class ExceptionService {
             "LEFT JOIN pieces p ON p.id = split_part(sia.trigger_id, ':', 1) " +
             "    AND p.tenant_id = sia.tenant_id " +
             "WHERE sia.tenant_id = ? " +
+            // Part B: a failure on a variant deleted in Shopify raises shopify_variant_deleted instead.
+            "  AND " + IncrementRecoveryRules.NOT_VARIANT_DELETED_SQL + " " +
             // exchange_dispatch, and piece claims made before piece sync (legacy): any failure.
             "  AND ((sia.trigger_type = 'exchange_dispatch' AND (sia.status IN ('failed', 'failed_ambiguous') " +
             // Part D P2: a −1 not sent because the item's level at the Traced location is inactive / missing.
@@ -1133,7 +1141,14 @@ public class ExceptionService {
         return jdbc.queryForList(
             "SELECT 'shopify_return_sync_check' AS type, 'LOW' AS severity, 'return_request' AS subject_type, " +
             "       rr.id AS request_id, rr.reference, rr.order_id, mo.number AS order_number, rr.shopify_return_name AS return_name, " +
-            "       CASE WHEN rr.shopify_sync_status = 'failed_ambiguous' THEN 'create_unconfirmed' " +
+            // R4: a held exchange's step in Shopify needs a person (fulfil at dispatch / hold / undo).
+            "       CASE WHEN EXISTS (SELECT 1 FROM shopify_exchange_holds xh WHERE xh.tenant_id = rr.tenant_id " +
+            "                  AND xh.request_id = rr.id AND xh.state = 'fulfil_failed') THEN 'exchange_fulfil_failed' " +
+            "            WHEN EXISTS (SELECT 1 FROM shopify_exchange_holds xh WHERE xh.tenant_id = rr.tenant_id " +
+            "                  AND xh.request_id = rr.id AND xh.state = 'undo_failed') THEN 'exchange_undo_failed' " +
+            "            WHEN EXISTS (SELECT 1 FROM shopify_exchange_holds xh WHERE xh.tenant_id = rr.tenant_id " +
+            "                  AND xh.request_id = rr.id AND xh.state = 'hold_failed') THEN 'exchange_hold_failed' " +
+            "            WHEN rr.shopify_sync_status = 'failed_ambiguous' THEN 'create_unconfirmed' " +
             "            WHEN rr.shopify_sync_status = 'failed' THEN 'create_failed' " +
             "            WHEN rr.shopify_sync_status = 'needs_review' THEN 'needs_review' " +
             "            WHEN EXISTS (SELECT 1 FROM shopify_return_actions a JOIN return_request_items i ON i.id = a.request_item_id " +
@@ -1150,6 +1165,8 @@ public class ExceptionService {
             "LEFT JOIN merchant_orders mo ON mo.id = rr.order_id AND mo.tenant_id = rr.tenant_id " +
             "WHERE rr.tenant_id = ? AND rr.shopify_sync_status IS NOT NULL " +
             "  AND (rr.shopify_sync_status IN ('failed_ambiguous', 'needs_review') " +
+            "       OR EXISTS (SELECT 1 FROM shopify_exchange_holds xh WHERE xh.tenant_id = rr.tenant_id " +
+            "              AND xh.request_id = rr.id AND xh.state IN ('fulfil_failed', 'undo_failed', 'hold_failed')) " +
             "       OR (rr.shopify_sync_status = 'failed' AND rr.shopify_sync_attempts >= ?) " +
             "       OR EXISTS (SELECT 1 FROM shopify_return_actions a WHERE a.tenant_id = rr.tenant_id AND a.request_id = rr.id " +
             "              AND (a.status IN ('failed_ambiguous', 'needs_review') OR (a.status = 'failed' AND a.attempts >= ?))) " +
@@ -1454,6 +1471,8 @@ public class ExceptionService {
             "                        AND (sx_s.tracking_number = ft.tracking_number " +
             "                             OR sx_s.shopify_fulfillment_id = ft.shopify_fulfillment_id)) " +
             "      AND NOT " + ShopifyShadowOrders.exchangeFulfillmentSql("ft") + " " +
+            // R4: the fulfillment Traced created for a Traced exchange line — the replacement's own parcel
+            "      AND NOT " + com.traceability.portal.ShopifyExchangeHoldRules.tracedExchangeFulfillmentSql("ft") + " " +
             // … nor a replacement Traced refused to follow (that has its own tracking-change alert)
             "      AND NOT EXISTS (SELECT 1 FROM shipment_tracking_changes c WHERE c.shipment_id = s.id " +
             "                        AND c.tenant_id = s.tenant_id AND c.outcome = 'refused' " +
@@ -2090,6 +2109,28 @@ public class ExceptionService {
             new org.springframework.jdbc.core.namedparam.MapSqlParameterSource("t", tid)
                 .addValue("days", deliveredUnfulfilledDays).addValue("lookbackDays", deliveredUnfulfilledLookbackDays));
         return new ArrayList<>(rows);
+    }
+
+    /**
+     * MEDIUM, condition-only — deleted variants Part B (V293): a variant confirmed deleted in Shopify
+     * (catalog.VariantDeletion) with pieces in custody. Their stock can't reach Shopify (its failed claims are
+     * failure_class 'variant_deleted' and raise nothing else); the fix is to move them to the live variant
+     * (POST /variants/{id}/remap). One per variant; clears when no piece in custody is left on it or the mark clears.
+     */
+    private List<Map<String, Object>> detectShopifyVariantDeleted(UUID tid) {
+        return jdbc.queryForList(
+            "SELECT 'shopify_variant_deleted' AS type, 'MEDIUM' AS severity, 'variant' AS subject_type, " +
+            "       v.id AS variant_id, v.sku, p.title AS product_title, v.title AS variant_title, " +
+            "       (SELECT count(*) FROM pieces dp WHERE dp.variant_id = v.id AND dp.tenant_id = v.tenant_id " +
+            "          AND dp.status::text IN " + com.traceability.catalog.VariantDeletion.CUSTODY_STATUSES_SQL + ") AS piece_count, " +
+            "       (SELECT count(*) FROM shopify_inventory_adjustments sia WHERE sia.tenant_id = v.tenant_id " +
+            "          AND sia.variant_id = v.id AND sia.status = 'failed' AND sia.failure_class = 'variant_deleted') AS failed_updates, " +
+            "       v.shopify_deleted_at AS occurred_at, 'shopify_variant_deleted:' || v.id AS subject_key " +
+            "FROM variants v JOIN products p ON p.id = v.product_id AND p.tenant_id = v.tenant_id " +
+            "WHERE v.tenant_id = ? AND " + com.traceability.catalog.VariantDeletion.deletedSql("v") +
+            "  AND " + com.traceability.catalog.VariantDeletion.hasCustodySql("v") + " " +
+            "ORDER BY v.shopify_deleted_at, v.id",
+            tid);
     }
 
     private List<Map<String, Object>> detectShopifyLocationInactive(UUID tid) {
@@ -3284,6 +3325,9 @@ public class ExceptionService {
                     case "needs_review" -> "The return in Shopify doesn't match the request, or was ended in Shopify.";
                     case "out_of_step" -> "An item's arrival was undone after Shopify had already recorded it as returned.";
                     case "refund_voided" -> "This refund was voided in Traced but is still recorded in Shopify — fix it in Shopify.";
+                    case "exchange_fulfil_failed" -> "The exchange item left with the courier, but Traced couldn't mark it fulfilled in Shopify — fulfil it in Shopify.";
+                    case "exchange_undo_failed" -> "The request ended, but Traced couldn't release the exchange item Shopify is holding — cancel it in Shopify.";
+                    case "exchange_hold_failed" -> "Traced couldn't put the exchange item aside in Shopify — check the order in Shopify.";
                     default -> "A step on the Shopify return wasn't confirmed by Shopify.";
                 };
                 String ar = switch (why) {
@@ -3292,6 +3336,9 @@ public class ExceptionService {
                     case "needs_review" -> "المرتجع في شوبيفاي لا يطابق الطلب، أو تم إنهاؤه في شوبيفاي.";
                     case "out_of_step" -> "تم التراجع عن وصول قطعة بعد أن سجّلها شوبيفاي كمرتجعة.";
                     case "refund_voided" -> "تم إلغاء هذا الاسترداد في Traced لكنه ما زال مسجلاً في شوبيفاي — صحّحه في شوبيفاي.";
+                    case "exchange_fulfil_failed" -> "خرجت قطعة الاستبدال مع شركة الشحن، لكن تعذّر على Traced تسجيلها كمُنفّذة في شوبيفاي — نفّذها في شوبيفاي.";
+                    case "exchange_undo_failed" -> "انتهى الطلب، لكن تعذّر على Traced إلغاء حجز قطعة الاستبدال في شوبيفاي — ألغِها في شوبيفاي.";
+                    case "exchange_hold_failed" -> "تعذّر على Traced حجز قطعة الاستبدال في شوبيفاي — راجِع الطلب في شوبيفاي.";
                     default -> "لم يؤكد شوبيفاي خطوة على المرتجع.";
                 };
                 item.put("descriptionEn", "Check the Shopify return for request " + ref + ". " + en
@@ -3328,6 +3375,16 @@ public class ExceptionService {
                     + "قبول وصول Traced إلى " + shop + "؛ تحديثات المخزون تنتظر وتُرسل بعد إعادة الربط.");
                 item.put("suggestedAction", "reconnect_shopify");
                 item.put("actionUrl", "/settings?tab=connections");
+            }
+            case "shopify_variant_deleted" -> {
+                String name = item.get("product_title") + " · " + item.get("variant_title");
+                Object n = item.get("piece_count");
+                item.put("descriptionEn", name + " was deleted in Shopify — " + n + " piece(s) can't sync. "
+                    + "Move them to the live variant.");
+                item.put("descriptionAr", "تم حذف " + name + " في شوبيفاي — " + n + " قطعة لا يمكن مزامنتها. "
+                    + "انقلها إلى النوع الموجود.");
+                item.put("suggestedAction", "remap_variant");
+                item.put("actionUrl", "/inventory?remap=" + item.get("variant_id"));
             }
             case "shopify_location_inactive" -> {
                 boolean deleted = "deleted".equals(item.get("location_state"));

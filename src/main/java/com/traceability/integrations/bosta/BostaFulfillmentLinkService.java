@@ -409,7 +409,14 @@ public class BostaFulfillmentLinkService {
             "FROM exchanges e JOIN merchant_orders o ON o.id = e.outbound_order_id AND o.tenant_id = e.tenant_id " +
             "WHERE e.tenant_id = ? AND e.outbound_order_id = ? AND o.external_id LIKE 'internal:exchange:%'",
             tenantId, shipmentOrderId).stream().findFirst().orElse(null));
-        if (ex == null) return null;
+        if (ex == null) {
+            // R4: a portal / Lookup exchange's replacement named by its request (no exchanges row) — Traced fulfilled
+            // the original's exchange line in Shopify with the replacement's waybill.
+            Boolean named = tx.execute(s -> jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM return_requests rr WHERE rr.tenant_id = ? AND rr.type = 'exchange' " +
+                "  AND rr.replacement_order_id = ? AND rr.order_id = ?)", Boolean.class, tenantId, shipmentOrderId, orderId));
+            return Boolean.TRUE.equals(named) ? "linked via exchange " + shipmentOrderNumber : null;
+        }
         boolean ours = orderId.equals(ex.get("matched_order_id"))
             || (ex.get("matched_order_id") == null && List.of(orderId).equals(tx.execute(s ->
                 OrderReference.resolveTrip(jdbc, tenantId, (String) ex.get("ref"), (String) ex.get("shopify_id")))));

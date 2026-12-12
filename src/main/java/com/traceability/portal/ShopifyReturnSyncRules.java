@@ -147,9 +147,10 @@ public final class ShopifyReturnSyncRules {
      *       / more than is left to refund — "Record it yourself"), resolved ("I recorded it in Shopify"),
      *       needs_review, or a claim out of automatic attempts: those never hold the end forever. Shopify closes a
      *       fully processed return by itself anyway (R3 dev-store fact a), so in practice this shows in the drawer.</li>
-     *   <li>R4 {@code exchange_fo_open}: an exchange fulfillment order of this return is neither fulfilled nor
-     *       undone by a refundCreate CANCEL (from {@code ret}) — Shopify's returnClose does NOT refuse while it is
-     *       held (R0 fact c), so this wait is the only guard.</li>
+     *   <li>R4 {@link ShopifyExchangeHoldRules#BLOCKER_EXCHANGE_FO_OPEN}: a hold row of the request is neither
+     *       fulfilled nor undone (a refundCreate CANCEL) — Shopify's returnClose does NOT refuse while the exchange
+     *       fulfillment order is held (R0 fact c), so this wait is the only guard. Read from Traced's hold rows (Shopify
+     *       auto-closes a fully processed return, so the return's own state can't be the source).</li>
      * </ul>
      */
     static java.util.List<String> endBlockers(ShopifyReturnSyncService.Ctx ctx,
@@ -162,6 +163,15 @@ public final class ShopifyReturnSyncRules {
                                               java.util.List<ShopifyReturnSyncService.Item> items,
                                               com.fasterxml.jackson.databind.JsonNode ret,
                                               java.util.List<RefundClaim> refunds) {
+        return endBlockers(ctx, items, ret, refunds, false);
+    }
+
+    /** {@code exchangeFoOpen}: {@link ShopifyExchangeHoldRules#hasOpenHold} for the request (R4). */
+    static java.util.List<String> endBlockers(ShopifyReturnSyncService.Ctx ctx,
+                                              java.util.List<ShopifyReturnSyncService.Item> items,
+                                              com.fasterxml.jackson.databind.JsonNode ret,
+                                              java.util.List<RefundClaim> refunds,
+                                              boolean exchangeFoOpen) {
         java.util.List<String> out = new java.util.ArrayList<>();
         if (items != null && items.stream().anyMatch(i -> END_PENDING_ITEM.contains(i.itemStatus()))) {
             out.add(BLOCKER_ITEM_PENDING);
@@ -169,6 +179,7 @@ public final class ShopifyReturnSyncRules {
         if (refunds != null && refunds.stream().anyMatch(ShopifyReturnSyncRules::refundInMotion)) {
             out.add(BLOCKER_REFUND_NOT_RECORDED);
         }
+        if (exchangeFoOpen) out.add(ShopifyExchangeHoldRules.BLOCKER_EXCHANGE_FO_OPEN);
         return out;
     }
 

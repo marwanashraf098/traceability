@@ -318,14 +318,17 @@ public class ReturnRequestService {
                 d.put("bostaWaybillToCancel", r.get("bosta_tracking_number"));
             }
         }
-        // Step 5b: live stock of each replacement at render time (VariantStockService).
+        // Step 5b: live stock of each replacement at render time (VariantStockService). R4 fix 1: plus the units this
+        // request holds itself (held from submit) — the same add-back the approve re-check makes, so a held request is
+        // never shown sold out (Approve hidden) for its own commitment.
         if (items.stream().anyMatch(it -> it.get("replacementVariantId") != null)) {
             com.traceability.inventory.VariantStockService stockService = new com.traceability.inventory.VariantStockService(jdbc);
             Map<UUID, com.traceability.inventory.VariantStockService.VariantStock> stock = stockService.computeAll();
+            Map<UUID, Long> own = com.traceability.inventory.VariantStockService.heldByRequest(jdbc, tenantId, id);
             for (Map<String, Object> it : items) {
                 Object rv = it.get("replacementVariantId");
                 if (rv == null) continue;
-                long available = stockService.forVariant(stock, (UUID) rv).available();
+                long available = stockService.forVariant(stock, (UUID) rv).available() + own.getOrDefault((UUID) rv, 0L);
                 it.put("replacementAvailable", available);
                 it.put("replacementInStock", available > 0);
             }
@@ -506,7 +509,14 @@ public class ReturnRequestService {
         if (requestIds != null) for (UUID r : requestIds) if (r != null && !ids.contains(r)) ids.add(r);
         RequestMerge merge = new RequestMerge(jdbc);
         UUID survivor = merge.merge(tenantId, ids, actorUserId);
+        // R4d: the survivor's held return (if it has one) is undone and a fresh return with every merged line is held.
+        com.traceability.portal.ShopifyExchangeHoldService.holdAgain(jdbc, tenantId, survivor, "merge");
         approveExchange(survivor, tenantId, actorUserId);
+        // R4: each merged request's own Shopify return (a held exchange) is undone and ended.
+        for (UUID merged : jdbc.queryForList("SELECT id FROM return_requests WHERE tenant_id = ? AND merged_into_request_id = ?",
+                UUID.class, tenantId, survivor)) {
+            nudgeShopify(tenantId, merged);
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("requestId", survivor.toString());
         out.put("reference", jdbc.queryForObject("SELECT reference FROM return_requests WHERE id = ? AND tenant_id = ?",
@@ -602,7 +612,8 @@ public class ReturnRequestService {
                     + ": the replacement's product is no longer active in Shopify, so it can't be sent.");
             }
         }
-        if (!replacementsInStock(jdbc, replacements)) {
+        com.traceability.portal.ShopifyExchangeHoldService.lockVariants(jdbc, tenantId, replacements);
+        if (!replacementsInStock(jdbc, replacements, tenantId, id)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                 REPLACEMENT_OUT_OF_STOCK + ": the replacement is out of stock.");
         }
@@ -610,6 +621,12 @@ public class ReturnRequestService {
             "UPDATE return_requests SET status = 'approved', decided_at = now(), decided_by = ? " +
             "WHERE id = ? AND tenant_id = ? AND status = 'requested'", actorUserId, id, tenantId);
         requests.event(tenantId, id, "approved", actorUserId, ReturnRequestLifecycle.meta("type", "exchange"));
+        // R4d: approved after Traced released the hold (auto-release) — stock was just re-checked, so the exchange is
+        // held again in Shopify with a fresh return once the released one is ended.
+        if (Boolean.TRUE.equals(jdbc.queryForObject("SELECT shopify_exchange_hold AND shopify_hold_released_at IS NOT NULL " +
+                "FROM return_requests WHERE id = ? AND tenant_id = ?", Boolean.class, id, tenantId))) {
+            com.traceability.portal.ShopifyExchangeHoldService.holdAgain(jdbc, tenantId, id, "approved_after_release");
+        }
         nudgeShopify(tenantId, id);   // S5b: the item coming back becomes a Shopify return (return only, no exchange line)
         // G4b: the replacement order now (internal:exchange:rr:<id>, named by replacement_order_id), booking 'manual'
         // — the merchant books the exchange with their courier; nothing is enqueued.
@@ -632,13 +649,23 @@ public class ReturnRequestService {
      * exactly the old check (available &gt; 0).
      */
     public static boolean replacementsInStock(JdbcTemplate jdbc, List<UUID> replacements) {
+        return replacementsInStock(jdbc, replacements, null, null);
+    }
+
+    /**
+     * R4 — the same check for a request that may already hold its replacements (committed from submit): its own held
+     * units are added back, so a held request is never refused for the stock it holds itself.
+     */
+    public static boolean replacementsInStock(JdbcTemplate jdbc, List<UUID> replacements, UUID tenantId, UUID ownRequestId) {
         if (replacements == null || replacements.isEmpty() || replacements.contains(null)) return false;
+        Map<UUID, Long> own = tenantId == null ? Map.of()
+            : com.traceability.inventory.VariantStockService.heldByRequest(jdbc, tenantId, ownRequestId);
         Map<UUID, Integer> needed = new java.util.LinkedHashMap<>();
         for (UUID r : replacements) needed.merge(r, 1, Integer::sum);
         com.traceability.inventory.VariantStockService stock = new com.traceability.inventory.VariantStockService(jdbc);
         Map<UUID, com.traceability.inventory.VariantStockService.VariantStock> all = stock.computeAll();
         for (Map.Entry<UUID, Integer> e : needed.entrySet()) {
-            if (stock.forVariant(all, e.getKey()).available() < e.getValue()) return false;
+            if (stock.forVariant(all, e.getKey()).available() + own.getOrDefault(e.getKey(), 0L) < e.getValue()) return false;
         }
         return true;
     }
@@ -702,6 +729,7 @@ public class ReturnRequestService {
         // 4d-1: items → not_coming (active false — V108 keeps the two in step).
         requests.releaseAllOnReject(tenantId, id);
         requests.event(tenantId, id, "rejected", actorUserId, ReturnRequestLifecycle.meta("reason", r));
+        nudgeShopify(tenantId, id);   // R4: a held exchange is undone in Shopify (refundCreate CANCEL, then returnCancel)
     }
 
     // ── Step 4d-1: lifecycle actions (owner / manager) ───────────────────────

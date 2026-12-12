@@ -5,10 +5,10 @@
 ## Current state
 
 **Top-bugs fixes on branch `claude/project-thread-kmyvft` (2026-12-11) — NOT merged, NOT deployed, no prod data touched.**
-- `37fbad6` password reset / sign-in with a mixed-case email: V291 makes the two DEFINER hatches
+- `37fbad6` password reset / sign-in with a mixed-case email: V295 (renumbered from V291 on 2026-12-12 — main took V291–V293) makes the two DEFINER hatches
   (`auth_lookup_user`, `verify_and_consume_reset_code`) match the exact (trimmed) email first, else the single active
   user whose lower(email) matches; two such users → no row (never guess). Tests: PasswordResetTest (3 new; fail
-  without V291).
+  without V295).
 - `8a2bdce` MagRina's untracked Bosta waybills: `BostaReferenceParser` reads a `CS<digits>-<order name>[-r<n>]`
   reference (their own system's prefix) as the inner order name; a `-R<n>` suffix keeps today's exchange handling;
   two fitting orders → not linked. Tests: BostaReferenceParserTest p6, ExchangeReferenceShapesTest s10 (fails without
@@ -61,15 +61,69 @@
     Test: BostaActiveForwardLegRelinkTest a14.
   - `29077a7` MigrationSmokeTest / NotTracedBackfillTest count V291 (missed by 37fbad6).
   - Full suite in the cloud container: 6,244 tests, 9 failed — ExchangeBackfillTest and ShopifyNativeReturnsMirrorTest
-    z1 (known), the two V291 counts (fixed in 29077a7), and 5 billing assertions comparing a Java `Instant` with its
+    z1 (known), the two migration counts (fixed in 29077a7), and 5 billing assertions comparing a Java `Instant` with its
     Postgres copy (BillingReceiptsHttpAppUserTest g1, BillingFailedPaymentsHttpAppUserTest p1 / r1,
     BillingRenewalHttpAppUserTest r1 / s2): the Linux JVM clock has nanoseconds, Postgres keeps microseconds — they
     pass on the Mac (microsecond clock); not caused by this branch (no billing file changed). Frontend: 8 failed —
     bazarC1 (known) and 7 pickPlaces / putAwayLists snapshots that bake in a Cairo clock time ("Generated 10:00 AM");
     all 45 pass with `TZ=Africa/Cairo`.
 
-**Billing go-live 10–11 Dec (2026-12-11) — PROD state.**
-- **Deployed:** main `770d8781`, 11 Dec ~01:55 Cairo. Migrations up to V290.
+**Deleted Shopify variants Part B (2026-12-11; V293 — V291 is R4's exchange hold, V292 A4a's purge; branch `feat/deleted-variants-part-b`, PR #21,
+merged to main 2026-12-12 (fast-forward), AWAITING DEPLOY — prod is at V292).** `variants.shopify_deleted_at / _source / _checked_at` (V293; failure_class gains `variant_deleted`).
+`catalog.VariantDeletion` is THE rule: a variant is marked ONLY after a GraphQL `nodes(ids:)` read returns null
+(`ShopifyGateway.missingVariantNodes`, read-only), and cleared when the node comes back. Candidates from products/update
+(variants missing from the payload), products/delete (new topic, TOPICS_VERSION 3), the catalog import, the "product was
+deleted" push errors (`VariantDeletionSweepJob`, :25 UTC, re-check after 24 h) and the one-off backfill
+(`POST /api/v1/ops/variant-deletion/backfill {tenantId?, apply}`, X-Ops-Secret, dry run by default — marks metadata only).
+Hide rule `VariantDeletion.hiddenSql` (deleted AND no piece in custody): /catalog, stock list, receiving / stock-take
+search; bazar setup and portal ExchangeOptions / ExchangeCatalogue never offer a deleted variant at all. Key
+`shopifyDeleted: true` only when set (catalog, stock list, Lookup's variant). 409 `VARIANT_DELETED_IN_SHOPIFY` (EN + AR):
+receiving line + finalize, factory label run create / print, tag labels; transfer / bazar send-out scan, count and
+receipt sends refuse with the same code; scanning existing pieces elsewhere unchanged. Failed definite claims on a marked
+variant → `variant_deleted`: no retry, out of inventory_increment_sync_failed / void_hold_sync_failed; alert
+`shopify_variant_deleted` (MEDIUM, condition-only, one per marked variant with pieces in custody, link
+`/inventory?remap=<id>`). In-app fix: `GET /variants/{id}/remap-candidates` (dry run per twin) and
+`POST /variants/{id}/remap {toVariantId}` (owner / manager) → VariantRemapService, Stock tab badge "Deleted in Shopify" +
+"Move pieces" dialog. **Remap rule changes (approved 2026-12-10):** options compared only when both variants have them
+(Rove); a dead receipt claim APPLIED before the deletion (deletion = LEAST(shopify_deleted_at, first "was deleted"
+refusal)) gets a new claim on the live twin, the applied one stays as history (Burgundy); applied at/after → refused;
+proof of deletion now also accepts the Part B mark. A moving piece's OWN claim that failed only because the variant is gone (`variant_deleted` or "product was
+deleted", either sign) no longer blocks: it is closed `superseded_by_repair`, nothing re-sent — the receipt's +1 per moving
+piece already counts it on the live variant (approved 2026-12-11, "supersede only"); any other open / failed piece claim
+still refuses. Help text for `transfer_stock_not_removed` now matches #19 (write stores: don't edit Shopify by hand). Tests `DeletedVariantsHttpAppUserTest` (14, whole app as app_user,
+revert-checked). Next: deploy, run the backfill dry run per tenant, then hs-sparkle once the merchant CANCELS stock take
+da67ad17 (don't finalize, don't touch it).
+
+**Yearly everywhere + hosted upgrades (2026-12-11; NO migration; merged to main ff204ba3, DEPLOYED 11 Dec 20:40).**
+Live-tested on tenant A: Plus→Pro, 200 EGP on the hosted page, settled by the reconcile path at 20:50 (Kashier sent no
+webhook); renewal date unchanged. Contents:
+- **Yearly everywhere:** the Monthly / Yearly toggle ("2 months free") on every plan picker — Settings › Billing
+  (subscribe + Change plan, already had it), the gate's "Choose a plan" dialog (Free + paid gate; yearly paid gate =
+  yearly only), the Finances locked page (Upgrade on Yearly → `/settings?tab=billing&interval=year#plans`). The gate's
+  plan list carries `amountYearMinor` (FreeGates.plans). Checkout / upgrade send the chosen interval.
+- **Plural copy:** `billingUi.countText` + `settings.billing.count.*` (EN one/other, AR zero/one/two/few/many/other);
+  "1 location", "1 user" everywhere plan limits or store counts are listed (plan cards, fit badges, fit dialog, gate
+  intro / skip / plans dialog / confirm / ack).
+- **Hosted upgrades:** see CLAUDE.md › Billing › S7a "Hosted upgrade". With prod's `KASHIER_SAVE_CARD_ENABLED=false`
+  EVERY immediate upgrade (Plus→Pro/Max, Pro→Max, monthly→yearly same/higher) goes through the hosted page once plan
+  changes are on (`TRACED_BILLING_PLAN_CHANGES_ENABLED=true`, `…_DRY_RUN=false`). A hosted upgrade with save card off
+  leaves the store without a card — renewals still need Phase B (open item 2).
+- **Existing tests updated to the new behaviour (approved 2026-12-11):** frontend billingNoSaveCard u1, financesLocked
+  l4 (Upgrade, no WhatsApp), freeGate c1, paidPlanGate f2 + g3 (plurals); backend BillingNoSaveCardHttpAppUserTest.b5
+  (no card → hosted redirect) and PlanChangeGuardTest.g3 — narrowed: exactly ONE `sessions.createSession(` in
+  BillingPlanChangeService where `sessions` is the BillingKashier seam; `g3_negative_anyOtherCreateSessionStillFails`
+  proves another receiver, a second call, a non-seam `sessions`, another file or payWithToken still fail (revert-check:
+  a raw `client.createSession(` added to the service → g3 red).
+- Revert-checks (frontend, yearlyHostedUpgrade.test.tsx): redirect ignored → h1; hosted copy ignored → h1/h2; gate
+  pays monthly → y2 ×2; no gate hosted dialog → h4; Finances needs a card → y4; no "2 months free" → y1; EN plural
+  reverted → p1; return page kind ignored → h5 ×2; no ?interval → y4. Backend (HostedUpgradeHttpAppUserTest): amount
+  not compared → h7; open-page reuse removed → h4; settleByLookup not routing hosted → h2/h5/h7; never hosted → 8 red;
+  always hosted (card + save card on) → h8; expiry never marked → h5.
+
+**Billing go-live 10–11 Dec (2026-12-11) — PROD state (updated 11 Dec 21:00).**
+- **Deployed:** main `ff204ba3`, 11 Dec 20:40 Cairo. Migrations up to V292 (V291 R4 exchange hold applied 18:21 — its
+  per-tenant switch is off everywhere; V292 A4a admin actions + tenant purge, hatch #20, applied 20:40). Before that:
+  `770d8781`, 11 Dec ~01:55, V290.
 - **Prod `.env` billing switches:** `KASHIER_MODE=live`, `KASHIER_SAVE_CARD_ENABLED=false`,
   `TRACED_BILLING_ENABLED=true`, `TRACED_BILLING_EXEMPT_TENANTS` = 1 tenant (moshpits),
   `TRACED_BILLING_PAID_START_DAY_ENABLED=true`, `TRACED_BILLING_FREE_GATE_ENABLED=true`,
@@ -79,24 +133,37 @@
 - **What shipped for go-live:** live first-checkout fix (V288); no-save-card Phase A; configurable paid start date;
   paid-start-day banner + popup (every page load); billing exemption list; Free plan gate + 3-method keep picker +
   Shopify drop at hide_at; busy-location auto-resolve at confirm (every keep step); paid plan gate for too-small plans
-  + fit badges + ops keep-required; Finances / Bazar POS lock on Free / Plus; plan limit enforcement on.
-- **Paying stores as of 11 Dec 02:00:** SXTEEN (Plus), Nuvira (Pro), MAVIS (Plus, over its users / locations limits,
-  NOT marked keep-required — decision pending).
+  + fit badges + ops keep-required; Finances / Bazar POS lock on Free / Plus; plan limit enforcement on. Then (11 Dec
+  20:40): Monthly / Yearly toggle in every plan picker, singular / plural limit copy (EN + AR), upgrades without a saved
+  card via Kashier's hosted page for the prorated difference (immediate upgrades are live — plan changes on, not dry
+  run).
+- **Paying stores as of 11 Dec 21:00 (8 stores, 9,892 EGP / month):** Plus — SXTEEN, MAVIS (over its users /
+  locations limits, NOT marked keep-required — decision pending), Soccer Corner, Allura, Tirenti (paid 11 Dec 15:06);
+  Pro — Nuvira, Allshades; Max — Storm Denim.
 - **Open items, in priority order:**
   1. Kashier to enable save card / tokenization → flip `KASHIER_SAVE_CARD_ENABLED=true` and verify upgrades, Change
      card and renewals.
   2. Phase B (no-card renewal → past_due + Pay now, grace, wording) BEFORE 10 Jan 2027, unless (1) lands first.
-  3. Upgrades via a hosted payment page for the difference, if Kashier is slow.
-  4. Owner notification when a gate opens (email / WhatsApp at open, reminders on day 3 and day 6).
-  5. MAVIS keep-required decision.
-  6. Owner picks the kept location.
-  7. Trial paid-early option (b).
-  8. Card update while gated.
-  9. Deleted-draft-bazar transfer link 404 (`TransferService.java:2398`, `:2418`).
-  10. Entitlement notice emails (off — Resend volume).
-  11. Mode-blind first-attempt rule.
-  12. Flaky tests seen under load: PackScanFetchAfterCommitTest, BazarSellByProductTest, BazarBringBackByCountTest,
-      BostaPollJobTest.p6, bazarC1, printJobs.
+  3. ~~Upgrades via a hosted payment page for the difference~~ — DONE, live 11 Dec 20:40.
+  4. Return page checks Kashier at once on return (`/billing/return`): today a first payment / upgrade shows only
+     after the webhook or the reconcile sweep (live 11 Dec: no webhook, settled ~10 min later by the reconcile path);
+     settle the attempt's session from the return page's poll so it shows within seconds.
+  5. "Add a card" bar for existing payers once save card is on (every store that paid with save card off — first
+     payments and hosted upgrades — has no card; renewals need one or Phase B).
+  6. Flyway `lock_timeout` (none set, `application.yml` flyway block): an ALTER on a hot table (tenants,
+     return_requests) waiting behind a long transaction queues every reader behind it. Set a session lock_timeout for
+     migrations (+ retry) and say so in the deploy runbook.
+  7. Owner notification when a gate opens (email / WhatsApp at open, reminders on day 3 and day 6).
+  8. MAVIS keep-required decision.
+  9. Owner picks the kept location.
+  10. Trial paid-early option (b).
+  11. Card update while gated.
+  12. Deleted-draft-bazar transfer link 404 (`TransferService.java:2398`, `:2418`).
+  13. Entitlement notice emails (off — Resend volume).
+  14. Mode-blind first-attempt rule.
+  15. Flaky tests seen under load: PackScanFetchAfterCommitTest, BazarSellByProductTest, BazarBringBackByCountTest,
+      BostaPollJobTest.p6, bazarC1, printJobs, MainReconcileSweepTest (context load after 29 min, 11 Dec full run on
+      ff204ba3 — green alone), frontend fulfillmentActivationCard (green alone).
 - **Watch dates:** 17 Dec — first hide_at Shopify drops (tenant A test at 17 Dec 17:00); 10 Jan 2027 — first live
   renewals; Dec 2027 — Kashier key expiry.
 - Ops procedures: `docs/runbooks/billing-ops.md`.
@@ -349,6 +416,10 @@ failed "…because the product was deleted" (failed never_sent, 5 attempts, no r
 merges, and **Part B (deleted variants) moves to V289 or higher**. Rule: check the newest migration on main (and prod)
 right before renaming.
 
+**Super admin A4a — DEPLOYED 2026-12-11 ~22:30 Cairo (prod V292), prod rehearsal PASSED (2026-12-08 → 12-11; branch `admin-a4a` merged and removed).** Report: `REPORT-A4A.md`; rollout: `docs/runbooks/admin-a4a-rollout.md`. Migration moved V287 → **V292** (main took V287–V291: V290 paid plan gate, V291 R4 exchange hold; prod at V290 on 2026-12-11). c2's `variants_shopify_deleted` (V291 in its worktree) must renumber to V293+. Decisions D1–D8 approved 2026-12-08, all built (table in the report). Action framework: `admin_action_runs` + code-registered kinds `sign_out` / `purge`; dry run → passkey step-up (checked in Java AND in hatch #20 against `admin_sessions.step_up_at` + the new `step_up_credential_id`) + typed name → executed at once; the hatch refuses a changed dry-run hash, a confirmation > 10 min old, a wrong tenant / kind, an unconfirmed / executed run. Purge = one transaction (backup → delete in frozen order → zero-row proof). V289's four keep / free-gate tables and V291's `shopify_exchange_holds` were added to `admin_purge_tables()`. **D7 rehearsal** (23 Oct prod dump, largest tenant Femine 86,850 rows): 21.4 s locally (fsync off), 147 MB backup → row limit 150,000, statement_timeout 600 s. Tests: AdminPurgeHatchTest h1–h11, AdminActionsHttpAppUserTest a1–a9, frontend actions.test.tsx (6); 18 revert checks all red as expected. Approved test edits: MigrationSmokeTest 291, NotTracedBackfillTest 236, RecurringJobZonesTest.z1 (+tenant-purge-backup-cleanup), AdminSchemaTest.s4 (+step_up_credential_id), adminApp.test.tsx (Soon 2). Targeted backend (49) + admin frontend (50) green after the final rebase; Full suites after the deploy (origin/main 996b38e9): backend 6283, red only ExchangeBackfillTest + ShopifyNativeReturnsMirrorTest.z1 (allowed), inventory.ReturnUnitLinkTest (infra: its container failed to connect, green alone 11/11) and FlexibleLabelingRolloutTest n1/n2 (signup 404 under load, green alone 2/2 — flake to watch, ClickUp 123ru7v4qwx); frontend 2901/2901. **Miss:** `BazarSellersTest`'s DEFINER-function list didn't name hatch #20 — fixed on main in 996b38e9; it slipped through because A4a merged before the full suite ran — **the full suite stays mandatory before every merge.** **Prod checks (Marawan, after deploy):** V292 OK; preview / execute SECURITY DEFINER, owner postgres, search_path fixed, EXECUTE traced_admin only; helpers not definer; 19 definer functions; `ops_backup.tenant_purge_rows` unreachable by app_user / traced_admin / anon; admin_action_runs + trial-claim tables RLS + FORCE. **Prod rehearsal PASSED** (throwaway tenant 5a7158ff-dc8f-4302-915c-069678be7eb2): sign_out 23:09 (1 user), purge 23:41 after the 30-min wait, done in 3.0 s; 11 rows deleted across 10 tables = 11 backup rows; the billing_events row deleted (D2 path works); sweep of every public tenant_id table → 0 rows (only admin_action_runs kept, by design); audit find / draft / confirm / done for both runs.
+
+**Super admin A4a — Step 0 (2026-12-08; DIAGNOSIS ONLY, no code / migration / commit; branch `admin-a4a`, worktree `~/Documents/traceability-admin-a4a`).** Report: `REPORT-A4A-STEP0.md`. Next free migration V287. No purge path exists in the app; past purges (10-02, Jumi 10-10, Dolt 10-23) were psql kits as postgres (kits in `~/Documents/traced-backups/`, 73-table lists — now 135 tenant_id tables, so the old kits would stop at their coverage check). Blockers found: `billing_events` trigger refuses DELETE even for the owner (every tenant gets ledger rows after 10 Dec); `billing_trial_claims` FK can't outlive its tenant; receipts are gap-free money records; 268 unindexed FK columns make parent deletes scan child tables per row (size cap from a rehearsal). Proposed hatch #20 (`admin_purge_preview` + `admin_purge_execute`, traced_admin only, one transaction, backup to `ops_backup.tenant_purge_rows`). Waiting on decisions D1–D8 before any code.
+
 R1 merged 2026-12-07 (513e482d), quiet release: SHOPIFY_NEW_SCOPES_NOTICE stays off until R3/R4 ship. Release order: `shopify app deploy --version traced-27` FIRST, then the server deploy straight after (main now carries the new scopes in application.yml — a server deploy before traced-27 asks Shopify for scopes the live app version lacks).
 
 Released 2026-12-07: traced-27 live in Shopify, server deployed from 4fc52a1b, SHOPIFY_NEW_SCOPES_NOTICE=false on prod. Test store marwan-nnrumxdy approved (write_orders + write_merchant_managed_fulfillment_orders granted). Turn the notice on when R3/R4 ship. Next: R3 Step 0.
@@ -437,6 +508,24 @@ Main / PastDue / Trial / Scheduled / Mobile / PaymentMethod / Shell / Bars bar 2
   "Card check stuck"; a card check is never a charge in tiles / MRR / failed counts (approved 2026-12-07).
 - Flake (2nd sighting, accepted 2026-12-07): frontend `printJobs.test.tsx` "progress 'Preparing waybills… 98 of
   245'" — fails under the full run, green alone.
+**Returns → Shopify R4 — Traced exchanges held in Shopify (2026-12-09; V291 — renumbered V287 → V290 on 2026-12-10, V290 → V291 on 2026-12-11; branch `r4-shopify-exchange`, MERGED to main 2026-12-11, NOT deployed).** Commits: a5ad8c38 R4a (schema + safety rules, no writes), 3516c9b5 R4b–R4e (one commit — the slices share the sync / hold service, rules and drawer files; splitting by hunk was not safe), then leak-registry + docs. Everything behind `tenants.shopify_exchange_hold_enabled` (default OFF) AND write_returns + write_orders + write_merchant_managed_fulfillment_orders; off = today (goldens g1/g2/l2). See CLAUDE.md "Returns → Shopify R4".
+- Tests: ShopifyExchangeHoldHttpAppUserTest 15/15 as app_user (submit → held → dispatch → fulfilled, each end → undone, auto-release + re-approve fresh cycle, keep-held setting, merge, Lookup held + fulfil at create, Lookup switch-off golden, warnings, ambiguous fulfil never re-sent), wire / guard (g1–g6) / safety-rules / end-blocker tests, frontend drawer x1–x9 + settings s1–s6, browser EN/LTR + AR/RTL (Chromium + WebKit). All 7 revert checks red (5a skip, foreign hold release, undo with transactions, close while FO held, re-send after an unclear fulfil, reconcile term, ingest qty 0).
+- Full backend 6135: red only ExchangeBackfillTest + z1 (known); BazarSetupTest (DB read timeout), PortalOnDemandLookupTest.e1 green alone; leak registries gained `PUT /tenant/shopify-returns-sync/exchange-hold` (SKIP R_CONFIG). Frontend 2818 (analyticsSummary r2 flake, green alone), browser 516 (phoneHeaderPlacement flake, green alone), tsc + vite build clean.
+- Decided in the build (review): a released request that is approved with the replacement out of stock gets today's 409 REPLACEMENT_OUT_OF_STOCK (drawer note explains); a fresh cycle waits until the old return is fully ended and retires its actions (`action = 'retired'`); the exchange-hold switch needs the S5 sync switch on; stale_balance amount = the undone line's exchange price; a hold dropped after a Step 5a skip reopens it as 'failed' (owed −1, CRITICAL alert).
+- **R4 + fix 1 deployed 2026-12-11/12 (V291).** Switch ON for tenant marwan only (Settings → Returns portal), every other tenant OFF.
+  Live check on marwan-nnrumxdy:
+  (1) happy path RR-K7S3L7 / #1041: held at Traced Main 12s after submit, price matched, approve OK, fulfilled with tracking 9128392189123, Step 5a skipped (shopify_exchange_line) so Shopify's fulfilment was the only −1, returned item processed, return closed, request exchanged, 50.00 due as expected;
+  (2) reject RR-7F8SCG / #1042: hold undone 35s after held, return cancelled; known stale balance shown on the paid order.
+  Still to test: merge / approve together, auto-release (set 1 day), Lookup exchange.
+  Follow-ups: the 'Create returns in Shopify' settings text still says Traced never refunds in Shopify (outdated since R3); old test orders leave Oxygen/Hidden at −1 available on marwan; branches with clashing migrations (admin-a4a V287, feat/deleted-variants-part-b V291, claude/project-thread-kmyvft V291) must renumber to V292+ before merge.
+- **R4 fix 1 merged 2026-12-12 (89a02c45): exchange line uses variantId; GraphQL validation errors are definite failures; drawer/list count the request's own held unit. Deploy, then Try again on RR-R23WAQ.**
+- **R4 fix 1 (2026-12-11, branch `r4-fix-1`, merged 2026-12-12, NOT deployed) — live check on tenant marwan failed.** (1) `ExchangeLineItem.variant { id }` does not exist in Admin API 2026-04 (only scalar `variantId`): it was selected in `RETURN_CREATE_EXCHANGE` (the submit-time returnCreate) and `EXCHANGE_STATE_QUERY` (read-back) → Shopify answered `undefinedField` with no data, nothing ran (RR-R23WAQ / RR-AKNERD: no return on #1041). Fixed + every returns / R4 document now validated against the 2026-04 schema (`ShopifyR4GraphQLSchemaTest`, fixture `src/test/resources/shopify/admin-2026-04-schema.json.gz`, test-only validator `ShopifyAdminSchema`). (2) A no-data answer whose errors are ALL GraphQL validation codes is now DEFINITE (retryable), never failed_ambiguous. (3) "Out of stock" on RR-R23WAQ: the approve re-check was right; the drawer's `replacementInStock` and the Returns list's `choose_replacement` ignored the request's OWN from-submit hold (d83eae7c: 1 at Main, held by RR-R23WAQ itself → 0). Both now add the request's own units back (`VariantStockService.heldByRequest(s)`); test `ShopifyExchangeHoldOwnStockHttpAppUserTest`. RR-AKNERD's commitment was released on reject (status not in HOLD_COMMITTED_SQL). Approved test edits: the fakes in ShopifyExchangeHoldHttpAppUserTest (2 lines) and ShopifyExchangeHoldWireTest.w1 now use `variantId`. **After deploy:** RR-R23WAQ — owner presses "Try again" in the drawer (failed_ambiguous → fresh cycle); RR-AKNERD — nothing to do (rejected, nothing in Shopify).
+- **R4 merged 2026-12-11 (952f4b36), migration V291. Per-tenant switch OFF everywhere. Deploy not before 12 Dec; then switch on for tenant marwan only and run the live check.**
+- Merge run (rebased on 0a11b418): full backend 6260 — red only ExchangeBackfillTest + ShopifyNativeReturnsMirrorTest.z1 (known); frontend 2880/2880, browser 515 + 1 skipped (only the known TourCard unhandled errors), tsc + vite build clean.
+- Migration numbers still to renumber elsewhere: admin-a4a's UNCOMMITTED `V287__admin_a4a_actions_purge.sql`; `feat/deleted-variants-part-b`'s `V291__variants_shopify_deleted.sql` and `claude/project-thread-kmyvft`'s `V291__auth_email_case_insensitive.sql` (both pushed, not merged) — V291 is now R4's.
+
+R4 Step 0 (2026-12-08, diagnosis only, no code / commit): dev-store run on marwan-nnrumxdy #1037–#1040 (tag R4-TEST, closed). Facts: fulfil fails cleanly while ANY hold is on ("unfulfillable status= on_hold"); our app releases AWAITING_PAYMENT; fulfil with tracking (Bosta) works, notifyCustomer false; Shopify auto-closes the return once the returned line is processed; appliedDiscount (amount) lands exactly on the exchange line; restockingFee is percent-only (0.01 drift); a cancelled return's returnShippingFee stays in the order total; refundCreate now REQUIRES @idempotent; CANCEL undo works after returnCancel too; paid order after undo keeps a stale outstanding (1414.90 vs total 714.95); FO move to Main works at 0 available (available goes negative). Side effects: Main on_hand Electric 1→0, Hidden −1, Hydrogen −1 (no write_inventory on the test app). Next migration V287. Notes + call log: ~/Documents/traceability-notes/r4/.
+
 R3 deployed 2026-12-08 (V286) and live-checked on marwan-nnrumxdy #1036 (RR-8AX38W): 1015.00 recorded in Shopify, order Partially refunded (10.00 kept), no 'refund owed' banner, return closed.
 Test orders #1031–#1035 tagged R3-TEST are archived on marwan-nnrumxdy.
 
@@ -723,7 +812,11 @@ V282, V283; MERGED + DEPLOYED 2026-12-06 ~01:52 Cairo, main a04a9bd3). ClickUp 1
   - Founder alert e-mail retries have no backoff when the Resend daily quota is exhausted (retried every 2 min).
   - DemoReseedJob failed once in the last 24 h (seen via hatch #19) — investigate.
   - Merchant-side "needs attention" queries are the heaviest in the DB (mean 0.5–0.9 s, peaks ~2 min) — separate task.
-  - **A5b** (subscription money actions — refund / comp / cancel from the panel, two-founder approval) waits for A4a.
+  - **A5b next** — subscription money actions (refund / comp / cancel, two-founder approval) through the A4a action
+    framework (A4a is deployed).
+  - **A4b** — the remaining admin actions, then retire `/api/v1/ops/*`.
+  - FK indexes for faster purges — ClickUp 123ru7v4fkc.
+  - FlexibleLabelingRolloutTest n1/n2 — flake to watch (signup 404 under load), ClickUp 123ru7v4qwx.
   - Kashier webhooks with a bad signature aren't recorded anywhere (one log line only) — billing session's to decide.
   - Frontend printJobs test — flake, 2 sightings during A5a (green on rerun); add to the CLAUDE.md list if it shows again.
 - **Founder alert delivery (2026-12-06):** a notice stays pending in `admin_alert_state` (`pending_notice`,
@@ -2301,8 +2394,8 @@ corrections entry above (tracked-line definition, cancelled clears the old alert
   classes green incl. goldens (G2/G3/G4a/G4b). **4 existing tests need edits (awaiting approval):** RlsCoverageTest,
   PortalOrderLeakTest, ShadowOrderLeakTest (register the new endpoint), UnpackOrderTest.u9 (pins the old alert's unpack
   link on a matching packed order). Full suite NOT run (Marawan: wait for his go).
-- **Soccer Corner:** tenant 9f7a8481-6f33-40bb-813e-f24737c608b7 still exists on prod with ~90 orders (said purged
-  2026-11-23) — separate investigation, untouched.
+- **Soccer Corner:** WAS purged 2026-11-23. Tenant 9f7a8481-6f33-40bb-813e-f24737c608b7 is a fresh re-signup created
+  2026-11-23 10:53, after the purge (active, ~90 orders). Nothing to investigate (corrected 2026-12-08).
 
 **Shopify edit on a packed order → "repack needed" (ClickUp 123ru7v2cc2) — STEP 0 DIAGNOSIS ONLY (2026-12-01; no code,
 no migration, no commit).** The alert path already exists (FR-3.6 / V27): orders/updated → `ShopifyWebhookProcessorJob

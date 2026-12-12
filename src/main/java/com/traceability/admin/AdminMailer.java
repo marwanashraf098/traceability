@@ -71,6 +71,19 @@ public class AdminMailer {
         email.send(to, "[Traced alert] " + subject, body.toString());
     }
 
+    /**
+     * A4a: one action notice to ONE founder, synchronously — throws when the gateway does, so the caller records the
+     * founder only after this returned. Lines are kind, status, ids, counts and codes — never a merchant's contact,
+     * a customer's data or a database message.
+     */
+    public void sendActionNow(String to, String subject, List<String> lines) {
+        StringBuilder body = new StringBuilder("<p>Traced admin action.</p><ul>");
+        for (String l : lines) body.append("<li>").append(HtmlUtils.htmlEscape(l)).append("</li>");
+        body.append("</ul><p>Time: ").append(WHEN.format(ZonedDateTime.now()))
+            .append("</p><p>Details: admin panel → Actions.</p>");
+        email.send(to, "[Traced admin] " + subject, body.toString());
+    }
+
     private void send(String fullSubject, List<String> to, String intro, List<String> lines, String outro) {
         StringBuilder body = new StringBuilder(intro).append("<ul>");
         for (String l : lines) body.append("<li>").append(HtmlUtils.htmlEscape(l)).append("</li>");

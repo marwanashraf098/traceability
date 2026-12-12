@@ -357,7 +357,7 @@ describe('owner steps', () => {
     expect(within(step).getByTestId('free-gate-aside')).toHaveTextContent('2 users signed out')
     expect(within(step).getByTestId('free-gate-aside')).toHaveTextContent('30 pieces held')
     expect(within(step).getByTestId('free-gate-plan-pro')).toHaveTextContent('Recommended')
-    expect(within(step).getByTestId('free-gate-plan-plus')).toHaveTextContent('Would still remove: 1 users')
+    expect(within(step).getByTestId('free-gate-plan-plus')).toHaveTextContent('Would still remove: 1 user')
     expect(within(step).getByTestId('free-gate-ack')).toHaveTextContent(
       'I understand 30 pieces will be held and my Shopify stock goes down by 30 on 17 December 2026, and 2 users will be signed out.')
     const btn = screen.getByRole('button', { name: 'Confirm and continue' })

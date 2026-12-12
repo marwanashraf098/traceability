@@ -1,4 +1,4 @@
--- V291 — Sign-in and password reset find an account whatever the letter case of its email.
+-- V295 — Sign-in and password reset find an account whatever the letter case of its email.
 --
 -- Bug (ClickUp 123ru7v2j7r, 2026-12): users.email is stored exactly as typed at signup / invite
 -- (never lowercased). auth_lookup_user (V1) and verify_and_consume_reset_code (V86) matched it
@@ -64,7 +64,7 @@ DECLARE
     v_attempts   integer;
     v_matches    integer;
 BEGIN
-    -- Same rule as auth_lookup_user (V291): exact first, else a single case-insensitive match.
+    -- Same rule as auth_lookup_user (V295): exact first, else a single case-insensitive match.
     SELECT u.id, u.tenant_id INTO v_user_id, v_tenant_id
     FROM users u
     WHERE u.email = v_email AND u.active = true;

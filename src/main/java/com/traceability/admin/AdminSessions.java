@@ -42,10 +42,11 @@ public class AdminSessions {
         };
         db.jdbc().update("""
                 INSERT INTO admin_sessions (token_hash, admin_user_id, stage, absolute_expires_at, step_up_at, ip,
-                                            user_agent, credential_id)
-                VALUES (?, ?, ?, now() + make_interval(secs => ?), CASE WHEN ? THEN now() END, ?, ?, ?)""",
+                                            user_agent, credential_id, step_up_credential_id)
+                VALUES (?, ?, ?, now() + make_interval(secs => ?), CASE WHEN ? THEN now() END, ?, ?, ?,
+                        CASE WHEN ? THEN ?::bytea END)""",
                 hash(token), adminUserId, stage.db(), ttl.toSeconds(), steppedUp, ip,
-                AdminAudit.clip(userAgent), credentialId);
+                AdminAudit.clip(userAgent), credentialId, steppedUp, credentialId);
         return token;
     }
 
@@ -100,9 +101,18 @@ public class AdminSessions {
                 stage.db(), sessionId);
     }
 
-    public void markSteppedUp(UUID sessionId) {
-        db.jdbc().update("UPDATE admin_sessions SET step_up_at = now() WHERE id = ? AND revoked_at IS NULL",
-                sessionId);
+    /** Records a fresh step-up and WHICH passkey made it (A4a: the action hatch checks both against the run). */
+    public void markSteppedUp(UUID sessionId, byte[] credentialId) {
+        db.jdbc().update("UPDATE admin_sessions SET step_up_at = now(), step_up_credential_id = ? "
+                + "WHERE id = ? AND revoked_at IS NULL", credentialId, sessionId);
+    }
+
+    /** The passkey of the session's latest step-up (null when none). */
+    public byte[] stepUpCredential(UUID sessionId) {
+        java.util.List<byte[]> r = db.jdbc().query(
+                "SELECT step_up_credential_id FROM admin_sessions WHERE id = ? AND revoked_at IS NULL",
+                (rs, i) -> rs.getBytes(1), sessionId);
+        return r.isEmpty() ? null : r.get(0);
     }
 
     /** Stores the WebAuthn ceremony in progress (replacing any earlier one). */

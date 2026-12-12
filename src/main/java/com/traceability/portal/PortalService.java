@@ -1155,6 +1155,15 @@ public class PortalService {
                 : cipher().encrypt(tenantId, requestId, refund.toJson(refundMapper)),
             refund == null ? null : refund.hint(),
             sameItem ? ReplacementRule.KIND_REPLACEMENT : ReplacementRule.KIND_SWAP);
+        // R4 (V287): a held exchange — its return + exchange line are created in Shopify now and the replacement is put
+        // aside at the Traced Main location; Traced counts it as committed from this moment. Switch off / store
+        // without the three write scopes / tenant not listed → not held (exactly as before R4).
+        boolean held = replacement != null && shopifyReturnSync != null
+            && ShopifyExchangeHoldService.decide(jdbc, tenantId, orderId, shopifyReturnSync.listed(tenantId));
+        if (held) {
+            jdbc.update("UPDATE return_requests SET shopify_exchange_hold = true WHERE id = ? AND tenant_id = ?",
+                requestId, tenantId);
+        }
         // P3: a line's photos attach to the request + the line's FIRST item row.
         Map<SubmitLine, UUID> firstItem = new IdentityHashMap<>();
         List<String> itemIds = new ArrayList<>();
@@ -1205,7 +1214,7 @@ public class PortalService {
                 "SELECT portal_pickup_booking FROM tenants WHERE id = ?", Boolean.class, tenantId))) {
             body.put("_bookRequestId", requestId);   // internal — removed before the response
         }
-        if (autoApprove) body.put("_syncRequestId", requestId);   // internal — removed before the response
+        if (autoApprove || held) body.put("_syncRequestId", requestId);   // internal — removed before the response
         return body;
     }
 
@@ -1324,6 +1333,8 @@ public class PortalService {
         }
         // A defect replacement and a swap never share one request (exchange_kind is the request's).
         if (sameItems != 0 && sameItems != replacements.size()) throw new InvalidSubmission("EXCHANGE_MIXED_KINDS");
+        // R4: first come, first served on the last unit — the stock decision is serialised per replacement variant.
+        ShopifyExchangeHoldService.lockVariants(jdbc, tenantId, replacements);
         if (!ReturnRequestService.replacementsInStock(jdbc, replacements)) throw new InvalidSubmission("REPLACEMENT_OUT_OF_STOCK");
         return replacements;
     }
@@ -1482,7 +1493,7 @@ public class PortalService {
         List<UUID> allReplacements = new ArrayList<>();
         for (Map<String, Object> e : existing) allReplacements.add((UUID) e.get("replacement_variant_id"));
         allReplacements.addAll(newReplacements);
-        if (!ReturnRequestService.replacementsInStock(jdbc, allReplacements)) throw new InvalidSubmission("REPLACEMENT_OUT_OF_STOCK");
+        if (!ReturnRequestService.replacementsInStock(jdbc, allReplacements, tenantId, requestId)) throw new InvalidSubmission("REPLACEMENT_OUT_OF_STOCK");
 
         List<Object[]> items = bindItems(tenantId, orderId, req.lines());
         Map<SubmitLine, UUID> replacementOf = new IdentityHashMap<>();
@@ -1542,6 +1553,11 @@ public class PortalService {
         body.put("reference", reference);
         body.put("status", "requested");
         body.put("itemsCount", itemIds.size());
+        // R4d: a held exchange's Shopify return no longer matches its lines — it is undone and a fresh return with
+        // every line is held again (after this transaction commits).
+        if (ShopifyExchangeHoldService.holdAgain(jdbc, tenantId, requestId, "add_item") && shopifyReturnSync != null) {
+            shopifyReturnSync.nudge(tenantId, requestId);
+        }
         return body;
     }
 

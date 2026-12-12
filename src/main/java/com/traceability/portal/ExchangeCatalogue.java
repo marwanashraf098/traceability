@@ -41,6 +41,7 @@ public class ExchangeCatalogue {
             "       v.raw::text AS raw " +
             "FROM products p JOIN variants v ON v.product_id = p.id AND v.tenant_id = p.tenant_id " +
             "WHERE p.tenant_id = ? AND p.status = 'active' AND v.price IS NOT NULL " +
+            "  AND NOT " + com.traceability.catalog.VariantDeletion.deletedSql("v") + " " +
             "  AND p.id <> (SELECT o.product_id FROM variants o WHERE o.id = ? AND o.tenant_id = ?) " +
             "  AND (?::text IS NULL OR p.title ILIKE ?) " +
             "ORDER BY p.title, p.id, v.title, v.id",

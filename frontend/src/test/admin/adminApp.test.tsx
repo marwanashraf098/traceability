@@ -76,11 +76,12 @@ describe('admin app', () => {
     for (const label of ['Search', 'Merchants', 'Health', 'Stock sync', 'Actions', 'Approvals', 'Support', 'Subscriptions']) {
       expect(nav).toHaveTextContent(label)
     }
-    expect(screen.getAllByText('Soon')).toHaveLength(3)
+    expect(screen.getAllByText('Soon')).toHaveLength(2)
     expect(within(screen.getByRole('link', { name: /Subscriptions/ })).queryByText('Soon')).not.toBeInTheDocument()
     expect(await screen.findByText('Signed in')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('link', { name: /Actions/ }))
-    expect(screen.getByRole('heading', { name: 'Actions is coming soon' })).toBeInTheDocument()
+    expect(within(screen.getByRole('link', { name: /Actions/ })).queryByText('Soon')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('link', { name: /Approvals/ }))
+    expect(screen.getByRole('heading', { name: 'Approvals is coming soon' })).toBeInTheDocument()
   })
 
   test('Security lists passkeys and sessions; remove is off at two passkeys; revoke calls the API', async () => {

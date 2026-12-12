@@ -39,6 +39,7 @@ h2 { font-size: 1rem; }
 .adm-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .adm-btn-primary { background: var(--adm-accent); border-color: var(--adm-accent); color: var(--adm-accent-ink); }
 .adm-btn-danger { color: var(--adm-danger); }
+.adm-btn-destroy { background: var(--adm-danger); border-color: var(--adm-danger); color: #fff; }
 
 .adm-shell { display: grid; grid-template-columns: 14rem 1fr; min-height: 100vh; }
 .adm-nav { background: var(--adm-nav); color: var(--adm-nav-ink); padding: 1.25rem 0.75rem; }

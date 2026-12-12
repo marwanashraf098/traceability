@@ -14,6 +14,7 @@ import VariantDrawer from './VariantDrawer'
 import { useCapabilities } from '../../capabilities'
 import PlaceFilterSelect, { NO_PLACE } from '../places/PlaceFilterSelect'
 import WhereIsItDrawer from '../places/WhereIsItDrawer'
+import RemapVariantDialog from './RemapVariantDialog'
 
 const SYNC_TONE: Record<ShopifySyncStatus, 'success' | 'warning' | 'critical' | 'neutral'> = {
   synced:  'success',
@@ -66,6 +67,11 @@ export default function StockTab() {
   const { places } = useCapabilities()
   const [placeId, setPlaceId] = useState('')
   const [whereVariant, setWhereVariant] = useState<{ id: string; title: string } | null>(null)
+  // Deleted variants Part B: the "Move pieces" dialog — also opened by the alert's link (?remap=<variantId>).
+  const [remapTarget, setRemapTarget] = useState<{ id: string; title: string } | null>(() => {
+    const id = searchParams.get('remap')
+    return id ? { id, title: '' } : null
+  })
   useEffect(() => { setPlaceId('') }, [locationId])
 
   const [items, setItems] = useState<InventoryStockProduct[]>([])
@@ -260,6 +266,16 @@ export default function StockTab() {
                           <td className="tbl-cell ps-[52px] text-muted">
                             {variant.title}
                             {variant.sku && <span className="text-caption font-mono ms-1.5">· {variant.sku}</span>}
+                            {variant.shopifyDeleted && (
+                              <>
+                                <Badge tone="critical" label={t('inventory.deletedVariant.badge')} className="ms-1.5" />
+                                <button type="button" data-testid={`remap-${variant.id}`}
+                                  className="ms-3 text-caption font-semibold text-trace-blue hover:underline"
+                                  onClick={e => { e.stopPropagation(); setRemapTarget({ id: variant.id, title: `${product.title} — ${variant.title}` }) }}>
+                                  {t('inventory.deletedVariant.move')}
+                                </button>
+                              </>
+                            )}
                             {places && (
                               <button type="button" data-testid={`where-is-it-${variant.id}`}
                                 className="ms-3 text-caption font-semibold text-trace-blue hover:underline"
@@ -307,6 +323,10 @@ export default function StockTab() {
       )}
 
       <VariantDrawer variant={drawerVariant} onClose={() => setDrawerVariant(null)} />
+      {remapTarget && (
+        <RemapVariantDialog variantId={remapTarget.id} name={remapTarget.title}
+          onClose={() => setRemapTarget(null)} onDone={() => load.current(true)} />
+      )}
       {whereVariant && <WhereIsItDrawer variantId={whereVariant.id} title={whereVariant.title} onClose={() => setWhereVariant(null)} />}
     </div>
   )

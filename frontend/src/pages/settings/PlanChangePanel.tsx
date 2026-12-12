@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CalendarClock } from 'lucide-react'
 import { BillingPlan, PlanChangeQuote, PlanChangeStatus, ServerMessageError, cancelSubscription, getPlanChangeQuote,
-  schedulePlanChange, undoScheduledChange, upgradePlan } from '../../api'
+  isKashierPaymentUrl, schedulePlanChange, undoScheduledChange, upgradePlan } from '../../api'
 import { Button, Modal } from '../../components/ui'
-import { BillingError, FitConfirmDialog, IntervalToggle, PAID, PlanCard, SUPPORT_PHONE, StoreCounts, cairoDate, egp,
+import { BillingError, FitConfirmDialog, IntervalToggle, hostedUpgradeText, requestedInterval, PAID, PlanCard, SUPPORT_PHONE, StoreCounts, cairoDate, egp,
   planMisses, smallestFitting } from './billingUi'
 
 // Kashier S7a — plan changes for an ACTIVE paid subscription (owner only; shown only while the server's plan-change
@@ -63,6 +63,13 @@ export function usePlanChange({ status, currentPlan, currentInterval, onChanged 
     try {
       if (quote.kind === 'upgrade') {
         const r = await upgradePlan(planCode, iv, quote.chargeMinor)
+        if (r.status === 'redirect') {
+          // No usable saved card (2026-12-11): the difference is paid on Kashier's hosted page. The plan switches only
+          // once Kashier confirms — /billing/return polls for it.
+          if (!r.redirectUrl || !isKashierPaymentUrl(r.redirectUrl)) throw new Error('bad_redirect')
+          window.location.assign(r.redirectUrl)
+          return
+        }
         setMessage({ at: origin, text: t(`settings.billing.change.result.${r.status}`) })
       } else if (quote.kind === 'cancel') {
         const r = await cancelSubscription()
@@ -158,8 +165,9 @@ export function PlanChangeBanner({ pc, children }: { pc: PlanChange; children?: 
 
 /** The plan cards for an active subscription (Upgrade now / Switch at renewal / Current) + the rules note. */
 /**
- * `upgradesOff` — the no-save-card fallback (GET /billing's noSavedCard): an immediate upgrade charges the saved card,
- * so its button is disabled and a "contact us on WhatsApp" note shows. Switching at renewal and cancel still work.
+ * `upgradesOff` — upgrades can't be bought at all right now (kept for callers; since 2026-12-11 a store without a usable
+ * saved card pays the difference on Kashier's hosted page, so Settings › Billing no longer sets it): the Upgrade button
+ * is disabled and a "contact us on WhatsApp" note shows. Switching at renewal and cancel still work.
  */
 export default function PlanChangePanel({ pc, plans, upgradesOff = false, counts = null }: {
   pc: PlanChange
@@ -171,7 +179,8 @@ export default function PlanChangePanel({ pc, plans, upgradesOff = false, counts
   const { t } = useTranslation()
   const [fitAsk, setFitAsk] = useState<BillingPlan | null>(null)
   const { currentPlan, currentInterval } = pc
-  const [interval, setBillingInterval] = useState<'month' | 'year'>(currentInterval === 'year' ? 'year' : 'month')
+  const [interval, setBillingInterval] = useState<'month' | 'year'>(
+    currentInterval === 'year' ? 'year' : requestedInterval() ?? 'month')
   useEffect(() => { setBillingInterval(currentInterval === 'year' ? 'year' : 'month') }, [currentInterval])
 
   const shown = plans.filter(p => p.interval === interval && PAID.includes(p.code))
@@ -273,6 +282,7 @@ export function PlanChangeDialog({ pc }: { pc: PlanChange }) {
     if (q.kind === 'scheduled') {
       return t('settings.billing.change.scheduleBody', { date: pc.date(q.effectiveAt), plan: pc.planName(d.planCode), price, per })
     }
+    if (q.hosted && !q.free) return hostedUpgradeText(q, t, i18n.language)   // paid on Kashier's page (2026-12-11)
     const now = q.free ? t('settings.billing.change.upgradeFree')
       : q.newCycle ? t('settings.billing.change.upgradeCredit', { amount: egp(q.chargeMinor, i18n.language),
           credit: egp(q.creditMinor ?? 0, i18n.language) })
@@ -286,6 +296,7 @@ export function PlanChangeDialog({ pc }: { pc: PlanChange }) {
     if (d.quote.kind === 'cancel') return t('settings.billing.change.confirmCancel')
     if (d.quote.kind === 'upgrade') {
       return d.quote.free ? t('settings.billing.change.confirmUpgradeFree')
+        : d.quote.hosted ? t('settings.billing.change.confirmUpgradeHosted', { amount: egp(d.quote.chargeMinor, i18n.language) })
         : t('settings.billing.change.confirmUpgrade', { amount: egp(d.quote.chargeMinor, i18n.language) })
     }
     return t('settings.billing.change.confirmSchedule', { date: pc.date(d.quote.effectiveAt) })

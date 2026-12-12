@@ -128,6 +128,73 @@ public class VariantStockService {
         HAVING SUM(GREATEST(oi.quantity - COALESCE(alloc.active_count, 0), 0)) > 0
         """;
 
+    /**
+     * R4 (V287) — a held exchange's replacement is committed from SUBMIT (Traced put it aside in Shopify at the Traced
+     * Main location): one unit per still-coming item of a request marked {@code shopify_exchange_hold} that Traced
+     * hasn't released (or released only to hold it again with a fresh return — merge, add item, re-approval), in
+     * requested / approved / pickup_booked / received, until the replacement ORDER is itself
+     * counted — it has a forward leg (the pickable gate above) or an allocation (a Lookup exchange's reserved piece);
+     * an approved generic exchange still waiting for its waybill keeps counting here. Never twice. Absent for every
+     * request made with the R4 switch off. Binds tenantId once.
+     */
+    static final String HOLD_COMMITTED_SQL = """
+        SELECT i.replacement_variant_id AS variant_id, COUNT(*) AS committed
+        FROM return_request_items i
+        JOIN return_requests rr ON rr.id = i.request_id AND rr.tenant_id = i.tenant_id
+        WHERE rr.tenant_id = ?
+          AND rr.shopify_exchange_hold
+          AND (rr.shopify_hold_released_at IS NULL
+               OR EXISTS (SELECT 1 FROM return_request_events e WHERE e.tenant_id = rr.tenant_id AND e.request_id = rr.id
+                            AND e.event_type = 'shopify_exchange_rehold_wanted'
+                            AND e.occurred_at >= rr.shopify_hold_released_at))
+          AND rr.type = 'exchange' AND rr.merged_into_request_id IS NULL
+          AND rr.status::text IN ('requested', 'approved', 'pickup_booked', 'received')
+          AND i.replacement_variant_id IS NOT NULL AND i.item_status <> 'not_coming'
+          AND NOT EXISTS (
+              SELECT 1 FROM (SELECT COALESCE(rr.replacement_order_id,
+                                (SELECT x.outbound_order_id FROM exchanges x WHERE x.tenant_id = rr.tenant_id
+                                   AND x.return_request_id = rr.id AND x.outbound_order_id IS NOT NULL
+                                 ORDER BY x.created_at DESC LIMIT 1)) AS oid) ro
+              WHERE ro.oid IS NOT NULL AND (
+                    EXISTS (SELECT 1 FROM shipments s WHERE s.tenant_id = rr.tenant_id AND s.order_id = ro.oid
+                              AND s.shipment_leg = 'forward')
+                 OR EXISTS (SELECT 1 FROM allocations a JOIN order_items oi ON oi.id = a.order_item_id
+                              AND oi.tenant_id = a.tenant_id
+                            WHERE a.tenant_id = rr.tenant_id AND oi.order_id = ro.oid)))
+        GROUP BY i.replacement_variant_id
+        """;
+
+    /** R4 — the units {@code requestId} itself holds (variant → count): added back when that request's own stock is checked. */
+    public static Map<UUID, Long> heldByRequest(JdbcTemplate jdbc, UUID tenantId, UUID requestId) {
+        Map<UUID, Long> out = new HashMap<>();
+        if (requestId == null) return out;
+        jdbc.query(HOLD_COMMITTED_SQL.replace("WHERE rr.tenant_id = ?", "WHERE rr.tenant_id = ? AND rr.id = ?"),
+            (RowCallbackHandler) rs -> out.put(rs.getObject("variant_id", UUID.class), rs.getLong("committed")),
+            tenantId, requestId);
+        return out;
+    }
+
+    /**
+     * R4 fix 1 (2026-12-11) — the units each held request holds itself (request → variant → count), in one query. Every
+     * "is the replacement in stock for THIS request" display adds its own units back, exactly like the approve
+     * re-check ({@code ReturnRequestService.replacementsInStock}); a request is never shown sold out for the stock it
+     * holds itself.
+     */
+    public static Map<UUID, Map<UUID, Long>> heldByRequests(JdbcTemplate jdbc, UUID tenantId) {
+        String sql = HOLD_COMMITTED_SQL
+            .replace("SELECT i.replacement_variant_id AS variant_id, COUNT(*) AS committed",
+                     "SELECT rr.id AS request_id, i.replacement_variant_id AS variant_id, COUNT(*) AS committed")
+            .replace("GROUP BY i.replacement_variant_id", "GROUP BY rr.id, i.replacement_variant_id");
+        if (!sql.contains("AS request_id") || !sql.contains("GROUP BY rr.id")) {
+            throw new IllegalStateException("HOLD_COMMITTED_SQL changed shape");
+        }
+        Map<UUID, Map<UUID, Long>> out = new HashMap<>();
+        jdbc.query(sql, (RowCallbackHandler) rs -> out
+            .computeIfAbsent(rs.getObject("request_id", UUID.class), k -> new HashMap<>())
+            .put(rs.getObject("variant_id", UUID.class), rs.getLong("committed")), tenantId);
+        return out;
+    }
+
     private static final String ON_HAND_SQL = """
         SELECT p.variant_id, COUNT(*) AS on_hand
         FROM pieces p
@@ -160,6 +227,10 @@ public class VariantStockService {
         jdbc.query(SHADOW_COMMITTED_SQL, (RowCallbackHandler) rs -> committedByVariant.merge(
             rs.getObject("variant_id", UUID.class), rs.getLong("committed"), Long::sum),
             tenantId, tenantId);
+
+        jdbc.query(HOLD_COMMITTED_SQL, (RowCallbackHandler) rs -> committedByVariant.merge(
+            rs.getObject("variant_id", UUID.class), rs.getLong("committed"), Long::sum),
+            tenantId);
 
         Map<UUID, Long> onHandByVariant = new HashMap<>();
         jdbc.query(ON_HAND_SQL, (RowCallbackHandler) rs -> onHandByVariant.put(

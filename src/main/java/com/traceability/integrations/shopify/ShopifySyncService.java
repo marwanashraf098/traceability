@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.traceability.inventory.BlocklistService;
 import com.traceability.inventory.OrderLineFreeze;
+import com.traceability.portal.ShopifyExchangeHoldRules;
 import com.traceability.security.EncryptionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -247,7 +248,9 @@ public class ShopifySyncService {
         return jdbc.update(
             "UPDATE order_items SET quantity = (raw->>'current_quantity')::int " +
             "WHERE tenant_id = ? AND order_id = ? AND quantity = 0 " +
-            "  AND raw->>'current_quantity' ~ '^[0-9]+$' AND (raw->>'current_quantity')::int > 0",
+            "  AND raw->>'current_quantity' ~ '^[0-9]+$' AND (raw->>'current_quantity')::int > 0 " +
+            // R4: a Traced exchange line stays 0 — it is the replacement's, never this order's
+            "  AND NOT " + ShopifyExchangeHoldRules.tracedExchangeLineSql("order_items.external_id", "order_items.tenant_id"),
             tenantId, orderId);
     }
 
@@ -484,7 +487,10 @@ public class ShopifySyncService {
                 String lineGid = line.has("admin_graphql_api_id")
                     ? line.path("admin_graphql_api_id").asText()
                     : "gid://shopify/LineItem/" + line.path("id").asLong();
-                jdbc.update(upsertItem, tenantId, orderId, variantId, frozen ? 0 : qty, lineGid, toJson(line));
+                // R4: the exchange line of a return Traced created is the replacement's — never a unit of this order
+                boolean tracedExchange = ShopifyExchangeHoldRules.isTracedExchangeLine(jdbc, tenantId, lineGid);
+                jdbc.update(upsertItem, tenantId, orderId, variantId, frozen || tracedExchange ? 0 : qty, lineGid,
+                    toJson(line));
             }
             if (needsHold) jdbc.update(FLAG_ORDER_UNMAPPED, orderId);
 
@@ -559,6 +565,7 @@ public class ShopifySyncService {
 
     private int[] importCatalog(UUID storeId, UUID tenantId, String shopDomain, String rawToken) {
         int products = 0, variants = 0;
+        java.util.Set<String> seenVariantGids = new java.util.HashSet<>();
         String cursor = null;
         do {
             ShopifyGateway.ProductPage page = shopifyGateway.fetchProductsPage(shopDomain, rawToken, cursor);
@@ -566,12 +573,38 @@ public class ShopifySyncService {
                 int[] counts = upsertProduct(storeId, tenantId, p);
                 products++;
                 variants += counts[0];
+                for (ShopifyGateway.Variant v : p.variants()) seenVariantGids.add(v.gid());
             }
             cursor = page.hasNextPage() ? page.endCursor() : null;
         } while (cursor != null);
 
         log.info("Catalog import complete: {} products, {} variants for store {}", products, variants, storeId);
+        checkDeletedVariants(storeId, tenantId, seenVariantGids);
         return new int[]{products, variants};
+    }
+
+    /** Deleted variants, Part B: wired by Spring (optional — absent in narrow test slices). */
+    private com.traceability.catalog.VariantDeletion variantDeletion;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setVariantDeletion(@org.springframework.context.annotation.Lazy com.traceability.catalog.VariantDeletion variantDeletion) {
+        this.variantDeletion = variantDeletion;
+    }
+
+    /**
+     * Part B, after a COMPLETE catalog import: the store's variants the import did not return (and marked ones it did)
+     * are read with nodes(ids:) — null = deleted. Never fails the import.
+     */
+    private void checkDeletedVariants(UUID storeId, UUID tenantId, java.util.Set<String> seenVariantGids) {
+        if (variantDeletion == null) return;
+        try {
+            List<UUID> candidates = variantDeletion.importCandidates(tenantId, storeId, seenVariantGids);
+            if (!candidates.isEmpty()) {
+                variantDeletion.check(tenantId, storeId, candidates, com.traceability.catalog.VariantDeletion.Source.IMPORT, true);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Catalog import: deleted-variant check failed for store {}: {}", storeId, e.getClass().getSimpleName());
+        }
     }
 
     private int[] upsertProduct(UUID storeId, UUID tenantId, ShopifyGateway.Product p) {
@@ -699,8 +732,11 @@ public class ShopifySyncService {
                     needsHold = true;
                     continue;
                 }
+                // R4: the exchange line of a return Traced created is the replacement's — never a unit of this order
+                boolean tracedExchange = ShopifyExchangeHoldRules.isTracedExchangeLine(jdbc, tenantId, line.gid());
                 jdbc.update(upsertItem,
-                        tenantId, orderId, variantId, frozen ? 0 : line.storedQuantity(), line.gid(), toJson(line));
+                        tenantId, orderId, variantId, frozen || tracedExchange ? 0 : line.storedQuantity(), line.gid(),
+                        toJson(line));
             }
 
             if (needsHold) {

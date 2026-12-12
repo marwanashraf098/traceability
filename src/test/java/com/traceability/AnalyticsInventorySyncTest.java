@@ -550,7 +550,7 @@ class AnalyticsInventorySyncTest {
         String base = "http://localhost:8080/webhooks/shopify/";
         List<ShopifyGateway.WebhookSubscription> existing = new ArrayList<>();
         for (String topic : List.of("orders/create", "orders/updated", "orders/cancelled", "products/create",
-                                    "products/update", "app/uninstalled")) {
+                                    "products/update", "products/delete", "app/uninstalled")) {
             existing.add(new ShopifyGateway.WebhookSubscription("gid://x/" + topic, topic.replace("/", "_").toUpperCase(), base + topic));
         }
         when(gateway.listWebhookSubscriptions(anyString(), anyString())).thenReturn(existing);

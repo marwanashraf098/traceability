@@ -18,6 +18,8 @@ export default function BillingReturn() {
   const [status, setStatus] = useState<CheckoutStatus | 'error' | null>(null)
   // Change card: the same poll, its own copy (the new card, never the old plan text).
   const [cardUpdate, setCardUpdate] = useState<{ brand?: string; last4?: string } | null>(null)
+  // An upgrade paid on the hosted page (2026-12-11): its own copy for the outcome ("your plan hasn't changed").
+  const [upgrade, setUpgrade] = useState(false)
   const [slow, setSlow] = useState(false)
   const started = useRef(Date.now())
 
@@ -30,6 +32,7 @@ export default function BillingReturn() {
           if (cancelled) return
           setStatus(c.status)
           setCardUpdate(c.kind === 'card_update' ? (c.card ?? {}) : null)
+          setUpgrade(c.kind === 'upgrade')
           if (c.status === 'confirming' || c.status === 'checking') {
             if (Date.now() - started.current > GIVE_UP_MS) { setSlow(true); return }
             timer = setTimeout(poll, POLL_MS)
@@ -48,15 +51,18 @@ export default function BillingReturn() {
   const done = key !== 'confirming' && key !== 'checking'
   const cardKey = cardUpdate && key !== 'none' && key !== 'error' ? `billing.return.cardUpdate.${key}` : null
   const cardLabel = cardUpdate?.last4 ? `${cardUpdate.brand ?? t('settings.billing.history.cardFallback')} •••• ${cardUpdate.last4}` : null
-  const title = cardKey ? t(`${cardKey}.title`) : t(`billing.return.${key}.title`)
-  const body = !cardKey ? t(`billing.return.${key}.body`)
+  const upgradeKey = !cardKey && upgrade && ['active', 'declined', 'expired', 'failed'].includes(key)
+    ? `billing.return.upgrade.${key}` : null
+  const title = cardKey ? t(`${cardKey}.title`) : upgradeKey ? t(`${upgradeKey}.title`) : t(`billing.return.${key}.title`)
+  const body = upgradeKey ? t(`${upgradeKey}.body`)
+    : !cardKey ? t(`billing.return.${key}.body`)
     : key === 'active' ? (cardLabel ? t(`${cardKey}.body`, { card: cardLabel }) : t(`${cardKey}.bodyNoCard`))
     : t(`${cardKey}.body`)
 
   return (
     <div className="min-h-[60vh] flex items-center justify-center px-4">
       <div className="max-w-md w-full rounded-2xl border border-line bg-surface p-6 text-center space-y-3"
-        data-testid="billing-return" data-status={key} data-kind={cardUpdate ? 'card_update' : undefined}>
+        data-testid="billing-return" data-status={key} data-kind={cardUpdate ? 'card_update' : upgrade ? 'upgrade' : undefined}>
         <h1 className="text-h3 text-primary" role="status" aria-live="polite">{title}</h1>
         <p className="text-small text-muted">{body}</p>
         {done && (

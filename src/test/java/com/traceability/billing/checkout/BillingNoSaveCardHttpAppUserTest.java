@@ -66,7 +66,8 @@ import static org.mockito.Mockito.when;
  *       line, no payment-method row, no card replaced or deleted; reference, exact amount and PAID still checked.
  *       Switch on: unchanged (needs_review).</li>
  *   <li>A3 — GET /billing's {@code noSavedCard}; Change card / saved-card Pay now refused (409) while off; an
- *       immediate upgrade with no card keeps its NO_SAVED_CARD 409; a scheduled downgrade and cancel still work.</li>
+ *       immediate upgrade with no card goes to Kashier's hosted page (2026-12-11, was a NO_SAVED_CARD 409); a
+ *       scheduled downgrade and cancel still work.</li>
  * </ul>
  *
  * Revert checks (run 2026-12-10): the settle's "card" rule back to unconditional → a1, a4 red (needs_review); the
@@ -351,15 +352,22 @@ class BillingNoSaveCardHttpAppUserTest {
     }
 
     @Test
-    void b5_noCard_upgrade409_scheduledDowngradeAndCancelStillWork() {
+    void b5_noCard_upgradeGoesToTheHostedPage_scheduledDowngradeAndCancelStillWork() {
         T t = tenant();
         active(t, "pro");
         JsonNode q = json(send(HttpMethod.GET, "/api/v1/billing/plan-change/quote?plan=max&interval=month", t, null));
+        assertThat(q.path("hosted").asBoolean()).isTrue();
         ResponseEntity<String> up = send(HttpMethod.POST, "/api/v1/billing/upgrade", t,
             "{\"planCode\":\"max\",\"interval\":\"month\",\"expectedAmountMinor\":" + q.path("chargeMinor").asLong() + "}");
-        assertThat(up.getStatusCode()).as(up.getBody()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(json(up).path("code").asText()).isEqualTo("NO_SAVED_CARD");
+        assertThat(up.getStatusCode()).as(up.getBody()).isEqualTo(HttpStatus.OK);
+        assertThat(json(up).path("status").asText()).isEqualTo("redirect");
+        assertThat(json(up).path("redirectUrl").asText()).isEqualTo("https://payments.kashier.io/session/x");
         verify(renewalKashier, never()).pay(any(), any(), any(), any());
+        assertThat(pg.queryForObject("SELECT plan_code FROM billing_subscriptions WHERE tenant_id = ?", String.class,
+            t.tenant())).isEqualTo("pro");
+        // the owner leaves the page unpaid: it runs out (settled later by the sweep / next click)
+        pg.update("UPDATE billing_charge_attempts SET status = 'expired' WHERE tenant_id = ? AND kind = 'proration'",
+            t.tenant());
 
         ResponseEntity<String> down = send(HttpMethod.POST, "/api/v1/billing/scheduled-change", t,
             "{\"planCode\":\"plus\",\"interval\":\"month\"}");

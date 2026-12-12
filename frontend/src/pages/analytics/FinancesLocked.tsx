@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Lock, Check } from 'lucide-react'
 import { getBillingOverview, getPlanChangeStatus, type BillingOverview, type BillingPlan } from '../../api'
 import { Button, Card } from '../../components/ui'
-import { SUPPORT_PHONE, egp } from '../settings/billingUi'
+import { IntervalToggle, SUPPORT_PHONE, egp } from '../settings/billingUi'
 
 /** The Finances pages the plan unlocks, in nav order. */
 const INCLUDES = ['summary', 'revenue', 'orders', 'money', 'products', 'stock', 'delivery', 'customers'] as const
@@ -15,13 +15,16 @@ const LOCKED_PLANS: BillingPlan['code'][] = ['pro', 'max']
  * Pro / Max prices and Upgrade (Settings › Billing) — or "Contact us on WhatsApp" while an upgrade can't be bought here.
  * Sends no analytics request: only GET /billing (owner, billing on) and, for an active plan, GET /billing/plan-change.
  * Upgrade is offered when a first plan can be checked out (Free / no paid plan) or an active plan can be changed now
- * (plan changes on, not dry run, a saved card) — the same rule as the paid gate's skip panel.
+ * (plan changes on, not dry run) — since 2026-12-11 a store without a usable saved card pays the difference on
+ * Kashier's hosted page, so no card is needed. The Monthly / Yearly toggle picks the prices shown and the interval
+ * Settings › Billing opens with.
  */
 export default function FinancesLocked({ billing }: { billing: boolean }) {
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
   const [overview, setOverview] = useState<BillingOverview | null | undefined>(billing ? undefined : null)
   const [canChange, setCanChange] = useState(false)
+  const [interval, setBillingInterval] = useState<'month' | 'year'>('month')
 
   useEffect(() => {
     if (!billing) return
@@ -30,7 +33,7 @@ export default function FinancesLocked({ billing }: { billing: boolean }) {
       .then(o => {
         if (cancelled) return
         setOverview(o)
-        if (o.subscription.state === 'active' && !o.noSavedCard) {
+        if (o.subscription.state === 'active') {
           getPlanChangeStatus()
             .then(s => { if (!cancelled) setCanChange(s !== null && !s.dryRun) })
             .catch(() => { /* WhatsApp */ })
@@ -70,24 +73,22 @@ export default function FinancesLocked({ billing }: { billing: boolean }) {
         </ul>
 
         {plans.length > 0 && (
-          <div className="mt-6 grid gap-3 sm:grid-cols-2" data-testid="finances-locked-prices">
+          <div className="mt-6 flex justify-start" data-testid="finances-locked-interval">
+            <IntervalToggle value={interval} onChange={setBillingInterval} />
+          </div>
+        )}
+        {plans.length > 0 && (
+          <div className="mt-3 grid gap-3 sm:grid-cols-2" data-testid="finances-locked-prices">
             {LOCKED_PLANS.map(code => {
-              const m = price(code, 'month')
-              const y = price(code, 'year')
-              if (!m && !y) return null
+              const shown = price(code, interval)
+              if (!shown) return null
               return (
                 <div key={code} className="rounded-xl border border-border p-4" data-testid={`finances-locked-price-${code}`}>
                   <div className="font-semibold">{t(`settings.billing.plans.${code}`)}</div>
-                  {m && (
-                    <div className="text-h3 font-semibold mt-1">
-                      {t('analytics.locked.perMonth', { amount: egp(m.amountMinor, i18n.language) })}
-                    </div>
-                  )}
-                  {y && (
-                    <div className="text-small text-muted">
-                      {t('analytics.locked.perYear', { amount: egp(y.amountMinor, i18n.language) })}
-                    </div>
-                  )}
+                  <div className="text-h3 font-semibold mt-1">
+                    {t(interval === 'year' ? 'analytics.locked.perYear' : 'analytics.locked.perMonth',
+                      { amount: egp(shown.amountMinor, i18n.language) })}
+                  </div>
                 </div>
               )
             })}
@@ -97,7 +98,8 @@ export default function FinancesLocked({ billing }: { billing: boolean }) {
         <div className="mt-6">
           {overview === undefined ? null : canUpgrade ? (
             <span data-testid="finances-locked-upgrade">
-              <Button onClick={() => navigate('/settings?tab=billing')}>{t('analytics.locked.upgrade')}</Button>
+              <Button onClick={() => navigate(interval === 'year' ? '/settings?tab=billing&interval=year#plans'
+                : '/settings?tab=billing')}>{t('analytics.locked.upgrade')}</Button>
             </span>
           ) : (
             <p className="text-body" data-testid="finances-locked-whatsapp">
