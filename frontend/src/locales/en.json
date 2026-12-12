@@ -4022,7 +4022,10 @@
       "help": "When you send stock to a location set to “Remove from Shopify”, Traced lowers your main warehouse in Shopify and adds it back when it returns.",
       "mainNa": "Always counted in Shopify"
     },
-    "archive": "Archive"
+    "archive": "Archive",
+    "archiveGoneConfirm_one": "This piece was moved here for good and is no longer there — archive anyway. It keeps its history.",
+    "archiveGoneConfirm_other": "These {{count}} pieces were moved here for good and are no longer there — archive anyway. They keep their history.",
+    "archiveGoneSubmit": "Archive anyway"
   },
   "shopifyInventory": {
     "title": "Shopify Inventory Sync",

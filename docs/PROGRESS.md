@@ -4,6 +4,33 @@
 
 ## Current state
 
+**Allshades hotfixes — transfer departure catch-up (V296) + archive "they're gone" confirm — BUILT on branch
+`fix/allshades-catch-up-and-archive-confirm`, NOT merged, NOT deployed (2026-12-12).**
+- **Fix 1 — catch-up claim (V296, approved by Marawan 2026-12-12).** A round-trip send that left pieces out
+  (`arrival_not_counted` — their receipt's +N had failed on a deleted variant) never removed them from Shopify Main; once
+  the variant remap (2026-12-09) sent the missing +N, Shopify counted them at Main while they're away (Allshades
+  P002924 / P002951 on transfer 7da4263f; also 2c40c1ec, c941082d, dee4ac2e — 2 pieces each). `transfer_shopify_syncs.kind`
+  ('send' | 'catch_up'); the first-send unique index is send-only. `TransferShopifySync.checkCatchUp` / `claimCatchUp`
+  (claim-before-call, per-transfer advisory lock) — sent by the EXISTING `pushTransferOut` (no new decrement), own
+  idempotency key (`<transfer>:catch_up:<sync>`); push gate: arrival still on its way → wait (no attempt spent), piece back
+  → taken out (`piece_returned`). Readers: Main reconcile's away term (send rows only + catch-up in flight), countedAtMain
+  (send only), RETURN_COUNTED_SQL unchanged (a pushed catch-up counts → the return gets its +1),
+  `transfer_stock_not_removed` clears while a live catch-up covers the piece, `void_hold_sync_failed` subject per catch-up
+  row. Ops: `POST /api/v1/ops/transfer-catch-up {tenantId, pieces, apply}` (X-Ops-Secret, dry run by default, all or
+  nothing, audit `transfer_departure_catch_up`). Part B: the variant remap claims an away piece's catch-up in its own
+  transaction, sent right after its +N (`transferCatchUp`, `expectedAfter` = twin target + delta − catch-up).
+- **Fix 2 — archive confirm.** PR #24's guard stays. When EVERYTHING left at a location is transferred_out (lost /
+  sold … not counted) and no transfer is open, the 409 carries `details.canConfirmGone`; Settings › Locations shows "These
+  N pieces were moved here for good and are no longer there — archive anyway" (EN + AR) and re-posts
+  `{transferredOutGone: true}` → archived, pieces untouched, audit `location_archived_transferred_out_gone`. Any in-custody /
+  out_on_transfer piece or open transfer → still refused.
+- Tests: TransferCatchUpHttpAppUserTest c0–c7, LocationArchiveGoneHttpAppUserTest g1–g5 (both whole app as app_user;
+  revert-checked: no confirm → g1 red; alert's catch-up clause off → c2 red), frontend archiveTransferredOutGone.test.tsx.
+  Existing tests unchanged (VariantRemapHttpAppUserTest still green — its fixture isn't counting at Main). Registry
+  additions: PortalOrderLeakTest / ShadowOrderLeakTest (`transfer-catch-up`), MigrationSmokeTest 294, NotTracedBackfillTest 239.
+- After deploy: catch-up for P002924 / P002951 (dry run → apply) → check Shopify Main = 10, reconcile target 10 / in
+  sync → the other 6 pieces. The merchant archives Lokaminia himself with the confirm.
+
 **Location archive guard fix — MERGED (PR #24, merge commit `248a0360`) and DEPLOYED to prod 2026-12-12 by Marawan. No prod
 data touched, no migration. Live check still PENDING: Allshades › Lokaminia "Archive" should refuse with 8 pieces + the
 "Bring back" hint.** Allshades couldn't archive Lokaminia ("still has 87 pieces"): `LocationController.archive`

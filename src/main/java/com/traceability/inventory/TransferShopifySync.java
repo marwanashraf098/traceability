@@ -234,9 +234,9 @@ public class TransferShopifySync {
             tenantId, transferId, batchId, locationId, reason, payload == null ? "{}" : payload);
     }
 
-    /** V245: one claim per first send (partial unique, batch_id NULL) and one per batch. */
+    /** V245: one claim per first send (partial unique, batch_id NULL) and one per batch. V296: send claims only. */
     private static String onConflict(UUID batchId) {
-        return batchId == null ? "ON CONFLICT (transfer_id) WHERE batch_id IS NULL DO NOTHING"
+        return batchId == null ? "ON CONFLICT (transfer_id) WHERE batch_id IS NULL AND kind = 'send' DO NOTHING"
                                : "ON CONFLICT (batch_id) WHERE batch_id IS NOT NULL DO NOTHING";
     }
 
@@ -244,6 +244,217 @@ public class TransferShopifySync {
      *  for a top-up — a batch must never share the first send's key (Shopify's @idempotent would drop it). */
     static String pushTriggerId(UUID transferId, UUID batchId) {
         return batchId == null ? transferId.toString() : transferId + ":batch:" + batchId;
+    }
+
+    /** V296: a catch-up claim's own key — never the send's or another catch-up's. */
+    static String catchUpTriggerId(UUID transferId, UUID syncId) {
+        return transferId + ":catch_up:" + syncId;
+    }
+
+    // ── Catch-up (V296, approved by Marawan 2026-12-12) ─────────────────────────
+
+    public static final String KIND_SEND = "send";
+    public static final String KIND_CATCH_UP = "catch_up";
+    /** A catch-up whose pieces came back before it was sent: nothing owed (their return wrote no +1 either). */
+    static final String PIECE_RETURNED = "piece_returned";
+
+    /**
+     * Alias {@code y} = a catch-up row: it took (or may have taken) its pieces out of Shopify's count — pushed, or still
+     * owed / unconfirmed. A definitely-failed row with no attempts left and a skipped row did not.
+     */
+    static final String CATCH_UP_LIVE_SQL =
+        "(y.kind = 'catch_up' AND (y.status IN ('pushed', 'queued', 'pending', 'failed_ambiguous') " +
+        " OR (y.status = 'failed' AND y.attempt_count < " + MAX_ATTEMPTS + ")))";
+
+    /** Alias {@code y}: a catch-up row still in flight (sent nothing confirmed yet, may still send). */
+    static final String CATCH_UP_IN_FLIGHT_SQL =
+        "(y.kind = 'catch_up' AND (y.status IN ('queued', 'pending', 'failed_ambiguous') " +
+        " OR (y.status = 'failed' AND y.attempt_count < " + MAX_ATTEMPTS + ")))";
+
+    /** One piece's catch-up decision. {@code reason} names why not (null when eligible). */
+    public record CatchUpCheck(String pieceId, String barcode, UUID transferId, UUID variantId, boolean eligible,
+                               String reason) {}
+
+    /**
+     * May this piece get a departure catch-up now? THE rule (the ops endpoint's dry run and its apply, and the remap):
+     * out_on_transfer on a send-and-back trip in 'remove' mode that took it out of the MAIN warehouse (not damaged),
+     * the trip's send claim settled (pushed / skipped) without this piece, no catch-up already live for it, Shopify
+     * counting at Main, and — unless {@code arrivalClaimedHere} (the remap claims the arrival in the same transaction;
+     * the push then waits for it) — its arrival now counted at Main. Read in the caller's transaction.
+     */
+    public CatchUpCheck checkCatchUp(UUID tenantId, String pieceId, boolean arrivalClaimedHere) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+            "SELECT p.barcode, p.status::text AS status, p.variant_id, tp.transfer_id, tp.outcome, tp.batch_id, " +
+            "       tp.from_location_id, tp.status_at_send, t.transfer_mode, t.status AS t_status, t.shopify_sync_mode " +
+            "FROM pieces p " +
+            "LEFT JOIN LATERAL (SELECT tp.* FROM transfer_pieces tp JOIN transfers t2 ON t2.id = tp.transfer_id " +
+            "    AND t2.tenant_id = tp.tenant_id WHERE tp.piece_id = p.id AND tp.tenant_id = p.tenant_id " +
+            "    ORDER BY t2.created_at DESC, t2.id DESC LIMIT 1) tp ON true " +
+            "LEFT JOIN transfers t ON t.id = tp.transfer_id AND t.tenant_id = tp.tenant_id " +
+            "WHERE p.tenant_id = ? AND p.id = ?", tenantId, pieceId);
+        if (rows.isEmpty()) return new CatchUpCheck(pieceId, null, null, null, false, "piece_not_found");
+        Map<String, Object> r = rows.get(0);
+        String barcode = (String) r.get("barcode");
+        UUID transferId = (UUID) r.get("transfer_id");
+        UUID variantId = (UUID) r.get("variant_id");
+        java.util.function.Function<String, CatchUpCheck> no =
+            why -> new CatchUpCheck(pieceId, barcode, transferId, variantId, false, why);
+        if (!"out_on_transfer".equals(r.get("status")) || transferId == null || r.get("outcome") != null) {
+            return no.apply("not_out_on_transfer");
+        }
+        if (!"round_trip".equals(r.get("transfer_mode"))) return no.apply("not_send_and_back");
+        if (!List.of("sent", "reconciling").contains(r.get("t_status"))) return no.apply("transfer_not_out");
+        if (!"remove".equals(r.get("shopify_sync_mode"))) return no.apply("not_remove_mode");
+        if ("damaged".equals(r.get("status_at_send"))) return no.apply(SENT_DAMAGED);
+        PieceShopifyRules.Setup setup = PieceShopifyRules.setup(jdbc, tenantId);
+        if (setup.mainId() == null) return no.apply(PieceShopifyRules.NO_MAIN_WAREHOUSE);
+        if (setup.skipReason() != null) return no.apply(setup.skipReason());
+        if (!setup.mainId().equals(r.get("from_location_id"))) return no.apply("not_from_main_warehouse");
+
+        List<String> send = jdbc.queryForList(
+            "SELECT y.status FROM transfer_shopify_syncs y WHERE y.tenant_id = ? AND y.transfer_id = ? " +
+            "AND y.kind = 'send' AND y.batch_id IS NOT DISTINCT FROM ?", String.class, tenantId, transferId, r.get("batch_id"));
+        if (send.isEmpty()) return no.apply("no_send_claim");
+        if (!List.of("pushed", "skipped").contains(send.get(0))) return no.apply("send_claim_unsettled");
+        if (Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM transfer_shopify_syncs y WHERE y.tenant_id = ? AND y.transfer_id = ? " +
+                "  AND y.status = 'pushed' AND jsonb_exists(y.piece_ids, ?))",
+                Boolean.class, tenantId, transferId, pieceId))) {
+            return no.apply("departure_already_removed");
+        }
+        if (Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM transfer_shopify_syncs y WHERE y.tenant_id = ? AND y.transfer_id = ? " +
+                "  AND " + CATCH_UP_LIVE_SQL + " AND jsonb_exists(y.piece_ids, ?))",
+                Boolean.class, tenantId, transferId, pieceId))) {
+            return no.apply("catch_up_in_flight");
+        }
+        if (!arrivalClaimedHere) {
+            PieceShopifyRules.Verdict arrival = PieceShopifyRules.arrival(jdbc, tenantId, pieceId, setup);
+            if (!arrival.write()) return no.apply(arrival.skipReason());
+        }
+        return new CatchUpCheck(pieceId, barcode, transferId, variantId, true, null);
+    }
+
+    /**
+     * Claims ONE catch-up row per transfer for the given pieces (each must pass {@link #checkCatchUp} — checked again
+     * here, under a per-transfer lock): 'queued', deltas −1 per piece per variant, piece_ids, payload.catch_up
+     * {source}. Call inside the caller's transaction; nothing is sent here — the caller pushes after commit
+     * ({@link #push} / {@link #pushNow}), else the sweep sends it. Returns the new row ids (empty when nothing was
+     * eligible). Throws when a piece named is not eligible (the caller decides before calling).
+     */
+    public List<UUID> claimCatchUp(UUID tenantId, Collection<String> pieceIds, String source, boolean arrivalClaimedHere) {
+        Map<UUID, List<CatchUpCheck>> byTransfer = new LinkedHashMap<>();
+        for (String pieceId : new TreeSet<>(pieceIds)) {
+            CatchUpCheck c = checkCatchUp(tenantId, pieceId, arrivalClaimedHere);
+            if (c.transferId() != null) {
+                jdbc.query("SELECT pg_advisory_xact_lock(hashtext(?)::bigint)", rs -> null,
+                    "transfer-catch-up:" + c.transferId());
+                c = checkCatchUp(tenantId, pieceId, arrivalClaimedHere);   // again, under the lock
+            }
+            if (!c.eligible()) throw new IllegalStateException("piece " + pieceId + " not eligible: " + c.reason());
+            byTransfer.computeIfAbsent(c.transferId(), k -> new ArrayList<>()).add(c);
+        }
+        UUID mainId = PieceShopifyRules.setup(jdbc, tenantId).mainId();
+        List<UUID> ids = new ArrayList<>();
+        for (Map.Entry<UUID, List<CatchUpCheck>> e : byTransfer.entrySet()) {
+            Map<String, Integer> deltas = new LinkedHashMap<>();
+            List<String> pieces = new ArrayList<>();
+            for (CatchUpCheck c : e.getValue()) {
+                deltas.merge(c.variantId().toString(), 1, Integer::sum);
+                pieces.add(c.pieceId());
+            }
+            UUID id = jdbc.queryForObject(
+                "INSERT INTO transfer_shopify_syncs (tenant_id, transfer_id, location_id, status, kind, source, deltas, " +
+                "    piece_ids, payload) " +
+                "VALUES (?, ?, ?, 'queued', 'catch_up', 'repair', ?::jsonb, ?::jsonb, ?::jsonb) RETURNING id",
+                UUID.class, tenantId, e.getKey(), mainId, json(deltas), json(pieces),
+                json(Map.of("catch_up", Map.of("source", source))));
+            log.info("Transfer {} departure catch-up claimed sync={} source={} pieces={}", e.getKey(), id, source, pieces.size());
+            ids.add(id);
+        }
+        return ids;
+    }
+
+    private enum Gate { SEND, WAIT, NOTHING }
+
+    /**
+     * Right before a catch-up row is sent (queued / failed only): each piece must still be away on that trip and its
+     * arrival counted at Main. A piece whose arrival is still on its way (receiving claim queued / pending / failed
+     * with attempts left / unconfirmed) → WAIT (nothing changes, no attempt spent — the sweep comes back). A piece
+     * back from its trip, or whose arrival will never count → taken out (payload.excluded, deltas reduced); none left
+     * → the row is skipped with the reason. In a transaction.
+     */
+    private Gate catchUpGate(UUID tenantId, UUID syncId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+            "SELECT transfer_id, deltas::text AS deltas, COALESCE(piece_ids, '[]'::jsonb)::text AS piece_ids, " +
+            "       COALESCE(payload, '{}'::jsonb)::text AS payload " +
+            "FROM transfer_shopify_syncs WHERE id = ? AND tenant_id = ? AND kind = 'catch_up' " +
+            "  AND status IN ('queued', 'failed') AND attempt_count < ? FOR UPDATE",
+            syncId, tenantId, MAX_ATTEMPTS);
+        if (rows.isEmpty()) return Gate.SEND;   // the pending UPDATE decides (nothing to send)
+        Map<String, Object> row = rows.get(0);
+        UUID transferId = (UUID) row.get("transfer_id");
+        PieceShopifyRules.Setup setup = PieceShopifyRules.setup(jdbc, tenantId);
+        if (setup.skipReason() != null) return Gate.WAIT;
+        try {
+            List<String> pieceIds = new ArrayList<>();
+            mapper.readTree((String) row.get("piece_ids")).forEach(n -> pieceIds.add(n.asText()));
+            List<String> kept = new ArrayList<>();
+            List<Map<String, String>> dropped = new ArrayList<>();
+            Map<String, Integer> deltas = new LinkedHashMap<>();
+            for (String pieceId : pieceIds) {
+                Map<String, Object> pc = jdbc.queryForMap(
+                    "SELECT p.variant_id::text AS variant_id, p.receipt_id, (p.status = 'out_on_transfer' AND EXISTS (" +
+                    "    SELECT 1 FROM transfer_pieces tp WHERE tp.piece_id = p.id AND tp.tenant_id = p.tenant_id " +
+                    "      AND tp.transfer_id = ? AND tp.outcome IS NULL)) AS away " +
+                    "FROM pieces p WHERE p.id = ? AND p.tenant_id = ?", transferId, pieceId, tenantId);
+                String variant = (String) pc.get("variant_id");
+                if (!Boolean.TRUE.equals(pc.get("away"))) {
+                    dropped.add(Map.of("piece_id", pieceId, "variant_id", variant, "reason", PIECE_RETURNED));
+                    continue;
+                }
+                PieceShopifyRules.Verdict arrival = PieceShopifyRules.arrival(jdbc, tenantId, pieceId, setup);
+                if (!arrival.write()) {
+                    if (arrivalOnItsWay(tenantId, pc.get("receipt_id"), variant, setup.mainId())) return Gate.WAIT;
+                    dropped.add(Map.of("piece_id", pieceId, "variant_id", variant, "reason", arrival.skipReason()));
+                    continue;
+                }
+                kept.add(pieceId);
+                deltas.merge(variant, 1, Integer::sum);
+            }
+            if (dropped.isEmpty()) return Gate.SEND;
+            com.fasterxml.jackson.databind.node.ObjectNode payload =
+                (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree((String) row.get("payload"));
+            com.fasterxml.jackson.databind.node.ArrayNode excluded = payload.has("excluded") && payload.get("excluded").isArray()
+                ? (com.fasterxml.jackson.databind.node.ArrayNode) payload.get("excluded") : payload.putArray("excluded");
+            dropped.forEach(d -> excluded.addObject().put("piece_id", d.get("piece_id"))
+                .put("variant_id", d.get("variant_id")).put("reason", d.get("reason")));
+            if (kept.isEmpty()) {
+                jdbc.update("UPDATE transfer_shopify_syncs SET status = 'skipped', reason = ?, deltas = '{}'::jsonb, " +
+                    "piece_ids = '[]'::jsonb, payload = ?::jsonb WHERE id = ? AND tenant_id = ?",
+                    dropped.get(0).get("reason"), payload.toString(), syncId, tenantId);
+                log.info("Transfer {} catch-up sync={} skipped — nothing left to send ({})", transferId, syncId,
+                    dropped.get(0).get("reason"));
+                return Gate.NOTHING;
+            }
+            jdbc.update("UPDATE transfer_shopify_syncs SET deltas = ?::jsonb, piece_ids = ?::jsonb, payload = ?::jsonb " +
+                "WHERE id = ? AND tenant_id = ?", json(deltas), json(kept), payload.toString(), syncId, tenantId);
+            return Gate.SEND;
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("unreadable catch-up claim", e);
+        }
+    }
+
+    /** The piece's receiving claim at Main may still apply: queued, pending, or failed with a retry / an answer owed. */
+    private boolean arrivalOnItsWay(UUID tenantId, Object receiptId, String variantId, UUID mainId) {
+        if (receiptId == null) return false;
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+            "SELECT EXISTS (SELECT 1 FROM shopify_inventory_adjustments a WHERE a.tenant_id = ? " +
+            "  AND a.trigger_type = 'receiving_session' AND a.trigger_id = ? AND a.variant_id = ?::uuid " +
+            "  AND a.location_id = ? AND NOT a.legacy " +
+            "  AND (a.status IN ('queued', 'pending') OR (a.status = 'failed' " +
+            "       AND (a.attempt_count < " + IncrementRecoveryRules.MAX_ATTEMPTS + " OR a.failure_class = 'ambiguous'))))",
+            Boolean.class, tenantId, receiptId.toString(), variantId, mainId));
     }
 
     // ── Phase B: the one attempt ────────────────────────────────────────────────
@@ -265,12 +476,15 @@ public class TransferShopifySync {
         // Updates are held (the store needs a reconnect, or the Traced location is inactive in Shopify): leave the
         // claim as it is (no attempt spent) — sent once the hold is gone.
         if (Boolean.TRUE.equals(tx.execute(s -> IncrementRecoveryRules.held(jdbc, tenantId)))) return;
+        // V296: a catch-up is sent only once every piece's arrival counts at Main and the piece is still away.
+        Gate gate = tx.execute(s -> catchUpGate(tenantId, syncId));
+        if (gate != Gate.SEND) return;
         Map<String, Object> claim = tx.execute(s -> {
             List<Map<String, Object>> rows = jdbc.queryForList(
                 "UPDATE transfer_shopify_syncs SET status = 'pending', send_started_at = now(), " +
                 "    attempt_count = attempt_count + 1 " +
                 "WHERE id = ? AND tenant_id = ? AND status IN ('queued', 'failed') AND attempt_count < ? " +
-                "RETURNING transfer_id, batch_id, location_id, deltas::text AS deltas",
+                "RETURNING transfer_id, batch_id, kind, location_id, deltas::text AS deltas",
                 syncId, tenantId, MAX_ATTEMPTS);
             return rows.isEmpty() ? null : rows.get(0);
         });
@@ -329,7 +543,8 @@ public class TransferShopifySync {
         // names them.
         if (partialNote == null) partialNote = tx.execute(s -> storedExcludedNote(tenantId, syncId));
         String key = ShopifyGateway.idempotencyKey(tenantId, "transfer_out",
-            pushTriggerId(transferId, (UUID) claim.get("batch_id")), null, p.locationGid());
+            KIND_CATCH_UP.equals(claim.get("kind")) ? catchUpTriggerId(transferId, syncId)
+                : pushTriggerId(transferId, (UUID) claim.get("batch_id")), null, p.locationGid());
         try {
             shopify.pushTransferOut(p.shopDomain(), p.token(), p.deltas(), p.locationGid(),
                 "traced://transfer/" + transferId, key);

@@ -642,6 +642,7 @@ class ShadowOrderLeakTest {
         reg("POST /api/v1/ops/billing/tenants/{tenantId}/keep-required", skip(R_OPS));
         reg("POST /api/v1/ops/shopify-shadows/backfill",  skip(R_OPS));   // S3b one-off, per tenant, under that tenant
         reg("POST /api/v1/ops/variant-remap",            skip(R_OPS));   // Part A one-off, per tenant, under that tenant
+        reg("POST /api/v1/ops/transfer-catch-up",        skip(R_OPS));   // V296 catch-up, per tenant, under that tenant
         reg("POST /api/v1/ops/variant-deletion/backfill", skip(R_OPS));  // Part B one-off, marks variant metadata only
         reg("GET /api/v1/variants/{id}/remap-candidates", skip("Part B — a variant's live twins (dry run); reads variants / pieces / claims, no order"));
         reg("POST /api/v1/variants/{id}/remap",           skip("Part B — moves pieces dead → live variant (VariantRemapService); no order read or written"));

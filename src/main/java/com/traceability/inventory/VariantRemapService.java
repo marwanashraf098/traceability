@@ -25,7 +25,9 @@ import java.util.*;
  *       (their skipped departures stay skipped — the dead variant's units never reached Shopify);</li>
  *   <li>the dead variant's failed receiving claims of those receipts → {@code superseded_by_repair} (kept);</li>
  *   <li>one new {@code receiving_session} claim per (receipt, live variant, Main) — the key the arrival rule reads —
- *       delta = the receipt's moved pieces (away pieces included, approved: their transfer left them out of its −N),
+ *       delta = the receipt's moved pieces (away pieces included, approved: their transfer left them out of its −N —
+ *       Part B, 2026-12-12: and their missing departure is claimed in the same transaction, a V296 transfer catch-up
+ *       sent after the arrival applied, so Shopify's Main count doesn't hold pieces that are away),
  *       claimed in the remap transaction, sent once after commit through the existing increment path
  *       ({@link ShopifyInventoryService#sendRemapArrival}: activate first, positive only).</li>
  * </ul>
@@ -52,6 +54,8 @@ public class VariantRemapService {
         "transferred_out");
 
     static final String REASON = "shopify_variant_replaced";
+    /** payload.catch_up.source of the transfer catch-up the remap claims for its away pieces (V296). */
+    static final String CATCH_UP_SOURCE = "variant_remap";
     /** Proof the variant is gone from Shopify (four args: tenant, variant, tenant, variant): Shopify refused a write with "product was
      *  deleted", or Part B's nodes(ids:) read marked it (variants.shopify_deleted_at, catalog.VariantDeletion). */
     public static final String DELETED_EVIDENCE_SQL =
@@ -91,7 +95,7 @@ public class VariantRemapService {
     public record PairResult(UUID deadVariantId, UUID liveVariantId, String title, String status, String reason,
                              Map<String, Integer> moving, Map<String, Integer> staying, List<Receipt> receipts,
                              TwinRead twin, Integer twinTarget, Integer twinCompared, Integer expectedAfter,
-                             Map<String, String> sends) {}
+                             int transferCatchUp, Map<String, String> sends) {}
 
     public record Result(UUID tenantId, String mode, String refused, List<PairResult> pairs) {}
 
@@ -105,11 +109,12 @@ public class VariantRemapService {
     private final StoreRepository storeRepository;
     private final InventoryItemIdService itemIds;
     private final AuditService audit;
+    private final TransferShopifySync transferSync;
 
     public VariantRemapService(JdbcTemplate jdbc, PlatformTransactionManager txm, InventoryLedger ledger,
                                ShopifyInventoryService inventory, MainReconcileService mainReconcile,
                                ShopifyGateway shopify, ShopifyTokenProvider tokenProvider,
-                               StoreRepository storeRepository, AuditService audit) {
+                               StoreRepository storeRepository, AuditService audit, TransferShopifySync transferSync) {
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(txm);
         this.ledger = ledger;
@@ -120,15 +125,17 @@ public class VariantRemapService {
         this.storeRepository = storeRepository;
         this.itemIds = new InventoryItemIdService(jdbc, txm, shopify);
         this.audit = audit;
+        this.transferSync = transferSync;
     }
 
     private record MainLoc(UUID id, String gid) {}
 
+    /** {@code catchUp}: the away pieces whose missing transfer departure the remap claims with their arrival (V296). */
     private record Plan(Pair pair, String title, String refusal, Map<String, Integer> moving,
                         Map<String, Integer> staying, List<String> pieceIds, List<Receipt> receipts,
-                        TwinRead twin, Integer twinTarget, Integer twinCompared) {
+                        TwinRead twin, Integer twinTarget, Integer twinCompared, List<String> catchUp) {
         Plan refuse(String why) {
-            return new Plan(pair, title, why, moving, staying, pieceIds, receipts, twin, twinTarget, twinCompared);
+            return new Plan(pair, title, why, moving, staying, pieceIds, receipts, twin, twinTarget, twinCompared, catchUp);
         }
     }
 
@@ -184,7 +191,7 @@ public class VariantRemapService {
             String why = e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
             twin = new TwinRead(null, false, null, null, null, null, null, why.length() > 200 ? why.substring(0, 200) : why);
             return new Plan(pair, p.title(), "twin_shopify_unread", p.moving(), p.staying(), p.pieceIds(), p.receipts(),
-                twin, null, null);
+                twin, null, null, p.catchUp());
         }
 
         MainReconcileService.TargetRow target = mainReconcile.targetsFor(tenantId, store.shopDomain(), main.id(),
@@ -193,7 +200,7 @@ public class VariantRemapService {
         int targetNow = target == null ? 0 : target.target();
         int compared = MainReconcileRules.comparedOnHand(twin.onHand(), twin.damaged());
         Plan withTwin = new Plan(pair, p.title(), null, p.moving(), p.staying(), p.pieceIds(), p.receipts(), twin,
-            targetNow, compared);
+            targetNow, compared, p.catchUp());
         if (target != null && target.inFlight() != null) return withTwin.refuse("twin_in_flight_" + target.inFlight());
         if (compared != targetNow) return withTwin.refuse("twin_mismatch");
         return withTwin;
@@ -202,7 +209,7 @@ public class VariantRemapService {
     /** The DB checks and the moving set — in the caller's transaction (planning, and again under the lock). */
     private Plan planDb(UUID tenantId, MainLoc main, Pair pair) {
         UUID dead = pair.deadVariantId(), live = pair.liveVariantId();
-        Plan none = new Plan(pair, null, null, Map.of(), Map.of(), List.of(), List.of(), null, null, null);
+        Plan none = new Plan(pair, null, null, Map.of(), Map.of(), List.of(), List.of(), null, null, null, List.of());
         if (dead == null || live == null || dead.equals(live)) return none.refuse("bad_pair");
 
         List<Map<String, Object>> vs = jdbc.queryForList(
@@ -212,7 +219,7 @@ public class VariantRemapService {
         Map<String, Object> d = vs.stream().filter(v -> dead.equals(v.get("id"))).findFirst().orElseThrow();
         Map<String, Object> l = vs.stream().filter(v -> live.equals(v.get("id"))).findFirst().orElseThrow();
         String title = (String) d.get("title");
-        Plan base = new Plan(pair, title, null, Map.of(), Map.of(), List.of(), List.of(), null, null, null);
+        Plan base = new Plan(pair, title, null, Map.of(), Map.of(), List.of(), List.of(), null, null, null, List.of());
         if (!Objects.equals(d.get("product_id"), l.get("product_id"))) return base.refuse("not_same_product");
         if (!Objects.equals(d.get("title"), l.get("title"))) return base.refuse("not_same_title_or_options");
         // Options are compared only when both variants have them (approved 2026-12-10: a GraphQL-imported raw leaves
@@ -260,7 +267,7 @@ public class VariantRemapService {
                 refusal = BLOCKING.contains(st) ? "pieces_in_" + st : "pieces_in_unknown_status_" + st;
             }
         }
-        Plan withPieces = new Plan(pair, title, null, moving, staying, ids, List.of(), null, null, null);
+        Plan withPieces = new Plan(pair, title, null, moving, staying, ids, List.of(), null, null, null, List.of());
         if (refusal != null) return withPieces.refuse(refusal);
         if (ids.isEmpty()) return withPieces.refuse("no_pieces_to_move");
 
@@ -271,7 +278,12 @@ public class VariantRemapService {
                 "  AND p.status = 'out_on_transfer' AND NOT EXISTS (" +
                 "    SELECT 1 FROM transfer_pieces tp JOIN transfers t ON t.id = tp.transfer_id AND t.tenant_id = p.tenant_id " +
                 "    LEFT JOIN transfer_shopify_syncs y ON y.transfer_id = t.id AND y.tenant_id = t.tenant_id " +
+                "         AND y.kind = 'send' AND y.batch_id IS NOT DISTINCT FROM tp.batch_id " +
                 "    WHERE tp.piece_id = p.id AND tp.outcome IS NULL AND t.status NOT IN ('closed', 'cancelled') " +
+                // V296: nor a departure catch-up already taking it out
+                "      AND NOT EXISTS (SELECT 1 FROM transfer_shopify_syncs y2 WHERE y2.tenant_id = t.tenant_id " +
+                "          AND y2.transfer_id = t.id AND y2.kind = 'catch_up' AND y2.status <> 'skipped' " +
+                "          AND jsonb_exists(y2.piece_ids, p.id)) " +
                 "      AND t.transfer_type <> '" + TransferService.BAZAR_TYPE + "' " +
                 "      AND (y.id IS NULL OR y.status = 'skipped' " +
                 "           OR COALESCE(y.payload->'excluded', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('piece_id', p.id)))))",
@@ -329,18 +341,28 @@ public class VariantRemapService {
             }
             receipts.add(new Receipt(e.getKey(), e.getValue(), deadClaim, deadApplied));
         }
-        return new Plan(pair, title, null, moving, staying, ids, receipts, null, null, null);
+        // Part B (approved 2026-12-12): an away piece's +1 rides in the receipt's +N, so its missing transfer departure
+        // is claimed in the same transaction (TransferShopifySync.claimCatchUp, sent after the arrival applied) — net 0
+        // in Shopify while it is away. A piece the catch-up rule refuses (e.g. its trip doesn't remove from Shopify)
+        // keeps today's behaviour.
+        List<String> catchUp = new ArrayList<>();
+        for (String id : ids) {
+            if (transferSync.checkCatchUp(tenantId, id, true).eligible()) catchUp.add(id);
+        }
+        return new Plan(pair, title, null, moving, staying, ids, receipts, null, null, null, catchUp);
     }
 
     // ── apply ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
     private PairResult apply(UUID tenantId, MainLoc main, Plan plan, UUID actorUserId) {
         Pair pair = plan.pair();
+        List<UUID> catchUpSyncs = new ArrayList<>();
         String refused = tx.execute(s -> {
             jdbc.query("SELECT pg_advisory_xact_lock(hashtext(?)::bigint)", rs -> null, tenantId.toString());
             Plan again = planDb(tenantId, main, pair);
             if (again.refusal() != null) { s.setRollbackOnly(); return again.refusal(); }
-            if (!again.pieceIds().equals(plan.pieceIds()) || !again.receipts().equals(plan.receipts())) {
+            if (!again.pieceIds().equals(plan.pieceIds()) || !again.receipts().equals(plan.receipts())
+                    || !again.catchUp().equals(plan.catchUp())) {
                 s.setRollbackOnly();
                 return "changed_since_plan";
             }
@@ -372,6 +394,9 @@ public class VariantRemapService {
                     return "twin_claim_exists";
                 }
             }
+            List<UUID> catchUpIds = plan.catchUp().isEmpty() ? List.of()
+                : transferSync.claimCatchUp(tenantId, plan.catchUp(), CATCH_UP_SOURCE, true);
+            catchUpSyncs.addAll(catchUpIds);
             Map<String, Object> meta = new LinkedHashMap<>();
             meta.put("from_variant", pair.deadVariantId().toString());
             meta.put("to_variant", pair.liveVariantId().toString());
@@ -380,6 +405,7 @@ public class VariantRemapService {
             meta.put("receipts", plan.receipts().stream().map(r -> Map.of("receipt", r.receiptId().toString(),
                 "delta", r.delta(), r.deadApplied() ? "wiped_applied_claim" : "superseded_claim", r.deadClaimId())).toList());
             meta.put("superseded_piece_claims", pieceClaims);
+            meta.put("transfer_catch_up", Map.of("pieces", plan.catchUp(), "syncs", catchUpIds.stream().map(UUID::toString).toList()));
             meta.put("twin_target_before", plan.twinTarget());
             meta.put("twin_on_hand_compared", plan.twinCompared());
             audit.record(actorUserId, "variant_remap", "variant", pair.liveVariantId().toString(), meta);
@@ -399,6 +425,20 @@ public class VariantRemapService {
                 status = "not_sent_now";
             }
             sends.put(r.receiptId().toString(), status);
+        }
+        // Then the away pieces' departure catch-up — its push waits until their arrival applied (else the sweep sends it).
+        for (UUID syncId : catchUpSyncs) {
+            String status;
+            try {
+                transferSync.pushNow(tenantId, syncId);
+                status = tx.execute(s -> jdbc.queryForObject(
+                    "SELECT status FROM transfer_shopify_syncs WHERE id = ? AND tenant_id = ?", String.class, syncId, tenantId));
+            } catch (Exception e) {
+                log.warn("Variant remap: transfer catch-up push failed tenant={} sync={} — the sweep sends it: {}",
+                    tenantId, syncId, e.getClass().getSimpleName());
+                status = "not_sent_now";
+            }
+            sends.put("transfer_catch_up:" + syncId, status);
         }
         log.info("Variant remap applied tenant={} from={} to={} pieces={} sends={}",
             tenantId, pair.deadVariantId(), pair.liveVariantId(), plan.pieceIds().size(), sends);
@@ -442,8 +482,8 @@ public class VariantRemapService {
 
     private static PairResult result(Plan p, String status, String reason, Map<String, String> sends) {
         int delta = p.receipts().stream().mapToInt(Receipt::delta).sum();
-        Integer after = p.twinTarget() == null ? null : p.twinTarget() + delta;
+        Integer after = p.twinTarget() == null ? null : p.twinTarget() + delta - p.catchUp().size();
         return new PairResult(p.pair().deadVariantId(), p.pair().liveVariantId(), p.title(), status, reason,
-            p.moving(), p.staying(), p.receipts(), p.twin(), p.twinTarget(), p.twinCompared(), after, sends);
+            p.moving(), p.staying(), p.receipts(), p.twin(), p.twinTarget(), p.twinCompared(), after, p.catchUp().size(), sends);
     }
 }

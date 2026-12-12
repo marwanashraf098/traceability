@@ -177,6 +177,7 @@ public final class PieceShopifyRules {
             "       COALESCE(jsonb_exists(y.piece_ids, tp_out.piece_id), false) AS claim_has_piece " +
             "FROM transfer_pieces tp_out JOIN transfers t_out ON t_out.id = tp_out.transfer_id " +
             "LEFT JOIN transfer_shopify_syncs y ON y.transfer_id = t_out.id AND y.tenant_id = t_out.tenant_id " +
+            "     AND y.kind = 'send' " +   // V296: catch-ups exist only for send-and-back trips; the send claim decides
             "WHERE tp_out.piece_id = ? AND tp_out.tenant_id = ? AND t_out.transfer_mode = 'relocate_out' " +
             "  AND tp_out.outcome = 'relocated' AND t_out.destination_location_id = ? " +
             "  AND (tp_out.from_location_id IS NULL OR tp_out.from_location_id = ?) " +

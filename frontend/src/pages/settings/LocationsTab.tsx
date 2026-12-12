@@ -47,17 +47,36 @@ async function serverMessage(res: Response, lang: string): Promise<string | null
 /**
  * Kashier S6b — "Archive" (owner / manager): only a location with no pieces in stock and no open transfer to it; never
  * the main warehouse or the default location. An archived location no longer counts toward the plan's location limit.
+ * 2026-12-12: when everything left there was moved there for good (transferred out) and no transfer is open, the
+ * refusal carries `canConfirmGone` — the owner / manager can confirm those pieces are gone and archive anyway (they
+ * keep their history; nothing about them changes). Otherwise the refusal (Bring back) stands.
  */
 function ArchiveButton({ loc, onArchived }: { loc: Location; onArchived: () => void }) {
   const { t, i18n } = useTranslation()
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  const [goneCount, setGoneCount] = useState<number | null>(null)
+  const [confirmed, setConfirmed] = useState(false)
   if (loc.is_fulfillment || loc.is_default) return null
-  async function archive() {
+  async function archive(transferredOutGone: boolean) {
     setBusy(true); setErr(null)
     try {
-      const res = await fetch(`/api/v1/locations/${loc.id}/archive`, { method: 'POST', headers: authHeaders() })
-      if (!res.ok) { setErr(await serverMessage(res, i18n.language) ?? t('common.error')); return }
+      const res = await fetch(`/api/v1/locations/${loc.id}/archive`, {
+        method: 'POST',
+        headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify(transferredOutGone ? { transferredOutGone: true } : {}),
+      })
+      if (!res.ok) {
+        const body = await res.json().catch(() => null) as {
+          message_en?: string; message_ar?: string; detail?: string
+          details?: { canConfirmGone?: boolean; transferredOut?: number }
+        } | null
+        setErr((i18n.language === 'ar' ? body?.message_ar : body?.message_en) || body?.detail || t('common.error'))
+        setGoneCount(body?.details?.canConfirmGone ? (body.details.transferredOut ?? 0) : null)
+        setConfirmed(false)
+        return
+      }
+      setGoneCount(null)
       onArchived()
     } catch {
       setErr(t('common.error'))
@@ -67,11 +86,24 @@ function ArchiveButton({ loc, onArchived }: { loc: Location; onArchived: () => v
   }
   return (
     <div>
-      <button type="button" onClick={archive} disabled={busy} className="btn btn-ghost text-small"
+      <button type="button" onClick={() => archive(false)} disabled={busy} className="btn btn-ghost text-small"
         data-testid={`archive-${loc.id}`}>
         {t('locations.archive')}
       </button>
       {err && <p className="text-xs text-danger mt-0.5 max-w-xs" role="alert" data-testid={`archive-error-${loc.id}`}>{err}</p>}
+      {goneCount !== null && (
+        <div className="mt-1 max-w-xs" data-testid={`archive-gone-${loc.id}`}>
+          <label className="flex items-start gap-1.5 text-xs">
+            <input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}
+              data-testid={`archive-gone-confirm-${loc.id}`} />
+            <span>{t('locations.archiveGoneConfirm', { count: goneCount })}</span>
+          </label>
+          <button type="button" onClick={() => archive(true)} disabled={busy || !confirmed}
+            className="btn btn-ghost text-small mt-1" data-testid={`archive-gone-submit-${loc.id}`}>
+            {t('locations.archiveGoneSubmit')}
+          </button>
+        </div>
+      )}
     </div>
   )
 }

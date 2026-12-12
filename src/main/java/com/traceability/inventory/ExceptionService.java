@@ -894,7 +894,8 @@ public class ExceptionService {
             "SELECT 'void_hold_sync_failed', 'CRITICAL', 'transfer', 'transfer_out', y.transfer_id::text, y.error, " +
             "       NULL, NULL, y.status, y.created_at, " +
             // V245: a bazar top-up batch's claim has its own key (a first send's key is unchanged).
-            "       'void_hold_sync_failed:transfer_out:' || y.transfer_id || COALESCE(':batch:' || y.batch_id, ''), y.status, NULL " +
+            "       'void_hold_sync_failed:transfer_out:' || y.transfer_id || COALESCE(':batch:' || y.batch_id, '') " +
+            "       || CASE WHEN y.kind = 'catch_up' THEN ':catch_up:' || y.id ELSE '' END, y.status, NULL " +
             "FROM transfer_shopify_syncs y " +
             "WHERE y.tenant_id = ? " +
             "  AND (y.status = 'failed_ambiguous' OR (y.status = 'failed' AND y.attempt_count >= " + TransferShopifySync.MAX_ATTEMPTS + ") " +
@@ -905,7 +906,8 @@ public class ExceptionService {
             "           '[{\"reason\": \"" + com.traceability.integrations.shopify.ShopifyMainLevelInactiveException.REASON + "\"}]'::jsonb)) " +
             "  AND NOT EXISTS (SELECT 1 FROM exception_resolutions er WHERE er.tenant_id = y.tenant_id " +
             "        AND er.exception_type = 'void_hold_sync_failed' " +
-            "        AND er.subject_key = 'void_hold_sync_failed:transfer_out:' || y.transfer_id || COALESCE(':batch:' || y.batch_id, '')) " +
+            "        AND er.subject_key = 'void_hold_sync_failed:transfer_out:' || y.transfer_id || COALESCE(':batch:' || y.batch_id, '') " +
+            "            || CASE WHEN y.kind = 'catch_up' THEN ':catch_up:' || y.id ELSE '' END) " +
             // Kashier S7b: a plan hold's Shopify decrement (PlanHoldShopifySync) that got no confirmed answer, failed
             // definitively with no attempts left, or sent nothing because a level at the Traced location is inactive.
             "UNION ALL " +
@@ -2163,8 +2165,11 @@ public class ExceptionService {
             "JOIN locations dl ON dl.id = t.destination_location_id " +
             "CROSS JOIN LATERAL jsonb_array_elements(COALESCE(y.payload->'excluded', '[]'::jsonb)) x " +
             "JOIN pieces pc ON pc.id = x->>'piece_id' AND pc.tenant_id = y.tenant_id " +
-            "WHERE y.tenant_id = ? AND x->>'reason' IN " + ArrivalRevisit.REVISIT_REASONS_SQL +
+            "WHERE y.tenant_id = ? AND y.kind = 'send' AND x->>'reason' IN " + ArrivalRevisit.REVISIT_REASONS_SQL +
             "  AND pc.current_location_id IS DISTINCT FROM y.location_id " +
+            // V296: a departure catch-up took (or is taking) the piece out of Shopify's count — nothing to correct.
+            "  AND NOT EXISTS (SELECT 1 FROM transfer_shopify_syncs y WHERE y.tenant_id = pc.tenant_id " +
+            "        AND y.transfer_id = t.id AND " + TransferShopifySync.CATCH_UP_LIVE_SQL + " AND jsonb_exists(y.piece_ids, pc.id)) " +
             "  AND pc.status::text NOT IN ('voided') " +
             "  AND EXISTS (SELECT 1 FROM shopify_inventory_adjustments r WHERE r.tenant_id = pc.tenant_id " +
             "        AND r.trigger_type = 'receiving_session' AND r.status = 'applied' AND r.location_id = y.location_id " +
