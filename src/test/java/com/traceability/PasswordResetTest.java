@@ -410,4 +410,83 @@ class PasswordResetTest {
                     .hasMessageContaining("permission denied");
         }
     }
+
+    // -----------------------------------------------------------------------
+    // V295 — mixed-case emails (ClickUp 123ru7v2j7r). users.email keeps the case typed at
+    // signup; sign-in and reset used to match it case-sensitively, so an owner stored as
+    // "Tina@…" who typed "tina@…" got no code and could not log in.
+    // -----------------------------------------------------------------------
+
+    private ResponseEntity<AccessTokenResponse> login(String email, String password) {
+        return rest.postForEntity(base() + "/api/v1/auth/login",
+                Map.of("email", email, "password", password), AccessTokenResponse.class);
+    }
+
+    @Test
+    void mixedCaseStoredEmail_resetAndLoginWorkWithAnyCase() {
+        long n = System.nanoTime();
+        String stored = "Tina.EnVogue-" + n + "@Reset.Test";
+        String typed  = "tina.envogue-" + n + "@reset.test";
+        signup("Mixed Case Co", stored, "password123");
+
+        // Before V295 this sent nothing: the request answered 200 and no code was issued.
+        String code = requestResetAndCaptureCode(typed);
+        assertThat(resetPassword("  " + typed.toUpperCase() + " ", code, "newpassword1").getStatusCode())
+                .as("the reset code is accepted whatever the case / spaces of the typed email")
+                .isEqualTo(HttpStatus.OK);
+
+        assertThat(login(typed, "newpassword1").getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(login(stored, "newpassword1").getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(login(" " + stored.toUpperCase(), "newpassword1").getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(login(typed, "password123").getStatusCode())
+                .as("the old password no longer works")
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(jdbc.queryForObject("SELECT email FROM users WHERE id = ?", String.class, userIdFor(stored)))
+                .as("nothing stored is rewritten")
+                .isEqualTo(stored);
+    }
+
+    @Test
+    void twoAccountsDifferingOnlyInCase_neverGuessed_exactCaseStillWorks() {
+        long n = System.nanoTime();
+        String lower = "twin-" + n + "@reset.test";
+        String upper = "TWIN-" + n + "@reset.test";
+        signup("Twin Lower Co", lower, "password123");
+        signup("Twin Upper Co", upper, "password456");
+        String third = "Twin-" + n + "@Reset.Test"; // matches both case-insensitively, neither exactly
+
+        reset(emailGateway);
+        assertThat(requestReset(third).getStatusCode()).isEqualTo(HttpStatus.OK);
+        verify(emailGateway, never()).send(anyString(), anyString(), anyString());
+        assertThat(login(third, "password123").getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(login(third, "password456").getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+
+        // Each exact address still reaches its own account only.
+        assertThat(login(lower, "password123").getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(login(upper, "password456").getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(login(upper, "password123").getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+
+        String code = requestResetAndCaptureCode(upper);
+        assertThat(resetPassword(third, code, "newpassword1").getStatusCode())
+                .as("a code is never consumed through an ambiguous address")
+                .isNotEqualTo(HttpStatus.OK);
+        assertThat(resetPassword(upper, code, "newpassword1").getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(login(lower, "password123").getStatusCode())
+                .as("the other account is untouched")
+                .isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    void inactiveCaseTwin_doesNotBlockTheActiveAccount() {
+        long n = System.nanoTime();
+        String active   = "Active-" + n + "@reset.test";
+        String inactive = "active-" + n + "@reset.test";
+        signup("Active Co", active, "password123");
+        signup("Inactive Co", inactive, "password456");
+        jdbc.update("UPDATE users SET active = false WHERE id = ?", userIdFor(inactive));
+
+        // The exact (inactive) address is not an account any more; the one active case-twin is used.
+        assertThat(login("ACTIVE-" + n + "@RESET.TEST", "password123").getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(login(inactive, "password456").getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
 }

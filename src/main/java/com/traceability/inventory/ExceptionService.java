@@ -898,7 +898,11 @@ public class ExceptionService {
             "FROM transfer_shopify_syncs y " +
             "WHERE y.tenant_id = ? " +
             "  AND (y.status = 'failed_ambiguous' OR (y.status = 'failed' AND y.attempt_count >= " + TransferShopifySync.MAX_ATTEMPTS + ") " +
-            "       OR (y.status = 'skipped' AND y.reason = '" + com.traceability.integrations.shopify.ShopifyMainLevelInactiveException.REASON + "')) " +
+            "       OR (y.status = 'skipped' AND y.reason = '" + com.traceability.integrations.shopify.ShopifyMainLevelInactiveException.REASON + "') " +
+            // 2026-12-11 "send what it can": the rest was sent, but items hidden at the Traced location were left out —
+            // Shopify still counts them there, so a person fixes them by hand.
+            "       OR (y.status = 'pushed' AND COALESCE(y.payload->'excluded', '[]'::jsonb) @> " +
+            "           '[{\"reason\": \"" + com.traceability.integrations.shopify.ShopifyMainLevelInactiveException.REASON + "\"}]'::jsonb)) " +
             "  AND NOT EXISTS (SELECT 1 FROM exception_resolutions er WHERE er.tenant_id = y.tenant_id " +
             "        AND er.exception_type = 'void_hold_sync_failed' " +
             "        AND er.subject_key = 'void_hold_sync_failed:transfer_out:' || y.transfer_id || COALESCE(':batch:' || y.batch_id, '')) " +

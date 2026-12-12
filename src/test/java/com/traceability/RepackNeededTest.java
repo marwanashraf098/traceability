@@ -769,6 +769,75 @@ class RepackNeededTest {
         assertThat(status(fine.id())).isEqualTo("delivered");
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void p4b_selfPickupHandover_retryAfterDroppedConnection_sameAnswer_writesNothing() {
+        Shop s = new Shop("P4B");
+        Order o = s.order("#P4B-1", s.v40, 2);
+        jdbc.update("UPDATE orders SET is_self_pickup = true WHERE id = ?", o.id());
+        s.pack(o);
+        assertThat(status(o.id())).isEqualTo("self_pickup_pending");
+
+        ResponseEntity<Map> first = call(s.workerToken, HttpMethod.POST, "/api/v1/fulfill/" + o.id() + "/handover", Map.of());
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(((Number) first.getBody().get("deliveredPieces")).intValue()).isEqualTo(2);
+        assertThat(status(o.id())).isEqualTo("delivered");
+        Integer eventsAfterFirst = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM piece_events WHERE order_id = ?", Integer.class, o.id());
+
+        // The reply was lost: the counter asks again.
+        ResponseEntity<Map> retry = call(s.workerToken, HttpMethod.POST, "/api/v1/fulfill/" + o.id() + "/handover", Map.of());
+        assertThat(retry.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(((Number) retry.getBody().get("deliveredPieces")).intValue()).as("same count").isEqualTo(2);
+        assertThat(retry.getBody().get("orderStatus")).isEqualTo("delivered");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM piece_events WHERE order_id = ?", Integer.class, o.id()))
+            .as("no new ledger rows").isEqualTo(eventsAfterFirst);
+
+        // A delivered order that was never a self-pickup hand-over stays 409.
+        Order courier = s.order("#P4B-2", s.v40, 1);
+        jdbc.update("UPDATE orders SET status = 'delivered'::order_status WHERE id = ?", courier.id());
+        assertThat(call(s.workerToken, HttpMethod.POST, "/api/v1/fulfill/" + courier.id() + "/handover", Map.of())
+            .getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    }
+
+    /**
+     * PR #20 review round 2, item 2: an order with no tracked pieces — its hand-over delivers 0 pieces, so no 'handover'
+     * ledger event exists. The hand-over is still recorded (one audit_log row, pieces 0) and a retry gets the same 200
+     * with 0, writing nothing again. Before the fix the retry was 409 and the counter said it wasn't recorded.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void p4c_selfPickupHandover_noTrackedPieces_retryGets200WithZero_writesNothingTwice() {
+        Shop s = new Shop("P4C");
+        Order o = s.order("#P4C-1", s.v40, 1);
+        // Nothing allocated or packed: a self-pickup order whose lines Traced doesn't track.
+        jdbc.update("UPDATE orders SET is_self_pickup = true, status = 'self_pickup_pending'::order_status WHERE id = ?", o.id());
+        String handoverAudit = "SELECT COUNT(*) FROM audit_log WHERE action = 'self_pickup_handover' AND target_id = ?";
+
+        ResponseEntity<Map> first = call(s.workerToken, HttpMethod.POST, "/api/v1/fulfill/" + o.id() + "/handover", Map.of());
+        assertThat(first.getStatusCode()).as(String.valueOf(first.getBody())).isEqualTo(HttpStatus.OK);
+        assertThat(((Number) first.getBody().get("deliveredPieces")).intValue()).isZero();
+        assertThat(status(o.id())).isEqualTo("delivered");
+        assertThat(jdbc.queryForObject(handoverAudit, Integer.class, o.id().toString())).as("the hand-over is recorded").isOne();
+        assertThat(jdbc.queryForObject("SELECT metadata ->> 'pieces' FROM audit_log WHERE action = 'self_pickup_handover' " +
+            "AND target_id = ?", String.class, o.id().toString())).isEqualTo("0");
+
+        // The reply was lost: the counter asks again.
+        ResponseEntity<Map> retry = call(s.workerToken, HttpMethod.POST, "/api/v1/fulfill/" + o.id() + "/handover", Map.of());
+        assertThat(retry.getStatusCode()).as(String.valueOf(retry.getBody())).isEqualTo(HttpStatus.OK);
+        assertThat(((Number) retry.getBody().get("deliveredPieces")).intValue()).as("same count").isZero();
+        assertThat(retry.getBody().get("orderStatus")).isEqualTo("delivered");
+        assertThat(jdbc.queryForObject(handoverAudit, Integer.class, o.id().toString())).as("not recorded twice").isOne();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM piece_events WHERE order_id = ?", Integer.class, o.id()))
+            .as("no ledger rows").isZero();
+
+        // A delivered self-pickup order with no hand-over record (never handed over here) stays 409.
+        Order other = s.order("#P4C-2", s.v40, 1);
+        jdbc.update("UPDATE orders SET is_self_pickup = true, status = 'delivered'::order_status WHERE id = ?", other.id());
+        assertThat(call(s.workerToken, HttpMethod.POST, "/api/v1/fulfill/" + other.id() + "/handover", Map.of())
+            .getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    }
+
     private void simulated(Shop s) {
         jdbc.update("INSERT INTO tenant_courier_simulation (tenant_id, note) VALUES (?, 'test')", s.f.tenant);
     }

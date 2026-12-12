@@ -14,7 +14,13 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -39,7 +45,9 @@ import java.util.UUID;
  *   <li>not frozen (OrderLineFreeze — the order's goods left custody) → else 'frozen';</li>
  *   <li>no forward leg of the order in an open pickup session → else 'pickup_session';</li>
  *   <li>no piece of the order packed (a packed allocation — the parcel carries the old label) → else 'packed';</li>
- *   <li>no live Bosta forward leg any more → else 'active_forward_leg' (the old one hasn't ended);</li>
+ *   <li>no live Bosta forward leg any more → else 'active_forward_leg' (the old one hasn't ended). A DEAD leg
+ *       (ShipmentLinkService.deadForwardLegSql — deleted in Bosta, still 'created') doesn't count: rule 5 already
+ *       proved nothing is packed on it, and the link closes it in the same transaction as the new leg;</li>
  *   <li>then ShipmentLinkService.tryMatchDelivery — the normal matcher (strong reference, the V169 generic-leg
  *       rule, the V104 one-live-forward-leg rule); linked → the row is resolved there; any other result → refused
  *       with that reason.</li>
@@ -99,13 +107,23 @@ public class BostaRelink {
         return TenantContext.runAs(tenantId, () -> {
             List<Map<String, Object>> rows = tx.execute(s -> jdbc.queryForList(
                 "SELECT u.id, u.tracking_number, u.business_reference, u.bosta_state_code, u.bosta_order_type, " +
-                "       u.raw::text AS raw, u.raw #>> '{shopifyInfo,orderId}' AS shopify_id " +
+                "       u.raw::text AS raw, u.raw #>> '{shopifyInfo,orderId}' AS shopify_id, " +
+                "       u.raw->>'createdAt' AS bosta_created_at, u.first_seen_at " +
                 "FROM unlinked_bosta_deliveries u WHERE u.tenant_id = ? AND u.resolved = false AND u.raw IS NOT NULL " +
                 "  AND " + ShipmentLinkService.forwardLinkableTypeSql("u") + " " +
-                "  AND (u.business_reference IS NOT NULL OR u.raw #>> '{shopifyInfo,orderId}' IS NOT NULL) " +
-                "ORDER BY u.first_seen_at, u.id", tenantId));
+                "  AND (u.business_reference IS NOT NULL OR u.raw #>> '{shopifyInfo,orderId}' IS NOT NULL)", tenantId));
             List<Outcome> out = new ArrayList<>();
             if (rows == null) return out;
+            // Newest first (BROEK BRK-48413-EG, 2026-12-11): when the merchant booked the order again more than
+            // once, the LATEST booking is the one they printed — it takes the free slot, and every older one is
+            // then refused 'active_forward_leg' (the two-waybills alert names them). Oldest-first linked the
+            // older re-booking and refused the printed one. "Latest" is when Bosta created the delivery (the
+            // stored raw's createdAt), not when Traced first saw it — the discovery poll can see an older booking
+            // after a newer one; a row without a readable createdAt falls back to first_seen_at, then id. Sorted
+            // in Java (NEWEST_FIRST): a malformed createdAt is skipped there, where a SQL cast would fail the whole
+            // query for the tenant.
+            rows = new ArrayList<>(rows);
+            rows.sort(NEWEST_FIRST);
             for (Map<String, Object> u : rows) {
                 long id = ((Number) u.get("id")).longValue();
                 String tn = (String) u.get("tracking_number");
@@ -131,6 +149,44 @@ public class BostaRelink {
         });
     }
 
+    /**
+     * Newest first: Bosta's createdAt when it parses ({@link #bostaCreatedAt}), else first_seen_at; then first_seen_at,
+     * then id — all descending.
+     */
+    static final Comparator<Map<String, Object>> NEWEST_FIRST = Comparator
+        .<Map<String, Object>, Instant>comparing(r -> {
+            Instant created = bostaCreatedAt((String) r.get("bosta_created_at"));
+            return created != null ? created : firstSeen(r);
+        }, Comparator.reverseOrder())
+        .thenComparing(BostaRelink::firstSeen, Comparator.reverseOrder())
+        .thenComparing(r -> ((Number) r.get("id")).longValue(), Comparator.reverseOrder());
+
+    /**
+     * The stored raw's createdAt as an instant, or null when absent or unreadable (never throws). Bosta sends ISO-8601
+     * with an offset ("2026-12-11T10:00:00.000Z"); a value with no offset is read as UTC.
+     */
+    public static Instant bostaCreatedAt(String v) {
+        if (v == null || v.isBlank()) return null;
+        String t = v.trim();
+        try {
+            return OffsetDateTime.parse(t).toInstant();
+        } catch (DateTimeParseException e) {
+            try {
+                return LocalDateTime.parse(t).toInstant(ZoneOffset.UTC);
+            } catch (DateTimeParseException e2) {
+                return null;
+            }
+        }
+    }
+
+    private static Instant firstSeen(Map<String, Object> r) {
+        Object v = r.get("first_seen_at");
+        if (v instanceof java.sql.Timestamp ts) return ts.toInstant();
+        if (v instanceof OffsetDateTime odt) return odt.toInstant();
+        if (v instanceof Instant i) return i;
+        return Instant.EPOCH;   // NOT NULL column — not reached
+    }
+
     /** One row, in the caller's transaction (rules 2–7). */
     private String attempt(UUID tenantId, UUID orderId, Map<String, Object> u) {
         boolean frozen = TrackingChanges.lockAndCheckFrozen(jdbc, tenantId, orderId);
@@ -153,8 +209,9 @@ public class BostaRelink {
             return REFUSED + "packed";
         }
         if (Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT EXISTS (SELECT 1 FROM shipments WHERE order_id = ? AND tenant_id = ? AND provider = 'bosta' " +
-                "  AND shipment_leg = 'forward' AND internal_state NOT IN ('terminated', 'cancelled'))",
+                "SELECT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = ? AND s.tenant_id = ? AND s.provider = 'bosta' " +
+                "  AND s.shipment_leg = 'forward' AND s.internal_state NOT IN ('terminated', 'cancelled') " +
+                "  AND NOT " + ShipmentLinkService.deadForwardLegSql("s") + ")",
                 Boolean.class, orderId, tenantId))) {
             return REFUSED + "active_forward_leg";
         }

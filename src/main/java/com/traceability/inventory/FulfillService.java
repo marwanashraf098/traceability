@@ -22,6 +22,13 @@ public class FulfillService {
     private final AuditService    auditService;
     private final int             lookbackDays;
 
+    /**
+     * The Bosta re-link, run after an unpack closes a waybill deleted in Bosta (BROEK BRK-48413-EG). Set by Spring
+     * through {@link #setBostaRelink}; null when the service is built by hand (tests) — the unpack then only closes
+     * the dead waybill and the next relink trigger (ActiveForwardLegCheckJob) links the new one.
+     */
+    private org.springframework.beans.factory.ObjectProvider<com.traceability.integrations.bosta.BostaRelink> bostaRelink;
+
     public FulfillService(JdbcTemplate jdbc,
                           InventoryLedger ledger,
                           AuditService auditService,
@@ -30,6 +37,11 @@ public class FulfillService {
         this.ledger       = ledger;
         this.auditService = auditService;
         this.lookbackDays = lookbackDays;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setBostaRelink(org.springframework.beans.factory.ObjectProvider<com.traceability.integrations.bosta.BostaRelink> bostaRelink) {
+        this.bostaRelink = bostaRelink;
     }
 
     // ── Queue ─────────────────────────────────────────────────────────────────
@@ -1221,16 +1233,40 @@ public class FulfillService {
      * Confirms customer collection for a self-pickup order.
      * Transitions all packed pieces → delivered (event_type='handover').
      * Order advances to 'delivered'.
+     *
+     * Idempotent (review of PR #20): a repeat call for an order this hand-over already delivered — a self-pickup order
+     * now 'delivered' with its 'handover' ledger transitions recorded, e.g. the worker's retry after the first answer was
+     * lost to a dropped connection — returns the number of pieces that hand-over delivered and writes nothing. Every
+     * other status is still 409. The order row is locked so two concurrent calls can't both hand it over. Each hand-over
+     * writes one audit_log row (HANDOVER_AUDIT_ACTION, metadata.pieces) — also when it delivered 0 pieces (an order with
+     * no tracked pieces), so its retry gets 200 with 0 too; hand-overs before that row existed fall back to the ledger.
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public int handover(UUID orderId, UUID actorUserId) {
         UUID tenantId = TenantContext.require();
 
-        String status = jdbc.query(
-            "SELECT status FROM warehouse_orders WHERE id = ? AND tenant_id = ?",
-            rs -> rs.next() ? rs.getString("status") : null,
+        Map<String, Object> order = jdbc.query(
+            "SELECT status::text AS status, is_self_pickup FROM warehouse_orders WHERE id = ? AND tenant_id = ? FOR UPDATE",
+            rs -> rs.next() ? Map.<String, Object>of("status", rs.getString("status"),
+                                                     "self", rs.getBoolean("is_self_pickup")) : null,
             orderId, tenantId);
-        if (status == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Order not found");
+        if (order == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Order not found");
+        String status = (String) order.get("status");
+        if ("delivered".equals(status) && Boolean.TRUE.equals(order.get("self"))) {
+            // The hand-over's own record (every hand-over since PR #20 review round 2, 0 pieces included) …
+            List<Integer> recorded = jdbc.queryForList(
+                "SELECT COALESCE((metadata->>'pieces')::int, 0) FROM audit_log " +
+                "WHERE tenant_id = ? AND action = '" + HANDOVER_AUDIT_ACTION + "' AND target_type = 'order' " +
+                "  AND target_id = ? ORDER BY created_at DESC, id DESC LIMIT 1",
+                Integer.class, tenantId, orderId.toString());
+            if (!recorded.isEmpty()) return recorded.get(0);
+            // … else, for a hand-over recorded before that, its ledger events.
+            Integer handedOver = jdbc.queryForObject(
+                "SELECT COUNT(DISTINCT piece_id) FROM piece_events " +
+                "WHERE tenant_id = ? AND order_id = ? AND event_type = 'handover' AND to_status = 'delivered'",
+                Integer.class, tenantId, orderId);
+            if (handedOver != null && handedOver > 0) return handedOver;
+        }
         if (!"self_pickup_pending".equals(status)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                 "Order must be in 'self_pickup_pending' to confirm handover (current: " + status + ")");
@@ -1253,9 +1289,15 @@ public class FulfillService {
         jdbc.update(
             "UPDATE warehouse_orders SET status = 'delivered'::order_status WHERE id = ? AND tenant_id = ?",
             orderId, tenantId);
+        // Recorded even with 0 pieces (an order with no tracked pieces): a retry reads it back (above).
+        auditService.record(actorUserId, HANDOVER_AUDIT_ACTION, "order", orderId.toString(),
+            Map.of("pieces", pieceIds.size()));
 
         return pieceIds.size();
     }
+
+    /** audit_log action of a self-pickup hand-over; metadata.pieces = pieces it delivered (0 allowed). */
+    static final String HANDOVER_AUDIT_ACTION = "self_pickup_handover";
 
     // ── Cancellation ─────────────────────────────────────────────────────────
 
@@ -1595,11 +1637,12 @@ public class FulfillService {
         }
         // A cancelled order never ships, so its waybill's state doesn't decide anything (LEFT_CUSTODY above still
         // refuses when a piece left); the waybill check below is for an order going back to the queue.
+        UUID deadBostaLeg = null;
         if (!selfPickup && !cancelled) {
             // The newest forward leg (UUIDv4 is not time-ordered — created_at, id only as the tie-break). Ended or
             // deleted at the courier → unpacking would put the order outside the pickable gate, hidden everywhere.
             List<Map<String, Object>> leg = jdbc.queryForList(
-                "SELECT internal_state::text AS state, provider_deleted_at FROM shipments " +
+                "SELECT id, provider, internal_state::text AS state, provider_deleted_at FROM shipments " +
                 "WHERE order_id = ? AND tenant_id = ? AND shipment_leg = 'forward' " +
                 "ORDER BY created_at DESC, id DESC LIMIT 1",
                 orderId, tenantId);
@@ -1614,6 +1657,9 @@ public class FulfillService {
                     "The waybill for order " + n + " was cancelled or deleted at the courier. Sort out the waybill first — " +
                     "unpacking now would hide the order.",
                     "بوليصة الطلب " + n + " أُلغيت أو حُذفت لدى شركة الشحن. عالج البوليصة أولاً — فكّ الطلب الآن سيُخفيه.");
+            }
+            if (deletedBeforeItMoved && "bosta".equals(leg.get(0).get("provider"))) {
+                deadBostaLeg = (UUID) leg.get(0).get("id");
             }
         }
         List<Map<String, Object>> session = jdbc.queryForList(
@@ -1722,6 +1768,12 @@ public class FulfillService {
         // Shopify's current quantity (the ingest's code path).
         int linesRestored = com.traceability.integrations.shopify.ShopifySyncService
             .restoreAddedLineQuantities(jdbc, tenantId, orderId);
+        // BROEK BRK-48413-EG (2026-12-11): the waybill Bosta deleted was kept 'created' only because the parcel was
+        // packed on it (BostaDeletionService KEPT_PIECES_OUT). Unpacked, the leg is left exactly as it is — still
+        // 'created', so the order stays the newest-leg-'created' order the pickable gate wants (in the queue, its stock
+        // reserved). Closing it here hid the order and released its stock until a new waybill arrived (review fix,
+        // 2026-12-11). The re-link after commit links a waybill the merchant already booked again; the link itself
+        // closes the dead leg in the same transaction as the new leg's INSERT (ShipmentLinkService.createOrFindShipment).
 
         Map<String, Object> audit = new LinkedHashMap<>();
         audit.put("reason", reason);
@@ -1730,7 +1782,12 @@ public class FulfillService {
         audit.put("previousStatus", status);
         audit.put("pieceIds", pieceIds);
         if (order.get("edit_diff") != null) audit.put("shopifyEditDiff", order.get("edit_diff"));
+        if (deadBostaLeg != null) audit.put("deletedWaybillRelink", deadBostaLeg.toString());
         auditService.record(actorUserId, "order_unpacked", "order", orderId.toString(), audit);
+        if (deadBostaLeg != null && bostaRelink != null) {
+            com.traceability.integrations.bosta.BostaRelink relink = bostaRelink.getIfAvailable();
+            if (relink != null) relink.relinkAfterCommit(tenantId, orderId, "unpack_deleted_waybill");
+        }
 
         return new UnpackOrderResult(orderId, number, pieceIds.size(), status, "new", selfPickup);
     }
