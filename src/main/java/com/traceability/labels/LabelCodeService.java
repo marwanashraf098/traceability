@@ -68,6 +68,12 @@ public class LabelCodeService {
         // Factory codes belong to a factory run line (slice 6) and are issued only by the run's print, never here.
         if ("factory".equals(kind)) throw LabelCodeException.factoryKindOnlyFromRun();
         List<Line> clean = validateLines(tenantId, lines);
+        // Part B: no new tag labels for a variant deleted in Shopify (replacement / pack labels of existing pieces and
+        // orders still print).
+        if ("tag".equals(kind)) {
+            com.traceability.catalog.VariantDeletion.requireNotDeleted(jdbc, tenantId,
+                clean.stream().map(Line::variantId).toList());
+        }
         int total = clean.stream().mapToInt(Line::count).sum();
         String key = idempotencyKey == null ? "" : idempotencyKey.strip();
         if (key.isEmpty() || key.length() > 100) throw LabelCodeException.invalidKey();

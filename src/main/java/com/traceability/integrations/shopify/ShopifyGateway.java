@@ -372,6 +372,16 @@ public interface ShopifyGateway {
      */
     Map<String, String> resolveInventoryItemIds(String shopDomain, String token, List<String> variantGids);
 
+    /**
+     * Deleted variants, Part B (2026-12-10): which of these variant GIDs Shopify no longer has — {@code nodes(ids:)}
+     * answered null for them. READ ONLY, one read per chunk of at most {@link #MAX_INPUT_ARRAY} ids. A failed read
+     * throws (the caller marks nothing); a node returned in any shape counts as present. The ONE caller is
+     * catalog.VariantDeletion — the only evidence a variant is deleted.
+     */
+    default java.util.Set<String> missingVariantNodes(String shopDomain, String token, List<String> variantGids) {
+        throw new UnsupportedOperationException("missingVariantNodes");
+    }
+
     /** One inventoryActivate to send: the item and its own @idempotent key. */
     record ActivationRequest(String inventoryItemGid, String idempotencyKey) {}
 

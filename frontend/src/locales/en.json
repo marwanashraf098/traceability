@@ -293,6 +293,20 @@
       "printed_other": "{{count}} labels printed for {{products}} products.",
       "openAgain": "Open the labels again",
       "startScanning": "Start scanning"
+    },
+    "deletedVariant": {
+      "badge": "Deleted in Shopify",
+      "move": "Move pieces",
+      "title": "Move pieces to the live variant",
+      "intro": "{{name}} was deleted in Shopify. Its pieces can't sync until they're moved to the live variant with the same name.",
+      "pieces": "{{count}} piece(s) will move",
+      "confirm": "Move pieces",
+      "cancel": "Cancel",
+      "loading": "Checking Shopify…",
+      "none": "No live variant with the same name was found in this product.",
+      "refused": "Can't move yet: {{reason}}",
+      "done": "Pieces moved. Their stock is being sent to Shopify on the live variant.",
+      "failed": "Couldn't move the pieces. Try again."
     }
   },
   "auth": {
@@ -549,7 +563,8 @@
       "closed_exchange_replacement_live": "Closed exchange — replacement still live",
       "shopify_exchange_still_waiting": "Shopify exchange still waiting",
       "shopify_return_open_after_intake": "Received in Traced, return still open in Shopify",
-      "shopify_return_ended_after_intake": "Return declined or cancelled in Shopify after arrival"
+      "shopify_return_ended_after_intake": "Return declined or cancelled in Shopify after arrival",
+      "shopify_variant_deleted": "Variant deleted in Shopify"
     },
     "reasonMore": "+{{count}}",
     "returnLine": {
@@ -4618,7 +4633,8 @@
       "STOCK_COVERS_EXCHANGES": "Clears when you have enough available stock for the exchanges Traced is keeping aside — receive more of this product, or the exchange ends.",
       "EXCHANGE_EXPLAINED_OR_RELEASED": "Clears when Shopify releases the exchange for fulfilment (or shows why it's held), or when an owner or manager presses Release reservation under Pick & Pack › Waiting for release.",
       "SHOPIFY_RETURN_PROCESSED": "Clears when the items that came back are processed in Shopify (refund / restock), or the return is closed there.",
-      "fallback": "Clears by itself once the problem is fixed — no Resolve needed."
+      "fallback": "Clears by itself once the problem is fixed — no Resolve needed.",
+      "VARIANT_PIECES_MOVED": "Clears when no piece is left on the deleted variant — move them to the live variant — or the variant is found in Shopify again."
     },
     "returnToReceive": {
       "markedBy": "Marked received by {{name}} in session {{session}}",

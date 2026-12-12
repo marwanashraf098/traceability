@@ -355,6 +355,10 @@ class RlsCoverageTest {
     // ── Patterns consciously excluded, with reasons ────────────────────────────
 
     private static final Map<String, String> EXEMPT = Map.ofEntries(
+        // Deleted variants Part B — proven as app_user in its own whole-app test.
+        Map.entry("/api/v1/variants/{id}/remap-candidates",
+            "Part B: owner / manager, reads the caller's variants / pieces / claims under TenantContext + RLS in a " +
+            "transaction; isolation proven with the WHOLE app on app_user in catalog.DeletedVariantsHttpAppUserTest"),
         // 2026-12-10 one-off Mystery kit void (MysteryKitVoidRunner) — remove with the runner.
         Map.entry("/api/v1/ops/mystery-kit-void",
             "one-off ops status (X-Ops-Secret, 404 unless TRACED_OPS_MYSTERY_KIT_VOID_ENABLED): returns the runner's " +

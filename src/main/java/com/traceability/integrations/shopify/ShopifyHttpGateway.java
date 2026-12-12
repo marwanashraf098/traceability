@@ -2604,6 +2604,31 @@ class ShopifyHttpGateway implements ShopifyGateway {
         return out;
     }
 
+    private static final String VARIANT_NODES_QUERY = """
+            query VariantNodes($ids: [ID!]!) {
+              nodes(ids: $ids) { id }
+            }
+            """;
+
+    @Override
+    public java.util.Set<String> missingVariantNodes(String shopDomain, String token, List<String> variantGids) {
+        java.util.Set<String> missing = new java.util.LinkedHashSet<>();
+        for (List<String> chunk : chunks(variantGids, MAX_INPUT_ARRAY)) {
+            ObjectNode vars = mapper.createObjectNode();
+            vars.set("ids", mapper.valueToTree(chunk));
+            JsonNode nodes = executeGraphQL(shopDomain, token, VARIANT_NODES_QUERY, vars).path("nodes");
+            // nodes(ids:) answers one entry per id, in order — null for an id Shopify doesn't have.
+            if (!nodes.isArray() || nodes.size() != chunk.size()) {
+                throw new ShopifyException("nodes(ids:) answered " + (nodes.isArray() ? nodes.size() : -1)
+                    + " entries for " + chunk.size() + " ids");
+            }
+            for (int i = 0; i < chunk.size(); i++) {
+                if (nodes.get(i) == null || nodes.get(i).isNull()) missing.add(chunk.get(i));
+            }
+        }
+        return missing;
+    }
+
     /**
      * N aliased inventoryActivate fields in one mutation document. Each alias has its own item
      * variable and its own @idempotent key variable; the location is shared. No quantity argument

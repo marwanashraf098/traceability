@@ -35,7 +35,7 @@ export const ALERT_GROUPS: Record<string, string[]> = {
   'alerts-shopify-sync': [
     'shopify_connection_lost', 'shopify_location_inactive', 'warehouse_address_push_failed',
     'inventory_increment_sync_failed', 'restocked_twice', 'transfer_stock_not_removed',
-    'delivered_not_fulfilled_in_shopify', 'void_hold_sync_failed',
+    'delivered_not_fulfilled_in_shopify', 'void_hold_sync_failed', 'shopify_variant_deleted',
   ],
   'alerts-courier-shipments': [
     'lost', 'unmatched_delivery', 'bosta_discovery_failed', 'bosta_key_rejected', 'fulfillment_link_problem', 'stuck_shipment',

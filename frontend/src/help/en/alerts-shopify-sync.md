@@ -4,7 +4,7 @@ topic: alerts
 title: Shopify stock and connection alerts
 roles: [owner, manager]
 related: [alerts-overview, shopify-stock-mismatch, connect-shopify, transfers-shopify]
-alerts: [shopify_connection_lost, shopify_location_inactive, warehouse_address_push_failed, inventory_increment_sync_failed, restocked_twice, transfer_stock_not_removed, delivered_not_fulfilled_in_shopify, void_hold_sync_failed]
+alerts: [shopify_connection_lost, shopify_location_inactive, warehouse_address_push_failed, inventory_increment_sync_failed, restocked_twice, transfer_stock_not_removed, delivered_not_fulfilled_in_shopify, void_hold_sync_failed, shopify_variant_deleted]
 screens: [/exceptions, /settings?tab=connections]
 video:
 ---
@@ -32,7 +32,11 @@ Traced already added returned units to Shopify, then a Shopify refund or return 
 
 ## Transfer Stock Still In Shopify
 
-Pieces left the main warehouse on a transfer, but Shopify still counts them there. Lower them in Shopify by hand, then resolve.
+Pieces left the main warehouse on a transfer, but Shopify still counts them there — their arrival reached Shopify after the transfer was sent.
+
+**If Traced keeps your main warehouse in Shopify in step** (the alert says so): don't change Shopify by hand — Traced would add them back. This settles when the pieces return. Resolve the alert, or contact support.
+
+**Otherwise:** lower them in Shopify by hand, then resolve.
 
 ## Delivered But Not Fulfilled In Shopify
 
@@ -41,3 +45,7 @@ The order was delivered more than 7 days ago but is still unfulfilled in Shopify
 ## Shopify Stock Update Failed
 
 A Critical alert about one piece (a hold, void, damage, sale or write-off from Lookup, or an exchange replacement) or a transfer: Shopify refused the update or never confirmed it. Check that item's quantity in Shopify before doing anything, correct it if needed, then resolve. An unconfirmed update is never sent again automatically, so it can't count twice.
+
+## Variant Deleted In Shopify
+
+A product variant was deleted in Shopify (often when a product's options were rebuilt — Shopify gives the "same" variant a new id) while Traced still holds pieces of it. Their stock can't reach Shopify. Open **Inventory**, find the variant marked **Deleted in Shopify** and choose **Move pieces**: Traced moves them to the live variant with the same name and sends their stock to Shopify there. The alert clears once no piece is left on the deleted variant.

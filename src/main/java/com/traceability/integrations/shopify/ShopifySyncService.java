@@ -565,6 +565,7 @@ public class ShopifySyncService {
 
     private int[] importCatalog(UUID storeId, UUID tenantId, String shopDomain, String rawToken) {
         int products = 0, variants = 0;
+        java.util.Set<String> seenVariantGids = new java.util.HashSet<>();
         String cursor = null;
         do {
             ShopifyGateway.ProductPage page = shopifyGateway.fetchProductsPage(shopDomain, rawToken, cursor);
@@ -572,12 +573,38 @@ public class ShopifySyncService {
                 int[] counts = upsertProduct(storeId, tenantId, p);
                 products++;
                 variants += counts[0];
+                for (ShopifyGateway.Variant v : p.variants()) seenVariantGids.add(v.gid());
             }
             cursor = page.hasNextPage() ? page.endCursor() : null;
         } while (cursor != null);
 
         log.info("Catalog import complete: {} products, {} variants for store {}", products, variants, storeId);
+        checkDeletedVariants(storeId, tenantId, seenVariantGids);
         return new int[]{products, variants};
+    }
+
+    /** Deleted variants, Part B: wired by Spring (optional — absent in narrow test slices). */
+    private com.traceability.catalog.VariantDeletion variantDeletion;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setVariantDeletion(@org.springframework.context.annotation.Lazy com.traceability.catalog.VariantDeletion variantDeletion) {
+        this.variantDeletion = variantDeletion;
+    }
+
+    /**
+     * Part B, after a COMPLETE catalog import: the store's variants the import did not return (and marked ones it did)
+     * are read with nodes(ids:) — null = deleted. Never fails the import.
+     */
+    private void checkDeletedVariants(UUID storeId, UUID tenantId, java.util.Set<String> seenVariantGids) {
+        if (variantDeletion == null) return;
+        try {
+            List<UUID> candidates = variantDeletion.importCandidates(tenantId, storeId, seenVariantGids);
+            if (!candidates.isEmpty()) {
+                variantDeletion.check(tenantId, storeId, candidates, com.traceability.catalog.VariantDeletion.Source.IMPORT, true);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Catalog import: deleted-variant check failed for store {}: {}", storeId, e.getClass().getSimpleName());
+        }
     }
 
     private int[] upsertProduct(UUID storeId, UUID tenantId, ShopifyGateway.Product p) {

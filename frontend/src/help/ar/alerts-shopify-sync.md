@@ -4,7 +4,7 @@ topic: alerts
 title: تنبيهات مخزون Shopify والاتصال به
 roles: [owner, manager]
 related: [alerts-overview, shopify-stock-mismatch, connect-shopify, transfers-shopify]
-alerts: [shopify_connection_lost, shopify_location_inactive, warehouse_address_push_failed, inventory_increment_sync_failed, restocked_twice, transfer_stock_not_removed, delivered_not_fulfilled_in_shopify, void_hold_sync_failed]
+alerts: [shopify_connection_lost, shopify_location_inactive, warehouse_address_push_failed, inventory_increment_sync_failed, restocked_twice, transfer_stock_not_removed, delivered_not_fulfilled_in_shopify, void_hold_sync_failed, shopify_variant_deleted]
 screens: [/exceptions, /settings?tab=connections]
 video:
 ---
@@ -32,7 +32,11 @@ video:
 
 ## مخزون النقل لا يزال في شوبيفاي
 
-خرجت قطع من المخزن الرئيسي في عملية نقل، لكن Shopify ما زال يحتسبها فيه. خفّضها يدويًا في Shopify، ثم عالج التنبيه.
+خرجت قطع من المخزن الرئيسي في عملية نقل، لكن Shopify ما زال يحتسبها فيه — وصل استلامها إلى Shopify بعد إرسال النقل.
+
+**إذا كان Traced يحافظ على تطابق مستودعك الرئيسي في Shopify** (يذكر التنبيه ذلك): لا تعدّل Shopify يدويًا — سيعيد Traced إضافتها. يُسوّى هذا عند عودة القطع. أغلق التنبيه، أو تواصل مع الدعم.
+
+**وإلا:** خفّضها يدويًا في Shopify، ثم عالج التنبيه.
 
 ## تم التوصيل لكنه غير منفّذ في شوبيفاي
 
@@ -41,3 +45,7 @@ video:
 ## فشل تحديث مخزون شوبيفاي
 
 تنبيه حرج عن قطعة واحدة (تعليق، أو إلغاء، أو تلف، أو بيع، أو شطب من البحث، أو قطعة بديلة في استبدال) أو عن عملية نقل: رفض Shopify التحديث أو لم يؤكده. راجع كمية هذا المنتج في Shopify قبل أي إجراء، وصحّحها إن لزم، ثم عالج التنبيه. التحديث غير المؤكد لا يُعاد إرساله تلقائيًا أبدًا، حتى لا يُحتسب مرتين.
+
+## نوع محذوف في شوبيفاي
+
+تم حذف نوع من منتج في شوبيفاي (غالبًا عند إعادة بناء خيارات المنتج — يعطي شوبيفاي النوع "نفسه" رقمًا جديدًا) بينما ما زال لدى Traced قطع منه. لا يمكن أن يصل مخزونها إلى شوبيفاي. افتح **المخزون**، وابحث عن النوع المعلَّم **محذوف في شوبيفاي** واختر **نقل القطع**: ينقلها Traced إلى النوع الموجود بنفس الاسم ويرسل مخزونها إلى شوبيفاي هناك. يختفي التنبيه عندما لا تبقى أي قطعة على النوع المحذوف.

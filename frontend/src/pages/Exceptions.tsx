@@ -97,6 +97,8 @@ const TYPE_LABELS: Record<string, { en: string; ar: string }> = {
   shopify_location_inactive: { en: 'Traced Location Inactive In Shopify', ar: 'موقع Traced غير مُفعَّل في شوبيفاي' },
   // A transfer's pieces still counted at the main warehouse in Shopify
   transfer_stock_not_removed: { en: 'Transfer Stock Still In Shopify', ar: 'مخزون النقل لا يزال في شوبيفاي' },
+  // Deleted variants Part B (V293): a variant deleted in Shopify still holding pieces
+  shopify_variant_deleted: { en: 'Variant Deleted In Shopify', ar: 'نوع محذوف في شوبيفاي' },
   shopify_exchange_short: { en: 'Short For A Shopify Exchange', ar: 'نقص لاستبدال في شوبيفاي' },
   shopify_exchange_still_waiting: { en: 'Shopify Exchange Still Waiting', ar: 'استبدال في شوبيفاي ما زال في الانتظار' },
   // Shopify-native returns S4 (V222)

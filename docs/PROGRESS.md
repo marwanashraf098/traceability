@@ -48,6 +48,32 @@ path) only after his live test.
   clock — the same five fail on clean main f905732) plus MainReconcileLockingTest l3 (truncates to micros while
   Postgres rounds — fails about half the time, green on main by chance). Both quirks need their own ClickUp task.
 
+**Deleted Shopify variants Part B (2026-12-11; V293 — V291 is R4's exchange hold, V292 A4a's purge; branch `feat/deleted-variants-part-b`, PR #21,
+merged to main 2026-12-12 (fast-forward), AWAITING DEPLOY — prod is at V292).** `variants.shopify_deleted_at / _source / _checked_at` (V293; failure_class gains `variant_deleted`).
+`catalog.VariantDeletion` is THE rule: a variant is marked ONLY after a GraphQL `nodes(ids:)` read returns null
+(`ShopifyGateway.missingVariantNodes`, read-only), and cleared when the node comes back. Candidates from products/update
+(variants missing from the payload), products/delete (new topic, TOPICS_VERSION 3), the catalog import, the "product was
+deleted" push errors (`VariantDeletionSweepJob`, :25 UTC, re-check after 24 h) and the one-off backfill
+(`POST /api/v1/ops/variant-deletion/backfill {tenantId?, apply}`, X-Ops-Secret, dry run by default — marks metadata only).
+Hide rule `VariantDeletion.hiddenSql` (deleted AND no piece in custody): /catalog, stock list, receiving / stock-take
+search; bazar setup and portal ExchangeOptions / ExchangeCatalogue never offer a deleted variant at all. Key
+`shopifyDeleted: true` only when set (catalog, stock list, Lookup's variant). 409 `VARIANT_DELETED_IN_SHOPIFY` (EN + AR):
+receiving line + finalize, factory label run create / print, tag labels; transfer / bazar send-out scan, count and
+receipt sends refuse with the same code; scanning existing pieces elsewhere unchanged. Failed definite claims on a marked
+variant → `variant_deleted`: no retry, out of inventory_increment_sync_failed / void_hold_sync_failed; alert
+`shopify_variant_deleted` (MEDIUM, condition-only, one per marked variant with pieces in custody, link
+`/inventory?remap=<id>`). In-app fix: `GET /variants/{id}/remap-candidates` (dry run per twin) and
+`POST /variants/{id}/remap {toVariantId}` (owner / manager) → VariantRemapService, Stock tab badge "Deleted in Shopify" +
+"Move pieces" dialog. **Remap rule changes (approved 2026-12-10):** options compared only when both variants have them
+(Rove); a dead receipt claim APPLIED before the deletion (deletion = LEAST(shopify_deleted_at, first "was deleted"
+refusal)) gets a new claim on the live twin, the applied one stays as history (Burgundy); applied at/after → refused;
+proof of deletion now also accepts the Part B mark. A moving piece's OWN claim that failed only because the variant is gone (`variant_deleted` or "product was
+deleted", either sign) no longer blocks: it is closed `superseded_by_repair`, nothing re-sent — the receipt's +1 per moving
+piece already counts it on the live variant (approved 2026-12-11, "supersede only"); any other open / failed piece claim
+still refuses. Help text for `transfer_stock_not_removed` now matches #19 (write stores: don't edit Shopify by hand). Tests `DeletedVariantsHttpAppUserTest` (14, whole app as app_user,
+revert-checked). Next: deploy, run the backfill dry run per tenant, then hs-sparkle once the merchant CANCELS stock take
+da67ad17 (don't finalize, don't touch it).
+
 **Yearly everywhere + hosted upgrades (2026-12-11; NO migration; merged to main ff204ba3, DEPLOYED 11 Dec 20:40).**
 Live-tested on tenant A: Plus→Pro, 200 EGP on the hosted page, settled by the reconcile path at 20:50 (Kashier sent no
 webhook); renewal date unchanged. Contents:
@@ -466,6 +492,12 @@ Main / PastDue / Trial / Scheduled / Mobile / PaymentMethod / Shell / Bars bar 2
 - Tests: ShopifyExchangeHoldHttpAppUserTest 15/15 as app_user (submit → held → dispatch → fulfilled, each end → undone, auto-release + re-approve fresh cycle, keep-held setting, merge, Lookup held + fulfil at create, Lookup switch-off golden, warnings, ambiguous fulfil never re-sent), wire / guard (g1–g6) / safety-rules / end-blocker tests, frontend drawer x1–x9 + settings s1–s6, browser EN/LTR + AR/RTL (Chromium + WebKit). All 7 revert checks red (5a skip, foreign hold release, undo with transactions, close while FO held, re-send after an unclear fulfil, reconcile term, ingest qty 0).
 - Full backend 6135: red only ExchangeBackfillTest + z1 (known); BazarSetupTest (DB read timeout), PortalOnDemandLookupTest.e1 green alone; leak registries gained `PUT /tenant/shopify-returns-sync/exchange-hold` (SKIP R_CONFIG). Frontend 2818 (analyticsSummary r2 flake, green alone), browser 516 (phoneHeaderPlacement flake, green alone), tsc + vite build clean.
 - Decided in the build (review): a released request that is approved with the replacement out of stock gets today's 409 REPLACEMENT_OUT_OF_STOCK (drawer note explains); a fresh cycle waits until the old return is fully ended and retires its actions (`action = 'retired'`); the exchange-hold switch needs the S5 sync switch on; stale_balance amount = the undone line's exchange price; a hold dropped after a Step 5a skip reopens it as 'failed' (owed −1, CRITICAL alert).
+- **R4 + fix 1 deployed 2026-12-11/12 (V291).** Switch ON for tenant marwan only (Settings → Returns portal), every other tenant OFF.
+  Live check on marwan-nnrumxdy:
+  (1) happy path RR-K7S3L7 / #1041: held at Traced Main 12s after submit, price matched, approve OK, fulfilled with tracking 9128392189123, Step 5a skipped (shopify_exchange_line) so Shopify's fulfilment was the only −1, returned item processed, return closed, request exchanged, 50.00 due as expected;
+  (2) reject RR-7F8SCG / #1042: hold undone 35s after held, return cancelled; known stale balance shown on the paid order.
+  Still to test: merge / approve together, auto-release (set 1 day), Lookup exchange.
+  Follow-ups: the 'Create returns in Shopify' settings text still says Traced never refunds in Shopify (outdated since R3); old test orders leave Oxygen/Hidden at −1 available on marwan; branches with clashing migrations (admin-a4a V287, feat/deleted-variants-part-b V291, claude/project-thread-kmyvft V291) must renumber to V292+ before merge.
 - **R4 fix 1 merged 2026-12-12 (89a02c45): exchange line uses variantId; GraphQL validation errors are definite failures; drawer/list count the request's own held unit. Deploy, then Try again on RR-R23WAQ.**
 - **R4 fix 1 (2026-12-11, branch `r4-fix-1`, merged 2026-12-12, NOT deployed) — live check on tenant marwan failed.** (1) `ExchangeLineItem.variant { id }` does not exist in Admin API 2026-04 (only scalar `variantId`): it was selected in `RETURN_CREATE_EXCHANGE` (the submit-time returnCreate) and `EXCHANGE_STATE_QUERY` (read-back) → Shopify answered `undefinedField` with no data, nothing ran (RR-R23WAQ / RR-AKNERD: no return on #1041). Fixed + every returns / R4 document now validated against the 2026-04 schema (`ShopifyR4GraphQLSchemaTest`, fixture `src/test/resources/shopify/admin-2026-04-schema.json.gz`, test-only validator `ShopifyAdminSchema`). (2) A no-data answer whose errors are ALL GraphQL validation codes is now DEFINITE (retryable), never failed_ambiguous. (3) "Out of stock" on RR-R23WAQ: the approve re-check was right; the drawer's `replacementInStock` and the Returns list's `choose_replacement` ignored the request's OWN from-submit hold (d83eae7c: 1 at Main, held by RR-R23WAQ itself → 0). Both now add the request's own units back (`VariantStockService.heldByRequest(s)`); test `ShopifyExchangeHoldOwnStockHttpAppUserTest`. RR-AKNERD's commitment was released on reject (status not in HOLD_COMMITTED_SQL). Approved test edits: the fakes in ShopifyExchangeHoldHttpAppUserTest (2 lines) and ShopifyExchangeHoldWireTest.w1 now use `variantId`. **After deploy:** RR-R23WAQ — owner presses "Try again" in the drawer (failed_ambiguous → fresh cycle); RR-AKNERD — nothing to do (rejected, nothing in Shopify).
 - **R4 merged 2026-12-11 (952f4b36), migration V291. Per-tenant switch OFF everywhere. Deploy not before 12 Dec; then switch on for tenant marwan only and run the live check.**

@@ -431,6 +431,7 @@ public class TransferService {
         // 3. A damaged piece: refused by a bazar / one-way move, taken by a "send out and back" transfer.
         if ("damaged".equals(status)) {
             if (damagedRefusal != null) return SendPiece.no(damagedRefusal);
+            if (variantDeleted(tenantId, variantId)) return SendPiece.no(VARIANT_DELETED);
             return new SendPiece(null, pieceId, variantId, fromLocationId, true);
         }
         // WRONG_STATUS: otherwise the piece must be available.
@@ -440,7 +441,19 @@ public class TransferService {
                 "القطعة غير متاحة (الحالة الحالية: " + status + ")"));
         }
 
+        if (variantDeleted(tenantId, variantId)) return SendPiece.no(VARIANT_DELETED);
         return new SendPiece(null, pieceId, variantId, fromLocationId, false);
+    }
+
+    /** Deleted variants Part B: a piece of a variant deleted in Shopify is never added to a transfer (or a bazar). */
+    private static final ScanOutResult VARIANT_DELETED = ScanOutResult.rejected(
+        com.traceability.catalog.VariantDeletion.BLOCKED_CODE,
+        com.traceability.catalog.VariantDeletion.BLOCKED_EN, com.traceability.catalog.VariantDeletion.BLOCKED_AR);
+
+    private boolean variantDeleted(UUID tenantId, UUID variantId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+            "SELECT EXISTS (SELECT 1 FROM variants v WHERE v.tenant_id = ? AND v.id = ? AND v.shopify_deleted_at IS NOT NULL)",
+            Boolean.class, tenantId, variantId));
     }
 
     /** The line and the line's running total after one piece was claimed and sent. */
@@ -604,6 +617,9 @@ public class TransferService {
             return CountResult.rejected("INVALID_QUANTITY", "Send between 1 and " + MAX_COUNT_MOVE + " pieces at a time.",
                 "أرسل من 1 إلى " + MAX_COUNT_MOVE + " قطعة في المرة.", 0);
         }
+        if (variantDeleted(tenantId, variantId)) {
+            return CountResult.rejected(VARIANT_DELETED.code(), VARIANT_DELETED.messageEn(), VARIANT_DELETED.messageAr(), 0);
+        }
         UUID main = fulfillmentLocationId(tenantId);
         UUID destination = (UUID) transfer.get("destination_location_id");
 
@@ -744,6 +760,9 @@ public class TransferService {
             "AND NOT EXISTS (SELECT 1 FROM transfer_pieces tp WHERE tp.piece_id = p.id AND tp.outcome IS NULL) " +
             "ORDER BY p.created_at, p.id LIMIT ? FOR UPDATE OF p",
             args.toArray());
+        if (picked.stream().anyMatch(r -> variantDeleted(tenantId, (UUID) r.get("variant_id")))) {
+            return ReceiptSendResult.rejected(VARIANT_DELETED.code(), VARIANT_DELETED.messageEn(), VARIANT_DELETED.messageAr());
+        }
         String meta = transferMeta(transferId, BAZAR_TYPE, false, clientRequestId, "receipt");
         List<String> sent = new ArrayList<>();
         for (Map<String, Object> row : picked) {
