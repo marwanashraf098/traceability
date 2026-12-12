@@ -134,14 +134,22 @@ from other processes.
   green.** A5b changed `BillingReceiptSender` (the copy send) — those 15 tests cover the receipt path and pass.
   **Your call:** accept it as the container-startup flake, or I rerun the whole suite.
 
+**Combined billing + admin run (your request, 2026-12-12 19:34 → 19:39, no other suite running):** every test class
+under `com.traceability.billing` and `com.traceability.admin`, plus MigrationSmokeTest, MigrationVersionGuardTest and
+NotTracedBackfillTest: **103 classes, 749 tests, 0 failures, 0 errors (1 skipped) — BUILD SUCCESS.**
+`BillingReceiptsHttpAppUserTest` 15/15 green in that run; AdminBillingActionsHttpAppUserTest 16/16;
+BillingPlanChangeHttpAppUserTest 17/17; AdminActionsHttpAppUserTest (A4a) 9/9.
+
 **Full frontend suite (`npx vitest run`, after the backend):** 2,915 run, 1 failure.
 - **NOT on your allowed list — `bazarB6c.test.tsx` "no answer: Complete is re-sent with the SAME request id …"**
-  (a timing test). **Rerun alone: 13/13 green.** A5b's frontend changes are only under `src/admin` and
+  (a timing test). **Rerun alone: 13/13 green.** **Accepted by you as a flake (2026-12-12).** A5b's frontend changes are only under `src/admin` and
   `src/test/admin`; nothing outside admin imports them.
 - `test:browser` not run (no `ui.tsx` change).
 
-**V294 — re-checked right after the runs:** origin/main is still 455a3fae; V294 is free there and on every remote
-branch; `admin-a5b` contains origin/main. Re-check once more right before merging.
+**V294 — re-checked after the combined run (2026-12-12 ~19:40):** still free on origin/main and every remote branch.
+origin/main moved to **c3c0b34f** (the location archive guard, PR #24 — no migration; the only file both sides touched
+is docs/PROGRESS.md). `admin-a5b` is still on 455a3fae: **rebase once more right before merging** (expect only a
+PROGRESS.md conflict), then re-check V294.
 
 ## 7. Follow-ups (not built)
 
