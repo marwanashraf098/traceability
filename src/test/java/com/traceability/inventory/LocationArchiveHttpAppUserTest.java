@@ -43,8 +43,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the guard counts the pieces physically at the location ({@link LocationOccupancy}) — never the plan-limit set — and
  * open transfers to OR from it.
  * <p>
- * Revert checks: guard back on {@code PlanUsage.countedPieceSql} → a1 (lost / destroyed block), a2 (transferred_out not
- * counted) and a5 (plan_held not counted) red; the open-transfer check back on the destination only → a7 red.
+ * Revert checks (run 2026-12-12): guard back on {@code PlanUsage.countedPieceSql} → a1 (lost / destroyed block), a2
+ * (transferred_out not counted), a3 (the lost pieces counted too) and a5 (plan_held not counted) red; the open-transfer
+ * check back on the destination only → a7 red.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Testcontainers
