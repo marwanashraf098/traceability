@@ -288,7 +288,10 @@ public class BillingFacts {
             "from_plan_code", "from_interval", "to_plan_code", "to_interval", "scheduled_plan_code",
             "scheduled_interval", "held_pieces", "deactivated_users", "archived_locations", "released_pieces",
             "reactivated_users", "unarchived_locations", "status", "kind", "dry_run", "scheduled_change",
-            "trial_ends_at", "trial_end_reason", "days_left", "days_total", "credit_minor");
+            "trial_ends_at", "trial_end_reason", "days_left", "days_total", "credit_minor",
+            // A5b — subscription actions on the merchant's behalf
+            "days", "extension_days_total", "from", "to", "effective_at", "source", "was", "receipt_number",
+            "admin_run_id");
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -299,6 +302,9 @@ public class BillingFacts {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("runningMode", settings.runningMode());
         out.put("core", readCore(tenantId));
+        List<Integer> ext = jdbc.queryForList("SELECT trial_extension_days FROM billing_subscriptions WHERE tenant_id = ?",
+                Integer.class, tenantId);
+        out.put("trialExtensionDays", ext.isEmpty() ? 0 : ext.get(0));   // A5b
         out.put("usage", readUsage(tenantId));
 
         out.put("cards", jdbc.query("""
@@ -353,10 +359,11 @@ public class BillingFacts {
                 }, tenantId));
 
         out.put("receipts", jdbc.query("""
-                SELECT receipt_number, kind, mode, amount_minor, currency, paid_at, send_status, send_attempts, sent_at,
+                SELECT id, receipt_number, kind, mode, amount_minor, currency, paid_at, send_status, send_attempts, sent_at,
                        last_send_error
                   FROM billing_receipts WHERE tenant_id = ? ORDER BY issued_at DESC, id DESC LIMIT 50""", (rs, i) -> {
             Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", rs.getObject("id").toString());   // A5b — "Send a receipt copy" names it
             m.put("number", rs.getString("receipt_number"));
             m.put("kind", rs.getString("kind"));
             m.put("mode", rs.getString("mode"));

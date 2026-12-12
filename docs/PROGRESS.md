@@ -4,6 +4,7 @@
 
 ## Current state
 
+<<<<<<< HEAD
 **Allshades hotfixes — transfer departure catch-up (V296) + archive "they're gone" confirm — BUILT on branch
 `fix/allshades-catch-up-and-archive-confirm`, NOT merged, NOT deployed (2026-12-12).**
 - **Fix 1 — catch-up claim (V296, approved by Marawan 2026-12-12).** A round-trip send that left pieces out
@@ -27,9 +28,14 @@
 - Tests: TransferCatchUpHttpAppUserTest c0–c7, LocationArchiveGoneHttpAppUserTest g1–g5 (both whole app as app_user;
   revert-checked: no confirm → g1 red; alert's catch-up clause off → c2 red), frontend archiveTransferredOutGone.test.tsx.
   Existing tests unchanged (VariantRemapHttpAppUserTest still green — its fixture isn't counting at Main). Registry
-  additions: PortalOrderLeakTest / ShadowOrderLeakTest (`transfer-catch-up`), MigrationSmokeTest 294, NotTracedBackfillTest 239.
+  additions: PortalOrderLeakTest / ShadowOrderLeakTest (`transfer-catch-up`), MigrationSmokeTest 295, NotTracedBackfillTest 240 (V294 from main merged in).
 - After deploy: catch-up for P002924 / P002951 (dry run → apply) → check Shopify Main = 10, reconcile target 10 / in
   sync → the other 6 pieces. The merchant archives Lokaminia himself with the confirm.
+=======
+**Super admin A5b — MERGED (main b5754bd4) + DEPLOYED 2026-12-12 ~20:40 Cairo (prod V294); prod rehearsal PASSED.** Report: `REPORT-A5B.md`; runbook `docs/runbooks/admin-a5b-rollout.md`. Eight billing action kinds on the A4a framework (extend trial / undo, next month free, downgrade at period end, cancel / undo cancel, receipt copy, retry via Pay now) through `billing.onbehalf.BillingOnBehalf` → billing's own services (runAs, app_user), admin actor on every ledger row, V294 guard allow-list (billing kinds only; sign_out / purge stay hatch-only); "cancel wins" voids a pending free month at the cancel's end. Prod checks: V294 applied after V295 (out-of-order); guard allows the billing kinds; hatch #20 still refuses non-purge / sign_out; 19 definer functions; traced_admin grants on admin_action_runs unchanged (S/I/U), none on billing_subscriptions. Rehearsal on testMagicLink (3e745dba…): extend +7 (16 → 23 Dec, ledger trial_extended actor admin + run id, notice sent) → undo (back to 16 Dec, trial_extension_undone actor admin, days 0); retry refused (save card off), 0 charge attempts. Known follow-ups: undo-extension e-mail sends a trial_extended notice (ClickUp 123ru7v4th4); exempt-from-panel (billing session); free month then month → year upgrade; "Complimentary" line in owner payment history; voiding an unused free month from owner screens; y4 time-of-day flake (billing session, 123ru7v4rnf).
+
+**Super admin A5b — Step 0 (2026-12-12; DIAGNOSIS ONLY, no code / migration / commit; branch `admin-a5b`, worktree `~/Documents/traceability-a5b`).** Report: `REPORT-A5B-STEP0.md`. ClickUp 123ru7v4r08. Next free migration V294 (V293 = feat/deleted-variants-part-b). Key finding: A4a executes every action inside hatch #20 and its guard trigger forbids traced_admin from executing a run, so billing actions (Java, app_user, runAs) need the guard relaxed for billing kinds only (V294) plus a two-pool claim → billing tx (ledger row with admin_run_id) → settle. Missing in billing: trial extension (conflicts with "trialEndsAt is the ONE function"), complimentary period (new `complimentary` period status, no receipt), DB-backed exemption (env-only today; exempting a paying store makes the undo charge a backdated period), admin cancel source, receipt "copy" resend (sender is at-most-once), actor-aware overloads. Retry is refused in prod while save card is off. Waiting on decisions 0, 0b, A–I before any code.
+>>>>>>> origin/main
 
 **Location archive guard fix — MERGED (PR #24, merge commit `248a0360`) and DEPLOYED to prod 2026-12-12 by Marawan. No prod
 data touched, no migration. Live check still PENDING: Allshades › Lokaminia "Archive" should refuse with 8 pieces + the

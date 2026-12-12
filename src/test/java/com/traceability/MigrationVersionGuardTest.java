@@ -25,12 +25,8 @@ class MigrationVersionGuardTest {
     static final Path MIGRATIONS = Path.of("src/main/resources/db/migration");
     static final Pattern VERSIONED = Pattern.compile("^V(\\d+)__.+\\.sql$");
 
-    /**
-     * V38 was never used (MigrationSmokeTest says so too). V294 is reserved for the admin-a5b branch, which hasn't
-     * merged yet (V295 was taken on main first) — remove 294 from this set when admin-a5b's V294 merges.
-     * Any other gap is a mistake.
-     */
-    static final Set<Integer> KNOWN_GAPS = Set.of(38, 294);
+    /** V38 was never used (MigrationSmokeTest says so too). Any other gap is a mistake. */
+    static final Set<Integer> KNOWN_GAPS = Set.of(38);
 
     @Test
     void every_migration_version_is_used_exactly_once_with_no_unexplained_gap() throws IOException {

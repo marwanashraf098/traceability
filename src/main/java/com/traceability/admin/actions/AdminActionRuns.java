@@ -82,6 +82,64 @@ public class AdminActionRuns {
         return ids.isEmpty() ? Optional.empty() : Optional.of(ids.get(0));
     }
 
+    // ── A5b — billing kinds (executed in Java; V294's guard allows exactly these transitions) ───────────────────────
+
+    /**
+     * A billing draft with its dry run (computed by billing under RLS) frozen; the hash is computed by SQL from the
+     * stored jsonb, the same way {@link #hashOf} recomputes it before execute. Throws DuplicateKeyException when the
+     * tenant already has a live run.
+     */
+    public UUID insertBillingDraft(ActionKind kind, UUID tenantId, String tenantLabel, Map<String, Object> params,
+                                   UUID createdBy, Map<String, Object> dryRun) {
+        if (!kind.billing) throw new IllegalArgumentException("not a billing kind");
+        return db.jdbc().queryForObject("""
+                INSERT INTO admin_action_runs (kind, tenant_id, tenant_label, params, created_by, dry_run, dry_run_hash)
+                SELECT ?, ?, left(?, 200), ?::jsonb, ?, d, encode(sha256(convert_to(d::text, 'UTF8')), 'hex')
+                  FROM (SELECT ?::jsonb AS d) x
+                RETURNING id""", UUID.class, kind.wire, tenantId, tenantLabel == null ? "" : tenantLabel, json(params),
+                createdBy, json(dryRun));
+    }
+
+    /** The hash a dry run would get ({@link #insertBillingDraft}'s formula). */
+    public String hashOf(Map<String, Object> dryRun) {
+        return db.jdbc().queryForObject("SELECT encode(sha256(convert_to(?::jsonb::text, 'UTF8')), 'hex')",
+                String.class, json(dryRun));
+    }
+
+    /** confirmed → executing (the one-executor guard). False when the run isn't confirmed any more. */
+    public boolean markExecuting(UUID id) {
+        return db.jdbc().update("UPDATE admin_action_runs SET status = 'executing' WHERE id = ? AND status = 'confirmed' "
+                + "AND kind = ANY (?)", id, billingWires()) == 1;
+    }
+
+    /** executing → done with the result (before / after / outcome). */
+    public boolean markDone(UUID id, Map<String, Object> result) {
+        return db.jdbc().update("""
+                UPDATE admin_action_runs SET status = 'done', executed_at = now(), ended_at = now(), result = ?::jsonb,
+                       notice_pending = true, notice_since = now(), notice_sent_to = '{}'
+                 WHERE id = ? AND status = 'executing'""", json(result), id) == 1;
+    }
+
+    /** executing → failed with a code (and what billing said), nothing applied. */
+    public boolean failExecuting(UUID id, String error, Map<String, Object> result) {
+        return db.jdbc().update("""
+                UPDATE admin_action_runs SET status = 'failed', error = left(?, 200), ended_at = now(),
+                       result = ?::jsonb, notice_pending = true, notice_since = now(), notice_sent_to = '{}'
+                 WHERE id = ? AND status = 'executing'""", error, result == null ? null : json(result), id) == 1;
+    }
+
+    /** Billing runs still 'executing' 15 minutes after their confirmation (a crash between apply and record). */
+    public List<Run> stuckBillingRuns() {
+        return db.jdbc().query(SELECT + " WHERE r.status = 'executing' AND r.kind = ANY (?) "
+                + "AND r.confirmed_at < now() - interval '15 minutes' ORDER BY r.created_at", this::row,
+                (Object) billingWires());
+    }
+
+    private static String[] billingWires() {
+        return java.util.Arrays.stream(ActionKind.values()).filter(k -> k.billing).map(k -> k.wire)
+                .toArray(String[]::new);
+    }
+
     public Optional<Run> find(UUID id) {
         List<Run> r = db.jdbc().query(SELECT + " WHERE r.id = ?", this::row, id);
         return r.isEmpty() ? Optional.empty() : Optional.of(r.get(0));

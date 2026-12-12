@@ -50,6 +50,9 @@ public final class BillingNoticeEmail {
             case "trial_reminder" -> trialReminder(prefix, payload, test, billingUrl);
             case "trial_ended" -> trialEnded(prefix, payload, test, billingUrl);
             case "owner_reminder" -> ownerReminder(prefix, payload, test, billingUrl);
+            case "trial_extended" -> trialExtended(prefix, payload, test, billingUrl);
+            case "complimentary_period" -> complimentaryPeriod(prefix, payload, test, billingUrl);
+            case "cancel_undone" -> cancelUndone(prefix, payload, test, billingUrl);
             default -> throw new IllegalArgumentException("unknown notice kind");
         };
     }
@@ -148,6 +151,20 @@ public final class BillingNoticeEmail {
             ar.add(row("يبدأ في", ReceiptFormat.dateAr(day)));
             en.add(row("Starts on", ReceiptFormat.dateEn(day)));
         }
+        boolean admin = "admin".equals(text(p, "source"));
+        if (admin) {
+            // A5b — scheduled by Traced on the merchant's behalf: say what happens and when, never "you changed".
+            String dayEn = day == null ? "the end of your paid period" : ReceiptFormat.dateEn(day);
+            String dayAr = day == null ? "نهاية الفترة المدفوعة" : ReceiptFormat.dateAr(day);
+            return new Rendered(subject, page(subject, test,
+                    "ستتغير باقتك في " + dayAr,
+                    "ستبقى على باقتك الحالية حتى " + dayAr + "، ثم يتم التجديد على الباقة الجديدة.",
+                    "لأي استفسار تواصل معنا، أو راجع الإعدادات ← الفوترة.", ar,
+                    "Your plan will change on " + dayEn,
+                    "You keep your current plan until " + dayEn + ", then you renew on the new plan.",
+                    "Questions? Reply to this email or open Settings → Billing.", en,
+                    "الفوترة", "Billing", url));
+        }
         return new Rendered(subject, page(subject, test,
                 "تم جدولة تغيير الباقة",
                 "ستبقى على باقتك الحالية حتى نهاية الفترة المدفوعة، ثم يتم التجديد على الباقة الجديدة.",
@@ -174,11 +191,17 @@ public final class BillingNoticeEmail {
             ar.add(row("الانتقال إلى المجانية في", ReceiptFormat.dateAr(day)));
             en.add(row("Moves to Free on", ReceiptFormat.dateEn(day)));
         }
+        boolean admin = "admin".equals(text(p, "source"));
+        // A5b — an admin cancel is worded neutrally: when it ends, never "you cancelled".
         String introAr = shopify
                 ? "تم حذف تطبيق Traced من متجرك على Shopify، لذلك لن يتم تجديد اشتراكك."
+                : admin
+                ? "سينتهي اشتراكك في " + (day == null ? "نهاية الفترة المدفوعة" : ReceiptFormat.dateAr(day)) + "."
                 : "تم إلغاء اشتراكك ولن يتم تجديده.";
         String introEn = shopify
                 ? "The Traced app was uninstalled from your Shopify store, so your subscription won't renew."
+                : admin
+                ? "Your subscription will end on " + (day == null ? "the end of your paid period" : ReceiptFormat.dateEn(day)) + "."
                 : "Your subscription was cancelled and won't renew.";
         return new Rendered(subject, page(subject, test,
                 "لن يتم تجديد اشتراكك", introAr,
@@ -399,6 +422,89 @@ public final class BillingNoticeEmail {
                 "Nothing was deleted — your data and stock are all still there. Choose a plan any time from "
                         + "Settings → Billing.", en,
                 "اختار باقة", "Choose a plan", url));
+    }
+
+    // ── Super admin A5b ───────────────────────────────────────────────────────
+
+    /** A5b — an admin extended (or shortened back) a running trial (payload: paid_start_date, last_day). */
+    private static Rendered trialExtended(String prefix, JsonNode p, boolean test, String url) {
+        LocalDate first = date(p, "paid_start_date");
+        LocalDate last = date(p, "last_day");
+        String subject = prefix + "تم تحديث موعد انتهاء تجربتك في Traced / Your Traced trial dates changed";
+        List<String[]> ar = new ArrayList<>();
+        List<String[]> en = new ArrayList<>();
+        if (last != null) {
+            ar.add(row("آخر يوم في التجربة", ReceiptFormat.dateAr(last)));
+            en.add(row("Last day of your trial", ReceiptFormat.dateEn(last)));
+        }
+        if (first != null) {
+            ar.add(row("تبدأ الباقات المدفوعة في", ReceiptFormat.dateAr(first)));
+            en.add(row("Paid plans start on", ReceiptFormat.dateEn(first)));
+        }
+        String lastAr = last == null ? "" : ReceiptFormat.dateAr(last);
+        String lastEn = last == null ? "" : ReceiptFormat.dateEn(last);
+        return new Rendered(subject, page(subject, test,
+                "تجربتك تنتهي الآن في " + lastAr,
+                "تجربتك المجانية لباقة Max مستمرة حتى نهاية يوم " + lastAr + ".",
+                "تقدر تختار باقة في أي وقت من الإعدادات ← الفوترة.", ar,
+                "Your trial now ends on " + lastEn,
+                "Your free Max trial continues until the end of " + lastEn + ".",
+                "You can choose a plan any time from Settings → Billing.", en,
+                "الفوترة", "Billing", url));
+    }
+
+    /** A5b — the next month is complimentary (payload: plan_code, interval, next_charge_at). */
+    private static Rendered complimentaryPeriod(String prefix, JsonNode p, boolean test, String url) {
+        String plan = ReceiptFormat.planName(text(p, "plan_code"));
+        Instant next = instant(p, "next_charge_at");
+        LocalDate day = next == null ? null : next.atZone(BillingLaunch.CAIRO).toLocalDate();
+        String dayEn = day == null ? "" : ReceiptFormat.dateEn(day);
+        String dayAr = day == null ? "" : ReceiptFormat.dateAr(day);
+        String subject = prefix + "شهرك القادم علينا / Your next month is on us";
+        List<String[]> ar = new ArrayList<>();
+        List<String[]> en = new ArrayList<>();
+        if (!plan.isEmpty()) {
+            ar.add(row("الباقة", "Traced " + plan));
+            en.add(row("Plan", "Traced " + plan));
+        }
+        if (day != null) {
+            ar.add(row("الخصم القادم", dayAr));
+            en.add(row("Next charge", dayEn));
+        }
+        return new Rendered(subject, page(subject, test,
+                "شهرك القادم علينا",
+                "شهرك القادم علينا — باقتك تفضل " + plan + "، والخصم القادم في " + dayAr + ".",
+                "لن يتم خصم أي مبلغ عن هذا الشهر.", ar,
+                "Your next month is on us",
+                "Your next month is on us — your plan stays " + plan + ", next charge " + dayEn + ".",
+                "Nothing is charged for that month.", en,
+                "الفوترة", "Billing", url));
+    }
+
+    /** A5b — an admin undid a scheduled cancel (payload: plan_code, interval, renews_at). */
+    private static Rendered cancelUndone(String prefix, JsonNode p, boolean test, String url) {
+        String plan = ReceiptFormat.planName(text(p, "plan_code"));
+        Instant at = instant(p, "renews_at");
+        LocalDate day = at == null ? null : at.atZone(BillingLaunch.CAIRO).toLocalDate();
+        String subject = prefix + "اشتراكك في Traced مستمر / Your Traced subscription continues";
+        List<String[]> ar = new ArrayList<>();
+        List<String[]> en = new ArrayList<>();
+        if (!plan.isEmpty()) {
+            ar.add(row("الباقة", "Traced " + plan));
+            en.add(row("Plan", "Traced " + plan));
+        }
+        if (day != null) {
+            ar.add(row("التجديد القادم", ReceiptFormat.dateAr(day)));
+            en.add(row("Next renewal", ReceiptFormat.dateEn(day)));
+        }
+        return new Rendered(subject, page(subject, test,
+                "اشتراكك مستمر",
+                "اشتراكك لن ينتهي — سيتم تجديده كالمعتاد.",
+                "يمكنك مراجعة اشتراكك من الإعدادات ← الفوترة.", ar,
+                "Your subscription continues",
+                "Your subscription won't end — it renews as usual.",
+                "You can review it from Settings → Billing.", en,
+                "الفوترة", "Billing", url));
     }
 
     /** Free plan gate — a manager / worker asked the owner to pay (payload: requested_by, hide_at). */

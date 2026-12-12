@@ -12,6 +12,9 @@ import com.traceability.admin.search.IdentifierDetector.Interpretation;
 import com.traceability.admin.search.IdentifierDetector.Kind;
 import com.traceability.admin.search.SearchTermHasher;
 import com.traceability.admin.snapshot.TenantDirectory;
+import com.traceability.billing.BillingActor;
+import com.traceability.billing.onbehalf.BillingOnBehalf;
+import com.traceability.billing.onbehalf.OnBehalfRefused;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
@@ -54,10 +57,12 @@ public class AdminActionsService {
     private final MerchantsService merchants;
     private final TenantDirectory directory;
     private final ActionNotices notices;
+    private final BillingOnBehalf billing;
 
     public AdminActionsService(AdminActionRuns runs, AdminSessions sessions, AdminAudit audit, AdminResolver resolver,
                                SearchTermHasher hasher, MerchantsService merchants, TenantDirectory directory,
-                               ActionNotices notices) {
+                               ActionNotices notices, BillingOnBehalf billing) {
+        this.billing = billing;
         this.runs = runs;
         this.sessions = sessions;
         this.audit = audit;
@@ -129,7 +134,13 @@ public class AdminActionsService {
     // ── preview / draft ─────────────────────────────────────────────────────────────────────────────────────────
 
     public Map<String, Object> preview(ActionKind kind, UUID tenantId) {
-        Map<String, Object> pv = runs.preview(kind, tenantId).orElseThrow(AdminException::notFound);
+        return preview(kind, tenantId, Map.of());
+    }
+
+    /** A4a kinds: hatch #20's preview. A5b billing kinds: billing's dry run (may carry a {@code refusal}). */
+    public Map<String, Object> preview(ActionKind kind, UUID tenantId, Map<String, Object> params) {
+        Map<String, Object> pv = kind.billing ? billingPreview(kind, tenantId, params)
+                : runs.preview(kind, tenantId).orElseThrow(AdminException::notFound);
         Map<String, Object> out = new LinkedHashMap<>(pv);
         runs.list(null, null, tenantId, 20).stream()
                 .filter(r -> List.of("draft", "confirmed", "executing").contains(r.status())).findFirst()
@@ -140,6 +151,12 @@ public class AdminActionsService {
     /** A draft with its dry run frozen. Refused (409, with the preview) while any release check fails. */
     public AdminActionRuns.Run createDraft(AdminPrincipal p, ActionKind kind, UUID tenantId, boolean releaseTrialClaim,
                                            Client client) {
+        return createDraft(p, kind, tenantId, releaseTrialClaim, Map.of(), client);
+    }
+
+    public AdminActionRuns.Run createDraft(AdminPrincipal p, ActionKind kind, UUID tenantId, boolean releaseTrialClaim,
+                                           Map<String, Object> billingParams, Client client) {
+        if (kind.billing) return createBillingDraft(p, kind, tenantId, billingParams, client);
         Map<String, Object> params = new LinkedHashMap<>();
         if (kind == ActionKind.PURGE) params.put("release_trial_claim", releaseTrialClaim);
         java.util.Optional<UUID> id;
@@ -176,7 +193,7 @@ public class AdminActionsService {
         if (!p.steppedUp(Instant.now())) throw AdminException.stepUpRequired();
         byte[] cred = sessions.stepUpCredential(p.sessionId());
         if (cred == null) throw AdminException.stepUpRequired();
-        if (!nameMatches(body == null ? null : body.typedName(), r.tenantLabel())) {
+        if (r.kind().typedName && !nameMatches(body == null ? null : body.typedName(), r.tenantLabel())) {
             audit(p, "action_confirm_refused", r, client, Map.of("reason", "typed_name"));
             throw AdminException.badRequest("TYPED_NAME_MISMATCH",
                     "Type the merchant's name exactly as shown to confirm.");
@@ -187,7 +204,178 @@ public class AdminActionsService {
             }
             audit(p, "action_confirm", r, client, Map.of());
         }
-        return execute(p, runId, client);
+        return r.kind().billing ? executeBilling(p, runId, client) : execute(p, runId, client);
+    }
+
+    // ── A5b — billing kinds ─────────────────────────────────────────────────────────────────────────────────────
+
+    /** Allowed parameters per billing kind (anything else is refused before billing sees it). */
+    static Map<String, Object> billingParams(ActionKind kind, Map<String, Object> in) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        Map<String, Object> src = in == null ? Map.of() : in;
+        switch (kind) {
+            case TRIAL_EXTEND -> {
+                Object d = src.get("days");
+                int days;
+                try {
+                    days = d instanceof Number n ? n.intValue() : Integer.parseInt(String.valueOf(d));
+                } catch (NumberFormatException e) {
+                    throw AdminException.badRequest("BAD_PARAMS", "Choose 1 to 30 days.");
+                }
+                if (days < 1 || days > 30) throw AdminException.badRequest("BAD_PARAMS", "Choose 1 to 30 days.");
+                out.put("days", days);
+            }
+            case PLAN_DOWNGRADE -> {
+                Object plan = src.get("planCode");
+                Object interval = src.get("interval");
+                if (!(plan instanceof String ps) || !List.of("plus", "pro", "max").contains(ps)
+                        || !(interval instanceof String is) || !List.of("month", "year").contains(is)) {
+                    throw AdminException.badRequest("BAD_PARAMS", "Choose a plan and an interval.");
+                }
+                out.put("planCode", ps);
+                out.put("interval", is);
+            }
+            case RECEIPT_COPY -> {
+                try {
+                    out.put("receiptId", UUID.fromString(String.valueOf(src.get("receiptId"))).toString());
+                } catch (IllegalArgumentException e) {
+                    throw AdminException.badRequest("BAD_PARAMS", "Choose a receipt.");
+                }
+            }
+            default -> { }
+        }
+        return out;
+    }
+
+    private Map<String, Object> billingPreview(ActionKind kind, UUID tenantId, Map<String, Object> params) {
+        Map<String, Object> pv = billing.preview(kind.wire, tenantId, billingParams(kind, params));
+        if (!Boolean.TRUE.equals(pv.get("found"))) throw AdminException.notFound();
+        return pv;
+    }
+
+    private AdminActionRuns.Run createBillingDraft(AdminPrincipal p, ActionKind kind, UUID tenantId,
+                                                   Map<String, Object> in, Client client) {
+        Map<String, Object> params = billingParams(kind, in);
+        Map<String, Object> pv = billingPreview(kind, tenantId, params);
+        if (pv.get("refusal") instanceof Map<?, ?> ref) {
+            throw AdminException.conflict(String.valueOf(ref.get("code")), String.valueOf(ref.get("message")));
+        }
+        UUID id;
+        try {
+            @SuppressWarnings("unchecked") Map<String, Object> tenant = (Map<String, Object>) pv.get("tenant");
+            id = runs.insertBillingDraft(kind, tenantId, String.valueOf(tenant.get("name")), params, p.adminUserId(), pv);
+        } catch (DuplicateKeyException e) {
+            throw AdminException.conflict("RUN_IN_PROGRESS",
+                    "Another action for this merchant is open. Finish or cancel it first.");
+        }
+        AdminActionRuns.Run r = runs.find(id).orElseThrow();
+        audit(p, "action_draft", r, client, Map.of());
+        return r;
+    }
+
+    /**
+     * Executes a confirmed billing run in Java: the confirmation must be < 10 min old; billing's dry run is re-run and
+     * must hash exactly like the frozen one; confirmed → executing (committed); billing applies it in its own
+     * transaction (idempotent on the run id); executing → done with before / after, or failed with billing's code.
+     */
+    private AdminActionRuns.Run executeBilling(AdminPrincipal p, UUID runId, Client client) {
+        AdminActionRuns.Run r = runs.find(runId).orElseThrow(AdminException::notFound);
+        if (r.confirmedAt() == null || r.confirmedAt().isBefore(Instant.now().minusSeconds(600))) {
+            runs.expire(runId);
+            audit(p, "action_expired", r, client, Map.of());
+            throw refusal("A4A_RUN_EXPIRED");
+        }
+        Map<String, Object> fresh;
+        try {
+            fresh = billing.preview(r.kind().wire, r.tenantId(), r.params());
+        } catch (RuntimeException e) {
+            fresh = null;
+        }
+        String code = null;
+        if (fresh == null || !Boolean.TRUE.equals(fresh.get("found"))) code = "A5B_TENANT_NOT_FOUND";
+        else if (fresh.get("refusal") instanceof Map<?, ?> ref) code = "A5B_REFUSED:" + ref.get("code");
+        else if (!runs.hashOf(fresh).equals(r.dryRunHash())) code = "A4A_DRY_RUN_CHANGED";
+        if (code != null) {
+            boolean ended = runs.fail(runId, code);
+            audit(p, "action_failed", r, client, Map.of("code", code, "ended", ended));
+            notices.nudge();
+            if (code.startsWith("A5B_REFUSED:") && fresh.get("refusal") instanceof Map<?, ?> ref) {
+                throw AdminException.conflict(String.valueOf(ref.get("code")), String.valueOf(ref.get("message")));
+            }
+            throw refusal(code.startsWith("A5B_") ? "A4A_DRY_RUN_CHANGED" : code);
+        }
+        if (!runs.markExecuting(runId)) {
+            throw AdminException.conflict("RUN_NOT_OPEN", "This action changed meanwhile. Reload it.");
+        }
+        Map<String, Object> result;
+        try {
+            result = billing.apply(r.kind().wire, r.tenantId(), r.params(),
+                    BillingActor.admin(p.adminUserId(), runId));
+        } catch (OnBehalfRefused e) {
+            Map<String, Object> res = new LinkedHashMap<>();
+            res.put("refusal", Map.of("code", e.code(), "message", e.getMessage()));
+            runs.failExecuting(runId, "A5B_REFUSED:" + e.code(), res);
+            audit(p, "action_failed", r, client, Map.of("code", "A5B_REFUSED:" + e.code()));
+            notices.nudge();
+            throw AdminException.conflict(e.code(), e.getMessage());
+        } catch (RuntimeException e) {
+            // Unknown: did billing commit before the failure? Its ledger row with this run id answers.
+            boolean applied;
+            try {
+                applied = billing.applied(r.tenantId(), runId);
+            } catch (RuntimeException ignored) {
+                applied = false;
+                log.warn("admin billing action {} kind={}: apply failed and the check failed too ({}) — left executing",
+                        runId, r.kind().wire, e.getClass().getSimpleName());
+                throw new AdminException(HttpStatus.INTERNAL_SERVER_ERROR, "A5B_UNKNOWN",
+                        "It failed and we couldn't confirm whether it applied — it will be settled automatically.");
+            }
+            String c = "A5B_ERROR:" + e.getClass().getSimpleName();
+            if (applied) {
+                runs.markDone(runId, Map.of("outcome", "applied", "note", "applied; the confirmation step failed"));
+                audit(p, "action_done", runs.find(runId).orElseThrow(), client, Map.of("note", "applied_after_error"));
+            } else {
+                runs.failExecuting(runId, c, null);
+                audit(p, "action_failed", r, client, Map.of("code", c));
+            }
+            notices.nudge();
+            log.warn("admin billing action {} kind={} tenant={} error={} applied={}", runId, r.kind().wire, r.tenantId(),
+                    e.getClass().getSimpleName(), applied);
+            if (applied) return runs.find(runId).orElseThrow();
+            throw new AdminException(HttpStatus.INTERNAL_SERVER_ERROR, "A5B_FAILED",
+                    "It failed and nothing changed (" + c + ").");
+        }
+        runs.markDone(runId, result);
+        AdminActionRuns.Run done = runs.find(runId).orElseThrow();
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("outcome", result.get("outcome"));
+        d.put("before", result.get("before"));
+        d.put("after", result.get("after"));
+        audit(p, "action_done", done, client, d);
+        notices.nudge();
+        return done;
+    }
+
+    /** Billing runs left 'executing' (a crash between billing's commit and the record): settled from billing's ledger. */
+    public int settleStuckBillingRuns() {
+        int n = 0;
+        for (AdminActionRuns.Run r : runs.stuckBillingRuns()) {
+            try {
+                boolean applied = billing.applied(r.tenantId(), r.id());
+                boolean ended = applied
+                        ? runs.markDone(r.id(), Map.of("outcome", "applied", "note", "settled by the sweep"))
+                        : runs.failExecuting(r.id(), "A5B_NOT_APPLIED", null);
+                if (ended) {
+                    audit.record(null, applied ? "action_done" : "action_failed", null, null,
+                            details(r, Map.of("by", "sweep", "applied", applied)));
+                    n++;
+                }
+            } catch (RuntimeException e) {
+                log.warn("admin billing action sweep: run {} not settled ({})", r.id(), e.getClass().getSimpleName());
+            }
+        }
+        if (n > 0) notices.nudge();
+        return n;
     }
 
     private AdminActionRuns.Run execute(AdminPrincipal p, UUID runId, Client client) {

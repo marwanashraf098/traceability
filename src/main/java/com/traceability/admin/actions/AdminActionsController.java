@@ -62,11 +62,26 @@ public class AdminActionsController {
     }
 
     @GetMapping("/preview")
-    public Map<String, Object> preview(@RequestParam String kind, @RequestParam UUID tenantId) {
-        return actions.preview(kindOf(kind), tenantId);
+    public Map<String, Object> preview(@RequestParam String kind, @RequestParam UUID tenantId,
+                                       @RequestParam(required = false) Integer days,
+                                       @RequestParam(required = false) String planCode,
+                                       @RequestParam(required = false) String interval,
+                                       @RequestParam(required = false) String receiptId) {
+        return actions.preview(kindOf(kind), tenantId, params(days, planCode, interval, receiptId));
     }
 
-    public record CreateBody(String kind, UUID tenantId, Boolean releaseTrialClaim) {}
+    /** A5b billing kinds carry their parameters (days / planCode + interval / receiptId); A4a kinds ignore them. */
+    public record CreateBody(String kind, UUID tenantId, Boolean releaseTrialClaim, Integer days, String planCode,
+                             String interval, String receiptId) {}
+
+    private static Map<String, Object> params(Integer days, String planCode, String interval, String receiptId) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        if (days != null) m.put("days", days);
+        if (planCode != null) m.put("planCode", planCode);
+        if (interval != null) m.put("interval", interval);
+        if (receiptId != null) m.put("receiptId", receiptId);
+        return m;
+    }
 
     @PostMapping
     public Map<String, Object> create(@AuthenticationPrincipal AdminPrincipal p,
@@ -75,7 +90,9 @@ public class AdminActionsController {
             throw AdminException.badRequest("BAD_REQUEST", "Choose an action and a merchant.");
         }
         return json(actions.createDraft(p, kindOf(body.kind()), body.tenantId(),
-                Boolean.TRUE.equals(body.releaseTrialClaim()), AdminAuthController.client(req)), true);
+                Boolean.TRUE.equals(body.releaseTrialClaim()),
+                params(body.days(), body.planCode(), body.interval(), body.receiptId()),
+                AdminAuthController.client(req)), true);
     }
 
     @PostMapping("/{id}/confirm")
@@ -100,6 +117,8 @@ public class AdminActionsController {
         m.put("id", r.id());
         m.put("kind", r.kind().wire);
         m.put("kindLabel", r.kind().label);
+        m.put("billing", r.kind().billing);
+        m.put("typedName", r.kind().typedName);
         m.put("tenantId", r.tenantId());
         m.put("tenantName", r.tenantLabel());
         m.put("status", r.status());

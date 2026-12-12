@@ -118,6 +118,38 @@ public class ActionNotices {
 
     record Mail(String subject, List<String> lines) {}
 
+    /** A5b — the subscription fields a billing run's e-mail may show: codes, dates, numbers, booleans only. */
+    static final List<String> BILLING_FIELDS = List.of("state", "mode", "planCode", "interval", "currentPeriodEnd",
+            "trialEndsAt", "trialExtensionDays", "cancelAtPeriodEnd", "cancelSource", "scheduledPlanCode",
+            "scheduledInterval", "nextPeriodStatus");
+    private static final java.util.regex.Pattern SAFE_VALUE =
+            java.util.regex.Pattern.compile("[a-z_]{1,32}|\\d{4}-\\d{2}-\\d{2}T[0-9:.]+Z|-?\\d{1,9}|true|false");
+
+    /** Outcome, refusal code and before → after of the allow-listed fields; anything else (or unsafe-looking) dropped. */
+    static void billingLines(Map<String, Object> result, List<String> lines) {
+        Object outcome = result.get("outcome");
+        if (outcome != null && SAFE_VALUE.matcher(outcome.toString()).matches()) lines.add("Outcome: " + outcome);
+        if (result.get("refusal") instanceof Map<?, ?> ref && ref.get("code") != null
+                && ref.get("code").toString().matches("[A-Z0-9_]{1,40}")) {
+            lines.add("Refused: " + ref.get("code"));
+        }
+        Map<?, ?> before = result.get("before") instanceof Map<?, ?> b ? b : Map.of();
+        Map<?, ?> after = result.get("after") instanceof Map<?, ?> a ? a : Map.of();
+        for (String f : BILLING_FIELDS) {
+            String b = safe(before.get(f));
+            String a = safe(after.get(f));
+            if (b == null && a == null) continue;
+            if (java.util.Objects.equals(a, b)) lines.add(f + ": " + a);
+            else lines.add(f + ": " + (b == null ? "—" : b) + " → " + (a == null ? "—" : a));
+        }
+    }
+
+    private static String safe(Object v) {
+        if (v == null) return null;
+        String s = v.toString();
+        return SAFE_VALUE.matcher(s).matches() ? s : null;
+    }
+
     /** The whole content of a notice — ids, counts and codes only (ActionNoticesPiiTest). */
     static Mail mail(String kind, String status, UUID runId, UUID tenantId, String error, Map<String, Object> result) {
         String label = ActionKind.fromWire(kind).map(k -> k.label).orElse(kind);
@@ -135,6 +167,7 @@ public class ActionNotices {
             if (v instanceof Number) keep.put(k, v);
         }
         for (var e : keep.entrySet()) lines.add(e.getKey().replace('_', ' ') + ": " + e.getValue());
+        if (result != null && ActionKind.fromWire(kind).map(k -> k.billing).orElse(false)) billingLines(result, lines);
         return new Mail(word + " — " + label + " — run " + runId.toString().substring(0, 8), lines);
     }
 }
