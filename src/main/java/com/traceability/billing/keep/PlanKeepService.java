@@ -151,6 +151,8 @@ public class PlanKeepService {
                     bl.add(LocationBlockers.json(blk));
                 }
                 if (!bl.isEmpty()) l.put("blockers", bl);
+                long here = LocationBlockers.piecesHere(jdbc, tenantId, (UUID) r.get("id"));
+                if (here > 0) l.put("piecesHere", here);   // LocationOccupancy — present only when > 0
             }
             locations.add(l);
         }

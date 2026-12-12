@@ -168,8 +168,10 @@ public class LocationController {
     }
 
     /**
-     * Kashier S6b — "Archive location" (owner / manager). Only a location with no counted piece
-     * (PieceStatus.COUNTS_TOWARD_LIMIT) and no open transfer to it; never the main warehouse or the default location.
+     * Kashier S6b — "Archive location" (owner / manager). Only a location with no piece physically there
+     * ({@link LocationOccupancy} — 2026-12-12: was the plan-limit set, which blocked on written-off pieces and missed
+     * stock moved there one way) and no open transfer to or from it (as LocationBlockers.find); never the main
+     * warehouse or the default location.
      * Archived = not counted toward the plan's location limit, left out of GET /locations, never receives stock.
      * Nothing is deleted; archiving an archived location answers the same. 404 for another tenant's location.
      */
@@ -187,15 +189,16 @@ public class LocationController {
                 if (Boolean.TRUE.equals(l.get("is_fulfillment")) || Boolean.TRUE.equals(l.get("is_default"))) {
                     throw com.traceability.billing.entitlements.EntitlementException.cannotArchiveMain();
                 }
-                Long pieces = jdbc.queryForObject(
-                    "SELECT count(*) FROM pieces p WHERE p.tenant_id = ? AND p.current_location_id = ? AND " +
-                    com.traceability.billing.entitlements.PlanUsage.countedPieceSql("p"), Long.class, tenantId, id);
+                LocationOccupancy.Count here = LocationOccupancy.count(jdbc, tenantId, id);
                 Long openTransfers = jdbc.queryForObject(
-                    "SELECT count(*) FROM transfers WHERE tenant_id = ? AND destination_location_id = ? " +
-                    "  AND status NOT IN ('closed', 'cancelled')", Long.class, tenantId, id);
-                long p = pieces == null ? 0 : pieces;
+                    "SELECT count(*) FROM transfers WHERE tenant_id = ? " +
+                    "  AND (source_location_id = ? OR destination_location_id = ?) " +
+                    "  AND status NOT IN ('closed', 'cancelled')", Long.class, tenantId, id, id);
                 long t = openTransfers == null ? 0 : openTransfers;
-                if (p + t > 0) throw com.traceability.billing.entitlements.EntitlementException.locationNotEmpty(p, t);
+                if (here.pieces() + t > 0) {
+                    throw com.traceability.billing.entitlements.EntitlementException.locationNotEmpty(
+                        here.pieces(), here.transferredOut(), t);
+                }
                 jdbc.update("UPDATE locations SET archived_at = now(), archived_by = ? WHERE id = ? AND tenant_id = ?",
                     principal == null ? null : principal.userId(), id, tenantId);
             }

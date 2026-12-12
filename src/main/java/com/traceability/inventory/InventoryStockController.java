@@ -85,6 +85,9 @@ public class InventoryStockController {
      * pieces — a round trip leaves them out_on_transfer, a relocate transferred_out, neither ever
      * 'available' there — so its "At location" count is these three and its available is null
      * (nothing there can be picked; the screen shows a dash).
+     * <p>
+     * Good stock only — narrower than {@link LocationOccupancy} (the "is it at this location" rule, which also counts
+     * damaged, on hold, allocated, plan-held … pieces). The difference is known and intended (2026-12-12).
      */
     static final String AT_OTHER_LOCATION_STATUSES_SQL =
         "('available', 'out_on_transfer', 'transferred_out')";

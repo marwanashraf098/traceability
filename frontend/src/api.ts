@@ -6066,7 +6066,7 @@ export interface KeepView {
   chosenAt?: string
   users?: { id: string; name: string; role: string; keep: boolean; locked?: boolean }[]
   locations?: { id: string; name: string; pieces: number; keep: boolean; main?: boolean; locked?: boolean
-                blockers?: PlanBlocker[] }[]
+                blockers?: PlanBlocker[]; piecesHere?: number }[]
   pieces?: {
     counted: number
     notHoldable: number
@@ -6171,7 +6171,9 @@ export interface FreeGateOwnerView {
   plans: FreeGatePlan[]
   recommendedPlan: string | null
   users: { id: string; name: string; role: 'owner' | 'manager' | 'worker'; keeps: boolean; you?: boolean }[]
-  locations: { id: string; name: string; pieces: number; main: boolean; kept: boolean; blockers?: PlanBlocker[] }[]
+  locations: { id: string; name: string; pieces: number; main: boolean; kept: boolean; blockers?: PlanBlocker[]
+               /** Pieces physically at the location (LocationOccupancy), present only when > 0 on a location not kept. */
+               piecesHere?: number }[]
   confirm: { keptLocation: string | null; keptLocations?: string[]; keptUsers?: string[]; sellableKept: number; alwaysKept: number; total: number
              limit: number | null; signedOut: number; archived: number; held: number; fits: boolean
              /** What Traced does by itself at confirm (cancel transfers, end bazars, …). */

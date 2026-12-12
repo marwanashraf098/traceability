@@ -119,6 +119,9 @@ public class StockTakeService {
      * cleared when a piece ships, so without this a count expected delivered / with_courier / lost /
      * destroyed pieces too. Applies to sessions opened from now on; existing snapshots are kept.
      * DemoSeeder.snapshotAllPiecesAtLocation mirrors this list.
+     * <p>
+     * Not {@link LocationOccupancy} (the "is it at this location" rule): a count does not expect transferred_out or
+     * out_on_transfer pieces. The difference is known and intended (2026-12-12) — change neither to match the other.
      */
     public static final String PHYSICALLY_PRESENT_STATUSES_SQL =
         "('available', 'damaged', 'on_hold', 'reserved', 'packed', 'awaiting_pickup', 'return_pending_inspection', " +

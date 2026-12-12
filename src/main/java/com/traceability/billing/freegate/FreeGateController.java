@@ -109,6 +109,8 @@ public class FreeGateController {
                 List<Map<String, Object>> bl = new ArrayList<>();
                 for (LocationBlockers.Blocker b : LocationBlockers.find(jdbc, tenantId, id)) bl.add(LocationBlockers.json(b));
                 if (!bl.isEmpty()) m.put("blockers", bl);
+                long here = LocationBlockers.piecesHere(jdbc, tenantId, id);
+                if (here > 0) m.put("piecesHere", here);   // LocationOccupancy — present only when > 0
                 others.add(id);
             }
             locations.add(m);

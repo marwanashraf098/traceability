@@ -74,21 +74,33 @@ public class EntitlementException extends ApiException {
             HttpStatus.FORBIDDEN, d);
     }
 
-    public static EntitlementException locationNotEmpty(long pieces, long openTransfers) {
+    /**
+     * "Archive location" refused (LocationController.archive): {@code pieces} physically there (LocationOccupancy), of
+     * which {@code transferredOut} were moved there one way — those get a "Bring back" hint — and {@code openTransfers}
+     * to or from it.
+     */
+    public static EntitlementException locationNotEmpty(long pieces, long transferredOut, long openTransfers) {
         Map<String, Object> d = new LinkedHashMap<>();
         d.put("pieces", pieces);
         d.put("openTransfers", openTransfers);
+        if (transferredOut > 0) d.put("transferredOut", transferredOut);
         if (pieces == 0) {
             return new EntitlementException(Code.LOCATION_NOT_EMPTY,
-                "A transfer to this location is still open. Close or cancel it before archiving the location.",
-                "ما زال هناك نقل مفتوح إلى هذا الموقع. أغلقه أو ألغِه قبل أرشفة الموقع.",
+                "A transfer to or from this location is still open. Close or cancel it before archiving the location.",
+                "ما زال هناك نقل مفتوح إلى هذا الموقع أو منه. أغلقه أو ألغِه قبل أرشفة الموقع.",
                 HttpStatus.CONFLICT, d);
         }
-        return new EntitlementException(Code.LOCATION_NOT_EMPTY,
-            "This location still has " + pieces + (pieces == 1 ? " piece" : " pieces")
-                + ". Move them or write them off before archiving it.",
-            "هذا الموقع ما زال به " + pieces + " قطعة. انقلها أو اشطبها قبل أرشفة الموقع.",
-            HttpStatus.CONFLICT, d);
+        String en = "This location still has " + pieces + (pieces == 1 ? " piece" : " pieces")
+            + ". Move them or write them off before archiving it.";
+        String ar = "هذا الموقع ما زال به " + pieces + " قطعة. انقلها أو اشطبها قبل أرشفة الموقع.";
+        if (transferredOut > 0) {
+            en += " " + transferredOut + (transferredOut == 1 ? " of them was" : " of them were")
+                + " moved here for good — use Transfers › Bring back to return "
+                + (transferredOut == 1 ? "it." : "them.");
+            ar += " منها " + transferredOut + " قطعة نُقلت إلى هنا نقلًا دائمًا — استخدم «إرجاع للمخزن الرئيسي» "
+                + "في صفحة النقل لإعادتها.";
+        }
+        return new EntitlementException(Code.LOCATION_NOT_EMPTY, en, ar, HttpStatus.CONFLICT, d);
     }
 
     public static EntitlementException cannotArchiveMain() {

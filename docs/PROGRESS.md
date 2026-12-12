@@ -4,6 +4,32 @@
 
 ## Current state
 
+**Location archive guard fix on branch `fix/location-archive-guard` (2026-12-12) — NOT merged, NOT deployed, no prod data
+touched, no migration.** Allshades couldn't archive Lokaminia ("still has 87 pieces"): `LocationController.archive`
+counted `PieceStatus.COUNTS_TOWARD_LIMIT` (the plan-limit set), so it blocked on 87 LOST pieces (written off when two
+round trips closed 9 Dec) and missed 8 `transferred_out` pieces (a one-way move, still physically there).
+- New shared rule `inventory.LocationOccupancy` ("is a piece physically at / headed to its location"): available,
+  reserved, packed, awaiting_pickup, return_pending_inspection, damaged, on_hold, out_on_transfer, transferred_out,
+  plan_held. Deliberately separate from the billing set — never reuse one for the other. `LocationOccupancyStatusTest`
+  makes every new PieceStatus pick a side.
+- Guard: counts by that rule; open transfers to OR from the location (was destination only — matches
+  `LocationBlockers.find`). `LOCATION_NOT_EMPTY` keeps its shape + `details.transferredOut` (present only when > 0) and a
+  "Bring back" hint in EN + AR for those pieces.
+- `LocationBlockers.piecesHere` → `piecesHere` (present only when > 0) on a location not kept in the Free gate view and
+  the Settings › Billing keep view; shown under the blockers ("N pieces are still at this location"). Display only.
+- Comments only on `StockTakeService.PHYSICALLY_PRESENT_STATUSES_SQL` and `InventoryStockController.AT_OTHER_LOCATION_STATUSES_SQL`
+  (known, intended differences). Plan-downgrade archive (PlanKeep) untouched — it skips the guard by design (S7b).
+- Prod read-only check after the fix's SQL: Lokaminia → 8 pieces (all transferred_out), 87 lost not counted, 0 open
+  transfers. The merchant must Bring back those 8 before archiving.
+- Known gap (not fixed, needs a decision): a plan archive (PlanKeep) holds only `available` pieces, so transferred_out
+  pieces at a plan-archived location can't be brought back from the UI (no screen lists archived locations as a source).
+- Tests: LocationArchiveHttpAppUserTest a1–a9 (whole app as app_user; revert-checked: old guard → a1 / a2 / a3 / a5 /
+  a7 red), LocationOccupancyStatusTest o1–o4, frontend keepPanelPiecesHere.test.tsx. `PlanHoldGuardTest.g2` allowlists
+  `LocationOccupancy.java` (read-only classification; g1 / g3 still keep every plan_held transition in PlanKeep).
+- Full backend suite (6,352 tests): reds only ExchangeBackfillTest, ShopifyNativeReturnsMirrorTest.z1_golden (known),
+  MigrationVersionGuardTest (V294 gap — fixed on main by PR #23, merged in), PlanHoldGuardTest.g2 (fixed above);
+  BazarCartHttpTest + ShopifyOAuthDay2Test failed signup in setup under load, green alone.
+
 **Deleted variants Part B — DEPLOYED + backfill applied (2026-12-12).** V293 applied on prod 2026-12-12 02:09 (main
 `d6398f5f`).
 - Webhook topics v3 on 56 / 57 connected stores; **mashwar (wu8khc-e0.myshopify.com) stayed on v2** — the products/delete

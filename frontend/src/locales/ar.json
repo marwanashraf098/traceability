@@ -9360,7 +9360,13 @@
         "pieces_other": "{{count}} قطعة",
         "main": "المستودع الرئيسي",
         "note": "المواقع التي لا تحتفظ بها تُؤرشف وتبقى قطعها مكانها، وتُحجز قطعها.",
-        "archivedOn": "سيُؤرشف في {{date}} — {{text}}"
+        "archivedOn": "سيُؤرشف في {{date}} — {{text}}",
+        "piecesHere_zero": "لا قطع في هذا الموقع",
+        "piecesHere_one": "ما زالت قطعة واحدة في هذا الموقع",
+        "piecesHere_two": "ما زالت قطعتان في هذا الموقع",
+        "piecesHere_few": "ما زالت {{count}} قطع في هذا الموقع",
+        "piecesHere_many": "ما زالت {{count}} قطعة في هذا الموقع",
+        "piecesHere_other": "ما زالت {{count}} قطعة في هذا الموقع"
       },
       "pieces": {
         "title": "القطع في المخزون",
@@ -9540,7 +9546,13 @@
       "kept": "محتفَظ به",
       "archived": "سيُؤرشف",
       "pieces": "{{count}} قطعة",
-      "archivedNote": "سيُؤرشف — {{text}}"
+      "archivedNote": "سيُؤرشف — {{text}}",
+      "piecesHere_zero": "لا قطع في هذا الموقع",
+      "piecesHere_one": "ما زالت قطعة واحدة في هذا الموقع",
+      "piecesHere_two": "ما زالت قطعتان في هذا الموقع",
+      "piecesHere_few": "ما زالت {{count}} قطع في هذا الموقع",
+      "piecesHere_many": "ما زالت {{count}} قطعة في هذا الموقع",
+      "piecesHere_other": "ما زالت {{count}} قطعة في هذا الموقع"
     },
     "pieces": {
       "title": "أي القطع تبقى قابلة للبيع؟",
