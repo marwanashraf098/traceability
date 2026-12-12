@@ -30,13 +30,15 @@ public class BillingNotices {
 
     public static final Set<String> KINDS = Set.of("payment_failed", "downgraded", "card_expiring", "limit_80",
             "limit_100", "downgrade_scheduled", "cancel_scheduled", "keep_reminder", "pieces_held", "plan_restored",
-            "trial_reminder", "trial_ended", "owner_reminder");
+            "trial_reminder", "trial_ended", "owner_reminder",
+            // Super admin A5b
+            "trial_extended", "complimentary_period", "cancel_undone");
     /** Free plan gate — "Remind the owner to pay": switched by {@code TRACED_BILLING_FREE_GATE_ENABLED}. */
     public static final Set<String> GATE_KINDS = Set.of("owner_reminder");
     /** Kashier S6b — the plan-limit emails: switched by {@code TRACED_ENTITLEMENTS_NOTICES_ENABLED}, not the billing one. */
     public static final Set<String> LIMIT_KINDS = Set.of("limit_80", "limit_100");
     /** Kashier S8 — the trial emails: switched by {@code TRACED_BILLING_TRIAL_NOTICES_ENABLED}, not the billing one. */
-    public static final Set<String> TRIAL_KINDS = Set.of("trial_reminder", "trial_ended");
+    public static final Set<String> TRIAL_KINDS = Set.of("trial_reminder", "trial_ended", "trial_extended");
 
     private final JdbcTemplate jdbc;
     private final JobScheduler jobs;

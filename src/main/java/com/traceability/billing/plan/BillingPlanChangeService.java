@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.traceability.billing.BillingCardCipher;
 import com.traceability.billing.BillingPeriods;
 import com.traceability.billing.BillingRollout;
+import com.traceability.billing.BillingActor;
 import com.traceability.billing.BillingSubscriptionWriter;
 import com.traceability.billing.BillingSubscriptionWriter.Plan;
 import com.traceability.billing.kashier.KashierAmount;
@@ -929,8 +930,26 @@ public class BillingPlanChangeService {
 
     /** A downgrade / yearly → monthly change at the end of the current period, at the version frozen NOW. */
     public ScheduleResult schedule(UUID tenantId, UUID userId, String planCode, String interval) {
+        return schedule(tenantId, userId, null, planCode, interval);
+    }
+
+    /**
+     * Super admin A5b — the same scheduled change on the merchant's behalf (never Free: a cancel is its own action;
+     * never an upgrade). Ledger actor admin; the owner's notice says the plan will change, not "you changed".
+     * A dry run of plan changes, or a run already applied, refuses ({@link PlanChangeException} UNAVAILABLE).
+     */
+    public ScheduleResult schedule(UUID tenantId, BillingActor actor, String planCode, String interval) {
+        if (actor == null) throw new IllegalArgumentException("actor");
+        if ("free".equals(planCode)) throw new PlanChangeException(PlanChangeException.Code.NOT_A_SCHEDULED_CHANGE);
+        return schedule(tenantId, null, actor, planCode, interval);
+    }
+
+    private ScheduleResult schedule(UUID tenantId, UUID userId, BillingActor actor, String planCode, String interval) {
         return TenantContext.runAs(tenantId, () -> tx.execute(s -> {
             lockTenant(tenantId);
+            if (actor != null && (settings.dryRun() || actor.alreadyApplied(jdbc, tenantId))) {
+                throw new PlanChangeException(PlanChangeException.Code.UNAVAILABLE);
+            }
             Sub sub = loadSub(tenantId, true);
             Quote q = quoteFor(tenantId, sub, planCode, interval, OffsetDateTime.now(ZoneOffset.UTC));
             if (q.kind() == PlanChangeRules.Kind.CANCEL) return cancelLocked(tenantId, userId, sub, "owner");
@@ -948,8 +967,10 @@ public class BillingPlanChangeService {
             ObjectNode d = planDetails(q);
             d.put("effective_at", sub.periodEnd().toInstant().toString());
             d.put("new_price_minor", q.newPriceMinor());
-            userLedger(tenantId, sub.id(), "plan_change_scheduled", userId, d);
+            if (actor != null) actor.ledger(jdbc, tenantId, sub.id(), "plan_change_scheduled", d);
+            else userLedger(tenantId, sub.id(), "plan_change_scheduled", userId, d);
             ObjectNode n = JSON.createObjectNode();
+            if (actor != null) n.put("source", "admin");
             n.put("from_plan_code", q.from().code());
             n.put("plan_code", q.to().code());
             n.put("interval", q.to().interval());
@@ -969,6 +990,76 @@ public class BillingPlanChangeService {
             Sub sub = loadSub(tenantId, true);
             quoteFor(tenantId, sub, "free", "month", OffsetDateTime.now(ZoneOffset.UTC));   // the same state checks
             return cancelLocked(tenantId, userId, sub, "owner");
+        }));
+    }
+
+    /**
+     * Super admin A5b — cancel at the end of the paid period on the merchant's behalf: {@code cancel_source = 'admin'},
+     * ledger actor admin; the owner's notice says when the subscription ends (never "you cancelled"). A dry run of plan
+     * changes, or a run already applied, refuses (UNAVAILABLE). No charge, no refund.
+     */
+    public ScheduleResult cancel(UUID tenantId, BillingActor actor) {
+        if (actor == null) throw new IllegalArgumentException("actor");
+        return TenantContext.runAs(tenantId, () -> tx.execute(s -> {
+            lockTenant(tenantId);
+            if (settings.dryRun() || actor.alreadyApplied(jdbc, tenantId)) {
+                throw new PlanChangeException(PlanChangeException.Code.UNAVAILABLE);
+            }
+            Sub sub = loadSub(tenantId, true);
+            quoteFor(tenantId, sub, "free", "month", OffsetDateTime.now(ZoneOffset.UTC));   // the same state checks
+            if (sub.cancelAtPeriodEnd()) throw new PlanChangeException(PlanChangeException.Code.ALREADY_CANCELLED);
+            if (!new BillingSubscriptionWriter(jdbc).scheduleCancel(tenantId, sub.id(), "admin", null)) {
+                throw new PlanChangeException(PlanChangeException.Code.UNAVAILABLE);
+            }
+            ObjectNode d = JSON.createObjectNode();
+            d.put("plan_code", sub.plan().code());
+            d.put("interval", sub.plan().interval());
+            d.put("effective_at", sub.periodEnd().toInstant().toString());
+            d.put("source", "admin");
+            if (sub.scheduledPlanCode() != null) d.put("replaced_scheduled_plan_code", sub.scheduledPlanCode());
+            actor.ledger(jdbc, tenantId, sub.id(), "cancel_scheduled", d);
+            ObjectNode n = JSON.createObjectNode();
+            n.put("plan_code", sub.plan().code());
+            n.put("effective_at", sub.periodEnd().toInstant().toString());
+            n.put("source", "admin");
+            notices.queue(tenantId, "cancel_scheduled", sub.id() + ":" + Instant.now(), sub.mode(), n);
+            log.info("plan cancel scheduled tenant={} at {} source=admin", tenantId, sub.periodEnd());
+            return new ScheduleResult(true, sub.periodEnd());
+        }));
+    }
+
+    /**
+     * Super admin A5b — "Undo cancel" on the merchant's behalf: drops a scheduled CANCEL only (never a scheduled plan
+     * change), while the paid period hasn't ended. Ledger actor admin; the owner's notice says the subscription
+     * continues. Refuses NOTHING_SCHEDULED when there is no cancel, UNAVAILABLE on a plan-changes dry run / repeat.
+     */
+    public ScheduleResult undoCancel(UUID tenantId, BillingActor actor) {
+        if (actor == null) throw new IllegalArgumentException("actor");
+        return TenantContext.runAs(tenantId, () -> tx.execute(s -> {
+            lockTenant(tenantId);
+            if (settings.dryRun() || actor.alreadyApplied(jdbc, tenantId)) {
+                throw new PlanChangeException(PlanChangeException.Code.UNAVAILABLE);
+            }
+            Sub sub = loadSub(tenantId, true);
+            if (sub == null || !"active".equals(sub.state()) || !sub.cancelAtPeriodEnd() || sub.periodEnd() == null
+                    || !sub.periodEnd().isAfter(OffsetDateTime.now(ZoneOffset.UTC))) {
+                throw new PlanChangeException(PlanChangeException.Code.NOTHING_SCHEDULED);
+            }
+            if (!new BillingSubscriptionWriter(jdbc).clearCancel(tenantId, sub.id())) {
+                throw new PlanChangeException(PlanChangeException.Code.NOTHING_SCHEDULED);
+            }
+            ObjectNode d = JSON.createObjectNode();
+            d.put("was", "cancel");
+            d.put("plan_code", sub.plan().code());
+            d.put("interval", sub.plan().interval());
+            actor.ledger(jdbc, tenantId, sub.id(), "scheduled_change_undone", d);
+            ObjectNode n = JSON.createObjectNode();
+            n.put("plan_code", sub.plan().code());
+            n.put("interval", sub.plan().interval());
+            n.put("renews_at", sub.periodEnd().toInstant().toString());
+            notices.queue(tenantId, "cancel_undone", sub.id() + ":" + actor.adminRunId(), sub.mode(), n);
+            log.info("plan cancel undone tenant={} by admin", tenantId);
+            return new ScheduleResult(true, sub.periodEnd());
         }));
     }
 

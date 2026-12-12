@@ -1,8 +1,11 @@
 // Super admin A5a — Subscriptions (READ-ONLY). Tiles + one row per merchant, all from the background snapshot (no
 // merchant is read on page load); filters by plan / status and a "billing day" view (paid plans start 10 Dec).
 // MerchantBilling is the merchant record's Billing section: one live read of one merchant, opened on demand.
-// Nothing here changes a plan, a subscription, a charge or a card.
+// A5b: the Billing section and each row's menu offer the subscription actions (billingActions.tsx) — each one a
+// passkey-confirmed admin action run through billing's own services; nothing here writes billing directly.
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { BILLING_ACTIONS, BillingActionDialog, BillingActions } from './billingActions'
+import type { BillingActionKind } from './api'
 import { adminApi, AdminApiError, type SubRow, type SubscriptionsPage, type SubUsage } from './api'
 import { recordPath } from './records'
 import { ago } from './merchants'
@@ -115,7 +118,7 @@ export function Subscriptions({ navigate }: { navigate: Nav }) {
         <div className="adm-scroll">
           <table className="adm-table adm-table-wide">
             <thead><tr><th>Merchant</th><th>Plan</th><th>Status</th><th>Renews / period end</th><th>Trial ends</th>
-              <th>Paid start</th><th>Pieces</th><th>Users</th><th>Locations</th><th>Last charge</th><th>Card</th><th>Flags</th></tr></thead>
+              <th>Paid start</th><th>Pieces</th><th>Users</th><th>Locations</th><th>Last charge</th><th>Card</th><th>Flags</th><th>Actions</th></tr></thead>
             <tbody>{rows.map((r) => <Row key={r.tenantId} r={r} navigate={navigate} />)}</tbody>
           </table>
         </div>
@@ -125,6 +128,7 @@ export function Subscriptions({ navigate }: { navigate: Nav }) {
 }
 
 function Row({ r, navigate }: { r: SubRow; navigate: Nav }) {
+  const [act, setAct] = useState<BillingActionKind | null>(null)
   const flags = [
     r.test && 'test account',
     r.renewalOverdue && 'renewal overdue',
@@ -152,6 +156,16 @@ function Row({ r, navigate }: { r: SubRow; navigate: Nav }) {
       <td>{lc ? `${lc.status}${lc.code ? ` (${lc.code})` : ''} · ${egp(lc.amountMinor)} · ${ago(lc.at)}` : '—'}</td>
       <td>{r.cardOnFile ? `yes${r.card?.brand ? ` · ${r.card.brand}` : ''}${r.card?.last4 ? ` ••${r.card.last4}` : ''}` : 'no'}</td>
       <td>{flags.length ? flags.join(' · ') : '—'}</td>
+      <td>
+        <select className="adm-input" aria-label={`Actions for ${r.name}`} value=""
+                onChange={(e) => setAct((e.target.value || null) as BillingActionKind | null)}>
+          <option value="">Actions…</option>
+          {BILLING_ACTIONS.filter((a) => a.kind !== 'receipt_copy').map((a) => <option key={a.kind} value={a.kind}>{a.label}</option>)}
+        </select>
+        {act && (
+          <BillingActionDialog key={act} kind={act} tenantId={r.tenantId} tenantName={r.name} onClose={() => setAct(null)} />
+        )}
+      </td>
     </tr>
   )
 }
@@ -179,7 +193,7 @@ function Table({ label, head, rows }: { label: string; head: string[]; rows: (st
 }
 
 /** Opened on demand (each open is one audited, live read of this merchant's billing). */
-export function MerchantBilling({ tenantId }: { tenantId: string }) {
+export function MerchantBilling({ tenantId, tenantName = '' }: { tenantId: string; tenantName?: string }) {
   const [open, setOpen] = useState(false)
   const [data, setData] = useState<J | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -194,12 +208,14 @@ export function MerchantBilling({ tenantId }: { tenantId: string }) {
       <summary>Billing</summary>
       {error ? <p className="adm-error" role="alert">{error}</p>
         : !data ? (open ? <p className="adm-muted" role="status">Loading billing…</p> : null)
-        : <BillingBody d={data} />}
+        : <BillingBody d={data} tenantId={tenantId} tenantName={tenantName} onChanged={() => setData(null)} />}
     </details>
   )
 }
 
-function BillingBody({ d }: { d: J }) {
+function BillingBody({ d, tenantId, tenantName, onChanged }: {
+  d: J; tenantId: string; tenantName: string; onChanged: () => void
+}) {
   const core = (d.core ?? {}) as J
   const sub = (core.subscription ?? null) as J | null
   const usage = (d.usage ?? {}) as J
@@ -214,7 +230,11 @@ function BillingBody({ d }: { d: J }) {
         <div><dt>Usage</dt><dd>{`pieces ${lim('pieces', 'piecesLimit')} · users ${lim('users', 'usersLimit')} · locations ${lim('locations', 'locationsLimit')}`
           + (Number(usage.planHeldPieces) > 0 ? ` · ${usage.planHeldPieces} plan-held` : '')}</dd></div>
         <div><dt>Kashier mode running</dt><dd>{str(d.runningMode)}</dd></div>
+        {Number(d.trialExtensionDays) > 0 && <div><dt>Trial extended</dt><dd>{`${str(d.trialExtensionDays)} days`}</dd></div>}
       </dl>
+      <BillingActions tenantId={tenantId} tenantName={tenantName}
+                      receipts={arr(d.receipts).filter((r) => r.id).map((r) => ({ id: String(r.id), number: str(r.number) }))}
+                      onDone={(r) => { if (r.status === 'done') onChanged() }} />
       <Table label="Charge attempts" head={['When', 'Kind', 'Status', 'Amount', 'Mode', 'Code']}
              rows={arr(d.attempts).map((a) => [day(a.createdAt as string), str(a.kind), str(a.status), egp(a.amountMinor as number),
                str(a.mode), [a.code, a.failureCode].filter(Boolean).join(' / ') || '—'])} />

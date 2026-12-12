@@ -159,8 +159,18 @@ export interface HealthBilling {
   rules: { rule: string; title: string; firing: { tenantId?: string; tenantName?: string; numbers: Record<string, unknown> }[] }[]
 }
 
-// A4a — Actions (code-registered only: sign_out, purge)
-export type ActionKind = 'sign_out' | 'purge'
+// A4a — Actions (code-registered only: sign_out, purge) + A5b billing kinds (run through billing's own services)
+export type BillingActionKind = 'trial_extend' | 'trial_extend_undo' | 'complimentary_month' | 'plan_downgrade'
+  | 'cancel_at_period_end' | 'cancel_undo' | 'receipt_copy' | 'retry_charge'
+export type ActionKind = 'sign_out' | 'purge' | BillingActionKind
+export interface BillingActionParams { days?: number; planCode?: string; interval?: string; receiptId?: string }
+/** A5b — billing's dry run: the subscription now, what changes, who is e-mailed — or why it's refused. */
+export interface BillingPreview {
+  kind: BillingActionKind; found: boolean; tenant?: { name: string }; runningMode?: string | null
+  params?: Record<string, unknown>; before?: Record<string, unknown>; after?: Record<string, unknown>
+  emails?: { to: string; notice?: string; what?: string; sent: boolean; why?: string }[]; notes?: string[]
+  refusal?: { code: string; message: string }
+}
 export interface ActionCheck { key: string; ok: boolean; count: number }
 export interface ActionPreview {
   kind: ActionKind; found: boolean; tenant: { id: string; name: string; created_at: string }
@@ -170,11 +180,11 @@ export interface ActionPreview {
   courier_accounts?: number; liveRunId?: string
 }
 export interface ActionRun {
-  id: string; kind: ActionKind; kindLabel: string; tenantId: string; tenantName: string; status: string
+  id: string; kind: ActionKind; kindLabel: string; billing?: boolean; typedName?: boolean; tenantId: string; tenantName: string; status: string
   createdBy: string; createdAt: string; confirmedBy?: string | null; confirmedAt?: string | null
   executedAt?: string | null; endedAt?: string | null; error?: string | null
   backupDeletedAt?: string | null; backupKeptUntil?: string | null; totalRows?: number
-  params?: Record<string, unknown>; dryRun?: ActionPreview; result?: Record<string, unknown> | null
+  params?: Record<string, unknown>; dryRun?: ActionPreview | BillingPreview; result?: Record<string, unknown> | null
 }
 export interface PurgeAccount {
   tenantId: string; tenantName: string; matchedAs: string[]; ownerEmail?: string | null; shopDomains?: string[]
@@ -236,6 +246,13 @@ export const adminApi = {
   actionConfirm: (id: string, typedName: string) =>
     call<ActionRun>('POST', `/actions/${encodeURIComponent(id)}/confirm`, { typedName }),
   actionCancel: (id: string) => call<ActionRun>('POST', `/actions/${encodeURIComponent(id)}/cancel`),
+  billingActionPreview: (kind: BillingActionKind, tenantId: string, params: BillingActionParams = {}) => {
+    const q = new URLSearchParams({ kind, tenantId })
+    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') q.set(k, String(v))
+    return call<BillingPreview>('GET', `/actions/preview?${q.toString()}`)
+  },
+  billingActionCreate: (kind: BillingActionKind, tenantId: string, params: BillingActionParams = {}) =>
+    call<ActionRun>('POST', '/actions', { kind, tenantId, ...params }),
   record: (type: string, tenantId: string, id: string) =>
     call<RecordResponse>('GET',
       `/records/${encodeURIComponent(type)}/${encodeURIComponent(tenantId)}/${encodeURIComponent(id)}`),
