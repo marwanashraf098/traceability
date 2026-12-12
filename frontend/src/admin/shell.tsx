@@ -9,12 +9,13 @@ import { Stock } from './stock'
 import { Subscriptions } from './subscriptions'
 import { RecordView, recordTitle } from './records'
 import { Search } from './search'
-import { forgetSearch } from './searchMemory'
+import { forgetSearch, requestSearch } from './searchMemory'
+import { Tabs, TopBar, type TabItem } from './ui'
 import { withStepUp } from './stepUp'
 
 export interface NavItem { path: string; label: string; ready: boolean }
 
-/** The sidebar. Items not ready are a later slice. */
+/** The top bar's tabs. Items not ready are a later slice ("Soon"). */
 export const NAV: NavItem[] = [
   { path: '/search', label: 'Search', ready: true },
   { path: '/merchants', label: 'Merchants', ready: true },
@@ -57,31 +58,25 @@ export function Shell({ email, path, navigate, onSignedOut }: {
     }
   }
 
+  const tabs: TabItem[] = NAV.map((n) => ({
+    key: n.path, href: n.path, label: n.label,
+    current: n.path === current.path, soon: !n.ready,
+  }))
+
+  // The top bar's quick search hands the query to Search in memory (never the URL); hidden on Search itself, which
+  // has its own box.
+  const quick = current.path === '/search' && !isRecord
+    ? undefined
+    : (q: string) => { requestSearch(q); navigate('/search') }
+
   return (
-    <div className="adm-shell">
-      <nav className="adm-nav" aria-label="Admin">
-        <p className="adm-brand">Traced admin</p>
-        <ul>
-          {NAV.map((n) => (
-            <li key={n.path}>
-              <a href={n.path} aria-current={n.path === current.path ? 'page' : undefined}
-                 className={n.path === current.path ? 'adm-nav-item adm-nav-active' : 'adm-nav-item'}
-                 onClick={(e) => { e.preventDefault(); navigate(n.path) }}>
-                {n.label}
-                {!n.ready && <span className="adm-soon">Soon</span>}
-              </a>
-            </li>
-          ))}
-        </ul>
-      </nav>
-      <div className="adm-main">
-        <header className="adm-top">
+    <div className="adm-app">
+      <TopBar email={email} onLogout={logout} onSearch={quick}
+              tabs={<Tabs label="Admin" items={tabs} onSelect={navigate} />} />
+      <main className="adm-main">
+        <div className="adm-pagehead">
           <h1>{isRecord ? recordTitle(path) : current.label}</h1>
-          <div className="adm-row">
-            <span className="adm-muted">{email}</span>
-            <button className="adm-btn" onClick={logout}>Log out</button>
-          </div>
-        </header>
+        </div>
         <div className="adm-page">
           {isRecord ? <RecordView path={path} navigate={navigate} />
             : current.path === '/search' ? <Search navigate={navigate} />
@@ -94,7 +89,7 @@ export function Shell({ email, path, navigate, onSignedOut }: {
             : current.path === '/security' ? <Security onSignedOut={onSignedOut} />
             : <ComingSoon label={current.label} />}
         </div>
-      </div>
+      </main>
     </div>
   )
 }

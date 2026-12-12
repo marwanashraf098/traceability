@@ -1,0 +1,62 @@
+/* Admin restyle (ClickUp 123ru7v4th5) — the "signups board" design tokens. ONE place for every colour, radius and
+   type size the admin panel uses; admin.css and the shared pieces in ./index.tsx read only these variables.
+   Strict admin CSP (style-src 'self', font-src 'self'): no web font is loaded — Geist would come from Google Fonts,
+   which the CSP blocks, so the stack is system-ui. No inline styles anywhere. */
+:root {
+  color-scheme: light dark;
+  --adm-font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --adm-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --adm-bg: #F3F4F6;
+  --adm-surface: #FFFFFF;
+  --adm-surface-2: #F7F8FA;
+  --adm-line: #E3E6EA;
+  --adm-ink: #111315;
+  --adm-muted: #5F6670;
+  --adm-accent: #2563EB;
+  --adm-accent-soft: #DCE7FE;
+  --adm-accent-strong: #1D4ED8;
+  --adm-good: #15803D;
+  --adm-good-soft: #DCFCE7;
+  --adm-warn: #92400E;
+  --adm-warn-soft: #FEF3C7;
+  --adm-warn-line: #F5D98B;
+  --adm-bad: #B91C1C;
+  --adm-bad-soft: #FDE4E4;
+  --adm-solid: #111315;
+  --adm-solid-ink: #FFFFFF;
+  --adm-topbar: rgba(243, 244, 246, 0.94);
+  --adm-focus: #2563EB;
+
+  --adm-r-card: 18px;
+  --adm-r-tile: 16px;
+  --adm-r-ctl: 10px;
+  --adm-r-pill: 999px;
+  --adm-page-max: 1180px;
+}
+
+/* The board has no dark palette; this one is derived from it (same roles, same contrast direction). */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --adm-bg: #0E1012;
+    --adm-surface: #171A1E;
+    --adm-surface-2: #1E2227;
+    --adm-line: #2B3036;
+    --adm-ink: #ECEEF1;
+    --adm-muted: #9BA3AD;
+    --adm-accent: #60A5FA;
+    --adm-accent-soft: #1C2B4A;
+    --adm-accent-strong: #93C5FD;
+    --adm-good: #4ADE80;
+    --adm-good-soft: #12301E;
+    --adm-warn: #FBBF24;
+    --adm-warn-soft: #362A0C;
+    --adm-warn-line: #5C4714;
+    --adm-bad: #F87171;
+    --adm-bad-soft: #3B1717;
+    --adm-solid: #ECEEF1;
+    --adm-solid-ink: #0E1012;
+    --adm-topbar: rgba(14, 16, 18, 0.92);
+    --adm-focus: #60A5FA;
+  }
+}

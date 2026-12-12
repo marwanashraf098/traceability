@@ -2,10 +2,10 @@
 // every match across merchants, grouped by record type, with masked summaries only. The query is never put in the
 // page URL (it may be a phone or an email). Reveal shows one unmasked field after a passkey step-up; the server logs
 // every search and every reveal.
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { adminApi, AdminApiError, type SearchMatch, type SearchResult } from './api'
 import { recordPath, RevealFields } from './records'
-import { lastSearch, rememberSearch } from './searchMemory'
+import { lastSearch, rememberSearch, takePendingSearch } from './searchMemory'
 
 const GROUP_LABELS: Record<string, string> = {
   order: 'Orders',
@@ -99,19 +99,33 @@ export function Search({ navigate }: { navigate: (path: string) => void }) {
   const [q, setQ] = useState(remembered?.q ?? '')
   const [state, setState] = useState<State>(remembered?.result ? { kind: 'done', result: remembered.result } : { kind: 'idle' })
 
-  async function submit(e: FormEvent) {
-    e.preventDefault()
-    if (!q.trim()) return
+  async function run(query: string) {
     setState({ kind: 'loading' })
     try {
-      const result = await adminApi.search(q)
-      rememberSearch(q, result)
+      const result = await adminApi.search(query)
+      rememberSearch(query, result)
       setState({ kind: 'done', result })
     } catch (err) {
-      rememberSearch(q, null)
+      rememberSearch(query, null)
       setState(errorState(err))
     }
   }
+
+  function submit(e: FormEvent) {
+    e.preventDefault()
+    if (!q.trim()) return
+    void run(q)
+  }
+
+  // A query typed in the top bar's quick search, handed over in memory: run it once.
+  useEffect(() => {
+    const handed = takePendingSearch()
+    if (handed && handed.trim()) {
+      setQ(handed)
+      void run(handed)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   function open(m: SearchMatch) {
     navigate(resultPath(m))
