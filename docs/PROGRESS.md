@@ -29,6 +29,11 @@
   revert-checked: no confirm → g1 red; alert's catch-up clause off → c2 red), frontend archiveTransferredOutGone.test.tsx.
   Existing tests unchanged (VariantRemapHttpAppUserTest still green — its fixture isn't counting at Main). Registry
   additions: PortalOrderLeakTest / ShadowOrderLeakTest (`transfer-catch-up`), MigrationSmokeTest 295, NotTracedBackfillTest 240 (V294 from main merged in).
+- Full backend suite on the merged tree (main e292945b incl. A5b V294; 6,398 tests): reds ExchangeBackfillTest (documented),
+  ShopifyNativeReturnsMirrorTest.z1_golden (known, ClickUp 123ru7v47tq), PlanKeepHttpAppUserTest k10 / k11 (404 under
+  load) and PickupLegEndedTest (hung 30 min on an owner-pool connection) — the last two green alone on this branch AND on
+  clean origin/main. Frontend: 2,912 / 2,914 — bazarC1 (known, time-dependent) and fulfillmentActivationCard (load; 3/3
+  green alone).
 - After deploy: catch-up for P002924 / P002951 (dry run → apply) → check Shopify Main = 10, reconcile target 10 / in
   sync → the other 6 pieces. The merchant archives Lokaminia himself with the confirm.
 =======
