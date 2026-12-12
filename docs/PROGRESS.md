@@ -12,12 +12,12 @@ path) only after his live test.
 - **S1 App URL entry:** a signed (HMAC) open of `/` WITHOUT `embedded=1` decides by store state. No row / an uninstalled
   OAuth row → the code flow. A row that reads connected makes ONE `shop { id }` Admin call with the stored token:
   401 / invalid token → `needs_reauth` + the code flow; success → the app; any other error (timeout, 5xx) → the app, no
-  flow started. `embedded=1` keeps the embedded path unchanged (`AppEntryHttpAppUserTest`).
+  flow started. `embedded=1` keeps the embedded path unchanged (`ShopifyAppEntryHttpAppUserTest`).
 - **S2 install return:** the OAuth state no longer needs `host`. Callback: Path-1 (a signed-in owner's Reconnect) →
   Settings › Connections; Path-2 linked → the app. A cold install (shop linked to no tenant) parks the token in a
   pending link and goes to `/connect/shopify#link=…` — the code in the URL FRAGMENT only (never a query, a redirect
   log or a server log line). Path-2 relinks only a live OAuth row or an `app_uninstalled` OAuth row; a pause, a NULL
-  reason, a review-tenant mismatch or a `custom_app_cc` row → NOT_RELINKED, no write (`Path2RelinkHttpAppUserTest`).
+  reason, a review-tenant mismatch or a `custom_app_cc` row → NOT_RELINKED, no write (`ShopifyPath2RelinkGuardHttpAppUserTest`).
 - **S3 sign up from the pending link:** public `POST /api/v1/shopify/pending-link/public/{preview,signup}` (no JWT);
   the same signup rules as embedded onboarding (validation, rate limit, one trial per shop, the onboarding gate
   afterwards). Link lifetime 15 → 30 min. `/connect/shopify` works signed out: reads the fragment, strips it with
