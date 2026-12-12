@@ -162,6 +162,13 @@ BillingPlanChangeHttpAppUserTest 17/17; AdminActionsHttpAppUserTest (A4a) 9/9.
   `src/test/admin`; nothing outside admin imports them.
 - `test:browser` not run (no `ui.tsx` change).
 
+**Final run before merge (after "cancel wins" + the rebase onto origin/main c3c0b34f, 2026-12-12 20:17 → 20:23, no
+other suite running):** every billing + admin test class plus MigrationSmokeTest, MigrationVersionGuardTest,
+NotTracedBackfillTest — **103 classes, 750 tests, 0 failures, 0 errors (1 skipped), BUILD SUCCESS.**
+BillingReceiptsHttpAppUserTest 15/15, AdminBillingActionsHttpAppUserTest 17/17 (c3 included). The frontend was not
+rerun: nothing outside `src/admin` / `src/test/admin` changed. Flyway runs with `out-of-order: true`, so V294 applies on
+prod after V295 (the two are independent).
+
 **V294 — re-checked after the combined run (2026-12-12 ~19:40):** still free on origin/main and every remote branch.
 origin/main moved to **c3c0b34f** (the location archive guard, PR #24 — no migration; the only file both sides touched
 is docs/PROGRESS.md). `admin-a5b` is still on 455a3fae: **rebase once more right before merging** (expect only a
