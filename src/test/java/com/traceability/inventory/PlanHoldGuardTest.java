@@ -19,7 +19,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * take's plan_held → lost goes through the generic ledger call with the live status (no Shopify write) — it never names
  * the status. Source scan of src/main/java:
  *   g1 a ledger transition naming PieceStatus.PLAN_HELD appears only in PlanKeep.java (exactly two calls)
- *   g2 PieceStatus.PLAN_HELD is named only where it is read / refused (PlanKeep, PieceAdjustService, PieceStatus)
+ *   g2 PieceStatus.PLAN_HELD is named only where it is read / refused (PlanKeep, PieceAdjustService, PieceStatus,
+ *      LocationOccupancy — read-only classification)
  *   g3 no raw SQL writes the plan_held status onto pieces (InventoryLedger is the only piece-status writer)
  *   g4 the ledger edges are exactly available:plan_held, plan_held:available, plan_held:lost
  */
@@ -52,7 +53,10 @@ class PlanHoldGuardTest {
     @Test
     void g2_planHeldNamedOnlyWhereReadOrRefused() throws IOException {
         assertThat(scan(Pattern.compile("PieceStatus\\.PLAN_HELD\\b"))).extracting(Hit::file)
-            .allMatch(f -> List.of("PlanKeep.java", "PieceAdjustService.java").contains(f));
+            .allMatch(f -> List.of("PlanKeep.java", "PieceAdjustService.java",
+                // LocationOccupancy.java: read-only classification: names PLAN_HELD as at-location; must never set or
+                // clear PLAN_HELD. Transitions stay in PlanKeep / PieceAdjustService.
+                "LocationOccupancy.java").contains(f));
     }
 
     @Test
