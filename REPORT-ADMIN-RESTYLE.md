@@ -1,4 +1,4 @@
-# Admin restyle — report after step 2
+# Admin restyle — report (steps 1 to 4)
 
 ClickUp 123ru7v4th5 (epic 123ru7v3bxy). Branch `admin-restyle` from origin/main @ 4684b4a. Frontend only: every change
 is under `frontend/src/admin` and `frontend/src/test/admin`. No backend, no migration, no API change, no new npm
@@ -8,6 +8,10 @@ package, nothing merged, no PR.
 |---|---|
 | b9e34a4 | Step 1 — tokens, shared pieces, sticky top bar and tabs on every page |
 | b353ef7 | Step 2 — Merchants list and merchant page (Billing section, Actions menu) |
+| 3526142 | Step 3 — New signups, Subscriptions, Health, Stock sync |
+| 1bc200e | Step 4 — Actions + delete wizard, Audit log, Search, record views, Sign-in |
+
+Steps 3 and 4 were done after your OK on step 2 (12 Dec, 9:27 PM).
 
 ## Screenshots
 
@@ -18,13 +22,14 @@ at desktop 1280 px and phone 390 px:
 
 https://claude.ai/artifact/Tiun8ECFQBMaVvRyLXPU3N
 
-Screens in it: Merchants, New signups, Demo leads, Merchant page, Actions menu (after only), Billing open. Clicks work
+Screens in it: Merchants, New signups, Demo leads, Merchant page, Actions menu (after only), Billing open,
+Subscriptions, Health, Stock sync, Actions, Delete wizard, Audit log, Search results, Order record, Sign-in. Clicks work
 inside the frame; nothing reaches the server (the API is answered by a stub). It is private to you.
 
 ## Shared pieces (`frontend/src/admin/ui/`)
 
 - `tokens.css` — every colour, radius and font from the board, light + dark.
-- `index.tsx` — `Wordmark`, `TopBar` (wordmark + blue dot + black "admin" pill, quick search, who's signed in, Log out),
+- `index.tsx` — `ChipFilter` (step 3: round filter chips with counts), `Wordmark`, `TopBar` (wordmark + blue dot + black "admin" pill, quick search, who's signed in, Log out),
   `Tabs` (blue underline on the current one, "Soon" tag, count badge), `Headline` + `Num` (bold blue numbers),
   `ChangeChip` (▲ / ▼ / –, green / red / grey), `Tile` (label, big number, change chip, "before: X"; can be a toggle),
   `TileRow`, `Pill`, `Card`, `DataTable` (rounded white box, scrolls sideways on a phone), `RangeSegment`, and `Meter`
@@ -62,21 +67,58 @@ inside the frame; nothing reaches the server (the API is answered by a stub). It
 - Count tiles (Orders 30 days, Open alerts, Pieces, Returns portal); Connections + Last orders on the left, Founder
   flags on the right; Billing as a card with an open / close arrow.
 
-**Tests**: no existing assertion changed. New: `topBar.test.tsx` (2, step 1) and `merchantActionsMenu.test.tsx` (3:
+**Tests**: no existing assertion changed in any step. New: `topBar.test.tsx` (2, step 1), `signupCards.test.tsx` (1, step 3)
+and `merchantActionsMenu.test.tsx` (3:
 menu closed until pressed and sends nothing; a subscription action opens Billing with one read and its dialog; no
 receipts message; Delete merchant opens the wizard).
 
+## Step 3 — New signups, Subscriptions, Health, Stock sync
+
+- **New signups** (still a tab of Merchants, as today): a card per signup with the 5-step bar, a one-line blocker in
+  red / amber / green, status, store and the masked owner with Reveal; headline "**N** merchants signed up in the last 7
+  days. **M** are stuck before their first scan."; tiles (Signed up, Connected Shopify, Connected anything, First scan);
+  a Stuck / Activated filter. Demo leads: table with pills.
+  - The steps are read from the status + Shopify store we already have, so they are *Signed up · Shopify · Connected ·
+    Stock in · Packing*, not the board's *Signed up · Shopify · Courier · Stock in · First order*: the signups response
+    has no courier and no first-order flag. To match the board it needs `couriers` and `firstOrderAt` on each signup row.
+  - Not done (no data): source, orders synced and pieces per card, the time window chooser, WhatsApp / Copy details,
+    "matched to demo lead", demo-lead "signed up as".
+- **Subscriptions** (the board's Payments): headline "**N** merchants pay so far. **N** are on a trial, and **N** end in
+  the next 7 days.", the seven tiles restyled, status pills, the filters styled. Not done (no data): MRR waterfall,
+  plan-mix bar, trial-to-paid by signup source.
+- **Health**: headline with open alerts and how many watched merchants need a look, the four tiles with level pills,
+  card sections. Not done: the "received vs processed, last 12 hours" chart (needs an hourly series) and
+  "Re-process failed webhooks" (needs a new action).
+- **Stock sync**: headline, tiles (Failed, Unconfirmed, Waiting, Location problems, SKUs drifting, Sync turned off), the
+  state filter as round chips, pills, the drill-down with a back link. No retry button (as today, A4).
+
+## Step 4 — Actions, delete wizard, Audit log, Search, records, Sign-in
+
+- **Actions**: headline (runs in the last 7 days), "Start an action" cards (Delete a merchant starts the wizard; the
+  subscription actions say they start from a merchant's page — they need a merchant), run history with status pills,
+  run detail with a back link. The board's "Reset inventory to zero · Soon" card is left out (it isn't built).
+- **Delete wizard** (the board's Purge): step bar, release checks as Pass / Blocked pills, same flow. Labels stay
+  "Delete a merchant" as in the app.
+- **Audit log**: headline + count tiles (sign-ins, searches, records viewed, reveals, passkey checks, failed sign-ins).
+  It's still *your own* log (`/audit/mine`); the board's all-founders log with filters by founder / event / range needs
+  an all-founders audit endpoint.
+- **Search**: headline with the match count, detected-type pills, result groups as cards.
+- **Record views** (order, piece, AWB): sections as cards, bigger title. The board's order header buttons ("Reveal
+  customer", "Relink waybill…") aren't added: reveal already sits on the field, and relinking isn't an admin action yet.
+- **Sign-in**: wordmark card with "Founders only" and the session note. The two-step flow is unchanged.
+- The Security page isn't in the board; it picks up the new colours and cards from the shared styles.
+
 ## Checks
 
-| Check | Step 1 | Step 2 |
-|---|---|---|
-| `npx tsc --noEmit -p .` | clean | clean |
-| Admin tests (`src/test/admin`) | 54 / 54 | 59 / 59 |
-| Full `npm test` | 2917 pass, 1 fail | 2920 pass, 1 fail |
-| `npm run build:admin` | OK | OK |
-| `npm run build` | OK (chunk-size warning only) | OK (chunk-size warning only) |
+| Check | Step 1 | Step 2 | Step 3 | Step 4 |
+|---|---|---|---|---|
+| `npx tsc --noEmit -p .` | clean | clean | clean | clean |
+| Admin tests (`src/test/admin`) | 54 / 54 | 59 / 59 | 60 / 60 | 60 / 60 |
+| Full `npm test` | 2917 pass, 1 fail | 2920 pass, 1 fail | 2921 pass, 1 fail | 2921 pass, 1 fail |
+| `npm run build:admin` | OK | OK | OK | OK |
+| `npm run build` | OK | OK | OK | OK |
 
-The one failure both times is `bazarC1.test.tsx` "network failure: Checking… keeps the camera closed" — the known
+The one failure every time is `bazarC1.test.tsx` "network failure: Checking… keeps the camera closed" — the known
 time-dependent flake on the CLAUDE.md list (ClickUp 123ru7v47uh), unrelated to the admin bundle.
 
 ## What didn't fit the mockup, and why
@@ -117,4 +159,4 @@ time-dependent flake on the CLAUDE.md list (ClickUp 123ru7v47uh), unrelated to t
 
 - `docs/PROGRESS.md` (session ritual) not updated: it's outside `frontend/src/admin`. I'll add the line when you're
   ready to merge, or you can tell me to do it now.
-- Next (after your OK): step 3 — New merchants, Payments / Subscriptions, Health, Stock sync.
+- Not merged, no PR. Next: your look at the preview; then a PR when you say so.
