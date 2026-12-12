@@ -31,6 +31,7 @@ class PortalPageSecurityTest {
     @MockBean JwtService          jwtService;
     @MockBean JdbcTemplate        jdbcTemplate;
     @MockBean ShopifyOAuthService oauthService;
+    @MockBean com.traceability.integrations.shopify.ShopifyAppEntryService entryService; // SpaController's 2.2.2 App URL entry
 
     @Test
     void portalPage_isServedUnauthenticated() throws Exception {
