@@ -65,13 +65,39 @@ public final class BillingLaunch {
      * instant that exists that day (java.time resolves the gap forward).
      */
     public static Instant trialEndsAt(Instant signedUpAt) {
-        return paidStartDate(signedUpAt).atStartOfDay(CAIRO).toInstant();
+        return trialEndsAt(signedUpAt, 0);
     }
 
-    /** {@link #trialEndsAt} from the tenant's own row (caller's transaction + tenant context); null when not visible. */
+    /**
+     * Super admin A5b — the trial end including {@code extensionDays} an admin added (Cairo calendar days, so the end
+     * stays 00:00 Cairo across a clock change). The same function, never a second calculation: with 0 days it is the
+     * paid start date's midnight.
+     */
+    public static Instant trialEndsAt(Instant signedUpAt, int extensionDays) {
+        if (extensionDays < 0 || extensionDays > MAX_TRIAL_EXTENSION_DAYS) {
+            throw new IllegalArgumentException("trial extension days out of range");
+        }
+        return paidStartDate(signedUpAt).plusDays(extensionDays).atStartOfDay(CAIRO).toInstant();
+    }
+
+    /** Super admin A5b — at most this many days in total may be added to one trial. */
+    public static final int MAX_TRIAL_EXTENSION_DAYS = 30;
+
+    /**
+     * {@link #trialEndsAt} from the tenant's own rows (caller's transaction + tenant context): its signup and the
+     * extension days stored on its subscription row (0 when it has no row yet). Null when the tenant isn't visible.
+     */
     public static Instant trialEndsAt(JdbcTemplate jdbc, UUID tenantId) {
-        LocalDate date = paidStartDate(jdbc, tenantId);
-        return date == null ? null : date.atStartOfDay(CAIRO).toInstant();
+        List<Integer> ext = jdbc.queryForList(
+                "SELECT trial_extension_days FROM billing_subscriptions WHERE tenant_id = ?", Integer.class, tenantId);
+        return trialEndsAt(jdbc, tenantId, ext.isEmpty() || ext.get(0) == null ? 0 : ext.get(0));
+    }
+
+    /** {@link #trialEndsAt(Instant, int)} from the tenant's signup row with the given extension days. */
+    public static Instant trialEndsAt(JdbcTemplate jdbc, UUID tenantId, int extensionDays) {
+        List<Timestamp> rows = jdbc.queryForList("SELECT created_at FROM tenants WHERE id = ?", Timestamp.class, tenantId);
+        if (rows.size() != 1 || rows.get(0) == null) return null;
+        return trialEndsAt(rows.get(0).toInstant(), extensionDays);
     }
 
     /**

@@ -1,5 +1,7 @@
 package com.traceability.billing.receipt;
 
+import com.traceability.billing.BillingActor;
+
 import com.traceability.billing.renewal.BillingRenewalAlerter;
 import com.traceability.notifications.EmailGateway;
 import com.traceability.notifications.EmailSendException;
@@ -82,6 +84,86 @@ public class BillingReceiptSender {
         log.info("billing receipt sent tenant={} receipt={} number={} attempt={}", tenantId, receiptId,
                 c.receipt().receiptNumber(), c.attempts());
         return Outcome.SENT;
+    }
+
+    // ── Super admin A5b — "Send a copy" ─────────────────────────────────────────
+
+    /** What a copy would be: the receipt (number, kind, amount, mode) and whether the store has an owner to send to. */
+    public record CopyCheck(UUID receiptId, String receiptNumber, String kind, String mode, long amountMinor,
+                            boolean hasOwner) {}
+
+    /** The dry run (caller's transaction + tenant context). Empty when the receipt isn't this tenant's. */
+    public java.util.Optional<CopyCheck> copyCheck(UUID tenantId, UUID receiptId) {
+        List<Receipt> rows = jdbc.query("SELECT " + Receipt.COLUMNS + " FROM billing_receipts WHERE id = ? AND tenant_id = ?",
+                (rs, i) -> Receipt.from(rs), receiptId, tenantId);
+        if (rows.isEmpty()) return java.util.Optional.empty();
+        Receipt r = rows.get(0);
+        return java.util.Optional.of(new CopyCheck(r.id(), r.receiptNumber(), r.kind(), r.test() ? "test" : "live",
+                r.amountMinor(), ownerEmail(tenantId) != null));
+    }
+
+    public enum CopyOutcome { SENT, FAILED }
+
+    /**
+     * A5b — e-mails a COPY of an issued receipt to the store's oldest active owner (the receipt's own recipient rule),
+     * subject marked "Copy". The receipt row is never touched (its send-once status stays as it is). Ledger:
+     * {@code receipt_copy_requested} (committed BEFORE the send — the run's idempotency mark, so a re-run never sends a
+     * second copy), then {@code receipt_copy_sent} / {@code receipt_copy_failed}. One try, through the mail limiter.
+     *
+     * @throws IllegalStateException "already_applied" / "not_found" / "no_owner" — nothing sent.
+     */
+    public CopyOutcome sendCopy(UUID tenantId, UUID receiptId, BillingActor actor) {
+        if (actor == null) throw new IllegalArgumentException("actor");
+        record Prepared(Receipt receipt, String to, UUID subscriptionId) {}
+        Prepared p = TenantContext.runAs(tenantId, () -> tx.execute(s -> {
+            jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", tenantId + ":billing-checkout");
+            if (actor.alreadyApplied(jdbc, tenantId)) throw new IllegalStateException("already_applied");
+            List<Receipt> rows = jdbc.query("SELECT " + Receipt.COLUMNS + " FROM billing_receipts WHERE id = ? "
+                    + "AND tenant_id = ?", (rs, i) -> Receipt.from(rs), receiptId, tenantId);
+            if (rows.isEmpty()) throw new IllegalStateException("not_found");
+            String to = ownerEmail(tenantId);
+            if (to == null) throw new IllegalStateException("no_owner");
+            List<UUID> sub = jdbc.queryForList("SELECT id FROM billing_subscriptions WHERE tenant_id = ?", UUID.class,
+                    tenantId);
+            UUID subId = sub.isEmpty() ? null : sub.get(0);
+            actor.ledger(jdbc, tenantId, subId, "receipt_copy_requested", copyDetails(rows.get(0)));
+            return new Prepared(rows.get(0), to, subId);
+        }));
+        String error = null;
+        try {
+            BillingReceiptEmail.Rendered m = BillingReceiptEmail.renderCopy(p.receipt(), settings.vatNoteEn(),
+                    settings.vatNoteAr());
+            limiter.acquire();
+            email.send(p.to(), m.subject(), m.html());
+        } catch (RuntimeException e) {
+            error = EmailSendException.describe(e);
+        }
+        String err = error;
+        TenantContext.runAs(tenantId, () -> tx.execute(s -> {
+            com.fasterxml.jackson.databind.node.ObjectNode d = copyDetails(p.receipt());
+            if (err != null) d.put("error", err);
+            actor.ledger(jdbc, tenantId, p.subscriptionId(), err == null ? "receipt_copy_sent" : "receipt_copy_failed", d);
+            return null;
+        }));
+        log.info("billing receipt copy tenant={} receipt={} number={} outcome={}", tenantId, receiptId,
+                p.receipt().receiptNumber(), err == null ? "sent" : "failed");
+        return err == null ? CopyOutcome.SENT : CopyOutcome.FAILED;
+    }
+
+    private static com.fasterxml.jackson.databind.node.ObjectNode copyDetails(Receipt r) {
+        com.fasterxml.jackson.databind.node.ObjectNode d = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();
+        d.put("receipt_id", r.id().toString());
+        d.put("receipt_number", r.receiptNumber());
+        return d;
+    }
+
+    private String ownerEmail(UUID tenantId) {
+        List<String> owners = jdbc.queryForList("""
+                SELECT email FROM users
+                 WHERE tenant_id = ? AND role = 'owner' AND active = true AND email IS NOT NULL AND email <> ''
+                 ORDER BY created_at, id LIMIT 1
+                """, String.class, tenantId);
+        return owners.isEmpty() ? null : owners.get(0);
     }
 
     private Claimed claim(UUID tenantId, UUID receiptId) {

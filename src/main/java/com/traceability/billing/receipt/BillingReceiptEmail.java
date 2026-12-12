@@ -19,6 +19,17 @@ public final class BillingReceiptEmail {
     static final String FONT = "'Geist', -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
     static final String FONT_AR = "Tahoma, 'Segoe UI', Arial, sans-serif";
 
+    /**
+     * Super admin A5b — a COPY of an issued receipt: the same immutable snapshot, the subject marked "Copy". Never
+     * changes the receipt's own send-once status.
+     */
+    public static Rendered renderCopy(Receipt r, String vatNoteEn, String vatNoteAr) {
+        Rendered m = render(r, vatNoteEn, vatNoteAr);
+        String test = r.test() ? "[TEST] " : "";
+        String subject = m.subject().startsWith(test) ? m.subject().substring(test.length()) : m.subject();
+        return new Rendered(test + "نسخة / Copy · " + subject, m.html());
+    }
+
     public static Rendered render(Receipt r, String vatNoteEn, String vatNoteAr) {
         String test = r.test() ? "[TEST] " : "";
         String subject = test + "إيصال دفع / Payment receipt " + r.receiptNumber() + " · Traced";

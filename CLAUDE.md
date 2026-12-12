@@ -939,8 +939,11 @@ locations=…`), `TRACED_BILLING_PLAN_HOLD_SHOPIFY_ENABLED` (false → the hold'
 `TRACED_BILLING_TRIAL_ENABLED` (false → no trial rows, no bar, no end job, backfill 409 TRIAL_OFF),
 `TRACED_BILLING_TRIAL_END_DRY_RUN` (true: the hourly job logs `trial end WOULD MOVE tenant=… to Free`),
 `TRACED_BILLING_TRIAL_NOTICES_ENABLED` (false: no reminder / "trial ended" emails).
-- **The trial's end has ONE function, `BillingLaunch.trialEndsAt`** = `paidStartDate` at 00:00 Cairo — the date the
-  announcement promised. Never compute it another way (signup + 14 days is NOT it).
+- **The trial's end has ONE function, `BillingLaunch.trialEndsAt`** = `paidStartDate` at 00:00 Cairo PLUS the
+  extension days stored on the subscription (`billing_subscriptions.trial_extension_days`, 0–30 in total, set only by
+  the super admin A5b "Extend trial" / "Undo last extension" through `BillingTrialExtensions`, which writes
+  `trial_ends_at` via `BillingSubscriptionWriter.setTrialExtension`) — the date the announcement promised, moved by an
+  admin extension. Never compute it another way (signup + 14 days is NOT it, and never add days anywhere else).
 - **Start:** `AuthRepository.createTenantWithOwner` → `BillingTrials.onTenantCreated` (every signup path: web, embedded,
   bazar, review endpoint), under a savepoint (never fails a signup): `trialing` on the latest Max monthly version,
   `trial_started_at`. No ledger row (review-tenant reset must stay possible). Demo / simulated-courier tenants never
@@ -1107,6 +1110,51 @@ closeToFree) clears the mark; PaidPlanFit re-marks with a new time → a new gat
   Change card button) only while `TRACED_BILLING_CARD_UPDATE_ENABLED` is on.
 - Shared billing UI lives in `frontend/src/pages/settings/billingUi.tsx` (PlanCard, IntervalToggle, the error box,
   the usage grid, Cairo dates) — never a second copy in a tab.
+
+**Super admin A5b — subscription actions on a merchant's behalf (V294, 2026-12-12).** Eight A4a action kinds
+(`ActionKind.billing`): `trial_extend` (1–30 days, ≤ 30 in total, trialing with the end still ahead),
+`trial_extend_undo` (the latest extension, only while the earlier end is still ahead), `complimentary_month`,
+`plan_downgrade` (a downgrade at the period end through the existing schedule — never an upgrade, never Free),
+`cancel_at_period_end`, `cancel_undo`, `receipt_copy`, `retry_charge`. **No refunds, no upgrades.** Admin code calls ONLY
+`billing.onbehalf.BillingOnBehalf` (preview + apply), which calls billing's own services under `runAs(tenant)` on
+app_user + RLS — never a billing table from admin code. Flow: billing's dry run (before / after / who is e-mailed, or a
+refusal with its reason) frozen on the draft (hash by SQL) → passkey step-up < 5 min (every kind) → the merchant's name
+typed only for `cancel_at_period_end` and `complimentary_month` → execute re-runs the dry run and refuses a changed
+hash (A4A_DRY_RUN_CHANGED) → confirmed → executing (committed) → billing applies it in its own transaction → done
+(result before / after / outcome, audit `action_done` with before / after) or failed → founders e-mailed (ids, codes,
+dates, the allow-listed subscription fields — `ActionNotices.BILLING_FIELDS` — never a name, contact or card).
+- **V294 guard:** traced_admin may move a run confirmed → executing → done / failed and write its result ONLY for the
+  allow-listed billing kinds; sign_out / purge stay hatch-only. Hatch #20 is unchanged and refuses billing kinds
+  (A4A_WRONG_KIND) — its body must never gain a billing kind.
+- **Admin actor:** every billing row an admin action writes is `billing_events.actor_type = 'admin'`, `actor_id` = the
+  admin user id, `details.admin_run_id` (CHECK `billing_events_admin_actor`) — through `billing.BillingActor`, never a
+  merchant user id (an admin Pay now attempt has `created_by` NULL). The run id is the idempotency key
+  (`BillingActor.alreadyApplied`); `AdminActionsService.settleStuckBillingRuns` (ActionNoticesJob, every 2 min) settles
+  a run left 'executing' > 15 min from that ledger row (applied → done, else failed A5B_NOT_APPLIED).
+- **Complimentary period (monthly only):** an EGP 0 `billing_periods` row, status `'complimentary'` (CHECK amount 0),
+  on the subscription's own plan, [current period end, next anchor boundary] (`BillingComplimentary`). The renewal
+  treats it as paid: `BillingRenewalService` moves the subscription onto it with `advanceRenewal` (ledger
+  `complimentary_period_started`), never a charge, no receipt. Refused: yearly (YEARLY_NOT_SUPPORTED), past due, trial,
+  another Kashier mode, a cancel / scheduled change pending, a payment in flight, already one. A renewal off / dry run
+  only logs it — the free month waits for renewals to run.
+  **Cancel wins** (approved 2026-12-12): a free month granted and then a cancel (owner, admin or Shopify uninstall) —
+  the renewal skips the cancelled subscription (never starts the free month), and `BillingScheduledChangeJob`'s cancel
+  end voids the pending complimentary period in the same transaction (`BillingComplimentary.voidPendingOnCancelEnd`,
+  status 'void' + ledger `complimentary_period_voided` reason cancel_at_period_end); no charge, no receipt. Voided only
+  at the end, so an Undo cancel before the period end keeps the free month.
+- **Cancel / undo:** `cancel_source = 'admin'` (V294); notice wording neutral ("Your subscription will end on <date>");
+  undo = `BillingPlanChangeService.undoCancel(tenant, BillingActor)` (a scheduled CANCEL only) → `cancel_undone`. Plan
+  changes off / in dry run → refused (PLAN_CHANGES_OFF / _DRY_RUN), never a silent no-op.
+- **Receipt copy:** `BillingReceiptSender.sendCopy` — the oldest active owner, subject "نسخة / Copy · …", the receipt's
+  send-once status never touched; ledger receipt_copy_requested (committed before the send) → _sent / _failed.
+- **Retry:** the existing Pay now (`BillingRenewalService.payNow(tenant, BillingActor)`), one attempt, counted toward
+  the owner's daily cap; refused with the reason while Kashier is off, save card is off, renewals are off / in dry run
+  or Pay now is off.
+- **Notices:** `trial_extended` (trial notices switch), `complimentary_period`, `cancel_undone` (billing notices switch);
+  downgrade / cancel by an admin carry `source: admin` (neutral copy). Exempt-from-panel is NOT built (deferred: a DB
+  exemption column, a billing-session follow-up).
+- Tests: AdminBillingActionsHttpAppUserTest (whole app as app_user, panel on traced_admin), BillingNoticeAdminActionsRenderTest,
+  ActionNoticesBillingLinesTest, frontend billingActions.test.tsx. Rollout: docs/runbooks/admin-a5b-rollout.md.
 
 ## Pre-merge checklist
 

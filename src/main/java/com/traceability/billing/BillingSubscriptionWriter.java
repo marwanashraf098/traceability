@@ -188,7 +188,7 @@ public final class BillingSubscriptionWriter {
 
     /**
      * S7a — cancel at the end of the paid period (→ Free then, no charge, no refund). Only an {@code active}
-     * subscription; clears a scheduled change. {@code source}: 'owner' | 'shopify_uninstall'.
+     * subscription; clears a scheduled change. {@code source}: 'owner' | 'shopify_uninstall' | 'admin' (A5b).
      *
      * @return true when the row moved (false when not active, or already cancelled).
      */
@@ -215,6 +215,22 @@ public final class BillingSubscriptionWriter {
                        scheduled_plan_version = NULL, scheduled_at = NULL, scheduled_by = NULL, updated_at = now()
                  WHERE id = ? AND tenant_id = ? AND state = 'active'
                    AND (cancel_at_period_end OR scheduled_plan_code IS NOT NULL)
+                """, subscriptionId, tenantId) == 1;
+    }
+
+    /**
+     * A5b — the admin's "Undo cancel": drops a scheduled CANCEL of an {@code active} subscription whose period hasn't
+     * ended yet. Never touches a scheduled plan change (that is a different thing to undo).
+     *
+     * @return true when a cancel was cleared.
+     */
+    public boolean clearCancel(UUID tenantId, UUID subscriptionId) {
+        return jdbc.update("""
+                UPDATE billing_subscriptions
+                   SET cancel_at_period_end = false, cancel_requested_at = NULL, cancel_requested_by = NULL,
+                       cancel_source = NULL, updated_at = now()
+                 WHERE id = ? AND tenant_id = ? AND state = 'active' AND cancel_at_period_end
+                   AND current_period_end > now()
                 """, subscriptionId, tenantId) == 1;
     }
 
@@ -385,6 +401,27 @@ public final class BillingSubscriptionWriter {
                 RETURNING id
                 """, UUID.class, tenantId);
         return ids.isEmpty() ? null : ids.get(0);
+    }
+
+    // ── Super admin A5b — trial extensions ─────────────────────────────────────
+
+    /**
+     * A5b — an admin extended (or undid the latest extension of) a running trial: {@code trial_ends_at} moves to
+     * {@code newEnd} (= {@link BillingLaunch#trialEndsAt} with {@code totalDays} — the caller never computes it another
+     * way) and the stored extension days follow. Guarded: only a {@code trialing} row still ending at
+     * {@code expectedEnd}, both ends still ahead (an ended trial is never restarted or cut short to the past).
+     *
+     * @return true when the row moved.
+     */
+    public boolean setTrialExtension(UUID tenantId, UUID subscriptionId, java.time.Instant expectedEnd,
+                                     java.time.Instant newEnd, int totalDays, Integer lastDays) {
+        return jdbc.update("""
+                UPDATE billing_subscriptions
+                   SET trial_ends_at = ?, trial_extension_days = ?, trial_extension_last_days = ?, updated_at = now()
+                 WHERE id = ? AND tenant_id = ? AND state = 'trialing' AND trial_ends_at = ?
+                   AND trial_ends_at > now() AND ?::timestamptz > now()
+                """, java.sql.Timestamp.from(newEnd), totalDays, lastDays, subscriptionId, tenantId,
+                java.sql.Timestamp.from(expectedEnd), java.sql.Timestamp.from(newEnd)) == 1;
     }
 
     // ── Test-mode tools (billing.testtools, TRACED_BILLING_TEST_TOOLS_ENABLED) ──────────────────────────────────────

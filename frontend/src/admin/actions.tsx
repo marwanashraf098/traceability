@@ -5,6 +5,8 @@ import {
   adminApi, AdminApiError, type ActionCheck, type ActionKind, type ActionPreview, type ActionRun, type PurgeAccount,
 } from './api'
 import { withStepUp } from './stepUp'
+import { BILLING_ACTIONS, BeforeAfter, BillingDryRun } from './billingActions'
+import type { BillingPreview } from './api'
 import { passkeyErrorMessage } from './webauthn'
 
 function errorText(e: unknown): string {
@@ -95,14 +97,16 @@ function RunHistory({ onOpen, onPurge }: { onOpen: (id: string) => void; onPurge
         <h1>Actions</h1>
         <button className="adm-btn adm-btn-primary" onClick={onPurge}>Delete a merchant…</button>
       </div>
-      <p className="adm-muted">Every action needs a passkey confirmation and the merchant’s name typed. Each one is
-        logged and e-mailed to every founder.</p>
+      <p className="adm-muted">Every action needs a passkey confirmation; deleting, signing out, cancelling and a free
+        month also need the merchant’s name typed. Each one is logged and e-mailed to every founder. Subscription
+        actions start from a merchant’s Billing section or the Subscriptions page.</p>
       <div className="adm-row">
         <label className="adm-label">Action
           <select className="adm-input" value={kind} onChange={(e) => setKind(e.target.value)}>
             <option value="">All</option>
             <option value="sign_out">Sign everyone out</option>
             <option value="purge">Delete merchant</option>
+            {BILLING_ACTIONS.map((a) => <option key={a.kind} value={a.kind}>{a.label}</option>)}
           </select>
         </label>
         <label className="adm-label">Status
@@ -173,12 +177,30 @@ function RunDetail({ id, onBack }: { id: string; onBack: () => void }) {
               <dd>{run.params?.release_trial_claim ? 'Released' : 'Kept (this shop can’t start another trial)'}</dd></div>}
           </dl>
           <h2>Dry run</h2>
-          {run.dryRun && <DryRun preview={run.dryRun} />}
+          {run.dryRun && (run.billing
+            ? <BillingDryRun preview={run.dryRun as BillingPreview} />
+            : <DryRun preview={run.dryRun as ActionPreview} />)}
           <h2>Result</h2>
-          {run.result ? <ResultTable result={run.result} /> : <p className="adm-muted">No result — it didn’t run.</p>}
+          {!run.result ? <p className="adm-muted">No result — it didn’t run.</p>
+            : run.billing ? <BillingResult result={run.result} />
+            : <ResultTable result={run.result} />}
         </>
       )}
     </section>
+  )
+}
+
+function BillingResult({ result }: { result: Record<string, unknown> }) {
+  const refusal = result.refusal as { code?: string; message?: string } | undefined
+  return (
+    <>
+      {typeof result.outcome === 'string' && <p>Outcome: <span className="adm-mono">{result.outcome}</span></p>}
+      {refusal && <p className="adm-error">Refused: {refusal.message} <span className="adm-mono">({refusal.code})</span></p>}
+      {(result.before !== undefined || result.after !== undefined) && (
+        <BeforeAfter before={result.before as Record<string, unknown>} after={result.after as Record<string, unknown>} />
+      )}
+      {typeof result.note === 'string' && <p className="adm-muted">{result.note}</p>}
+    </>
   )
 }
 
@@ -388,7 +410,7 @@ export function PurgeWizard({ onExit, onOpenRun, now = () => Date.now() }: {
           <h2>Confirm — {draft.tenantName}</h2>
           <p className="adm-warn">This backs up and deletes every row of this merchant. The backup is kept 30 days.
             This can’t be undone from the panel.</p>
-          {draft.dryRun && <DryRun preview={draft.dryRun} />}
+          {draft.dryRun && <DryRun preview={draft.dryRun as ActionPreview} />}
           <ConfirmRun run={draft} verb="Delete merchant" onDone={(r) => { setDone(r); setStep('done') }} />
           <button className="adm-btn" onClick={back}>Back</button>
         </>

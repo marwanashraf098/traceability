@@ -421,7 +421,7 @@ function MerchantView({ v, tenantId, navigate }: { v: J; tenantId: string; navig
       </section>
       <MerchantFlags tenantId={tenantId} />
       <MerchantSnapshot tenantId={tenantId} />
-      <MerchantBilling tenantId={tenantId} />
+      <MerchantBilling tenantId={tenantId} tenantName={s(v, 'name') ?? ''} />
       <Section title="Connections">
         <table className="adm-table">
           <thead><tr><th>Connection</th><th>Status</th><th>Details</th></tr></thead>

@@ -28,6 +28,7 @@ public class ActionNoticesJob {
         if (!db.settings().enabled()) return;
         try {
             actions.expireStale();
+            actions.settleStuckBillingRuns();
         } catch (RuntimeException e) {
             LoggerFactory.getLogger(ActionNoticesJob.class).warn("admin action expiry failed ({})",
                     e.getClass().getSimpleName());

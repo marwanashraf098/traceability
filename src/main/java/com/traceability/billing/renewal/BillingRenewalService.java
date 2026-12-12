@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.traceability.billing.BillingCardCipher;
 import com.traceability.billing.BillingPeriods;
 import com.traceability.billing.BillingRollout;
+import com.traceability.billing.BillingActor;
 import com.traceability.billing.BillingSubscriptionWriter;
 import com.traceability.billing.kashier.KashierAmount;
 import com.traceability.billing.kashier.KashierClient;
@@ -67,7 +68,9 @@ public class BillingRenewalService {
     private static final Set<String> OPEN = Set.of("pending", "failed_ambiguous");
 
     public enum Outcome {
-        NOTHING, NOT_DUE, SKIPPED, DRY_RUN, IN_FLIGHT, SUCCEEDED, DECLINED, FAILED, AMBIGUOUS, NEEDS_REVIEW, WAITING
+        NOTHING, NOT_DUE, SKIPPED, DRY_RUN, IN_FLIGHT, SUCCEEDED, DECLINED, FAILED, AMBIGUOUS, NEEDS_REVIEW, WAITING,
+        /** A5b — the period that starts now is complimentary: the subscription moved onto it, nothing charged. */
+        COMPLIMENTARY
     }
 
     record Sub(UUID id, UUID tenantId, String state, String mode, String planCode, String interval, int planVersion,
@@ -181,6 +184,12 @@ public class BillingRenewalService {
                  WHERE tenant_id = ? AND kind = 'proration' AND status IN ('pending', 'failed_ambiguous', 'needs_review')
                 """, Integer.class, tenantId);
         if (prorations != null && prorations > 0) return new Decision(Outcome.IN_FLIGHT, null, null);
+
+        // A5b: a complimentary period (an admin's "next month free") is treated as paid — before any card / customer /
+        // price check, so a store without a saved card gets it too. Nothing is charged, no attempt, no receipt.
+        List<Map<String, Object>> comp = jdbc.queryForList("SELECT id, subscription_id, period_end FROM billing_periods "
+                + "WHERE tenant_id = ? AND period_start = ? AND status = 'complimentary'", tenantId, sub.periodEnd());
+        if (!comp.isEmpty()) return complimentary(sub, comp.get(0), source, dryRun);
 
         List<UUID> pm = jdbc.queryForList("SELECT id FROM billing_payment_methods WHERE tenant_id = ? AND mode = ? "
                 + "AND status = 'active'", UUID.class, tenantId, sub.mode());
@@ -799,17 +808,44 @@ public class BillingRenewalService {
      * day. Throws {@link BillingException} when refused (nothing written, Kashier not called).
      */
     public Outcome payNow(UUID tenantId, UUID userId) {
+        return payNow(tenantId, userId, null);
+    }
+
+    /**
+     * Super admin A5b — "Retry the failed charge now" on the merchant's behalf: exactly the owner's Pay now (same claim,
+     * same ONE payWithToken, same settle, same daily cap — an admin try counts toward it), recorded with the admin actor
+     * ({@code created_by} stays NULL: it only ever holds a merchant user id). Throws {@link BillingException} when refused.
+     */
+    public Outcome payNow(UUID tenantId, BillingActor actor) {
+        if (actor == null) throw new IllegalArgumentException("actor");
+        return payNow(tenantId, null, actor);
+    }
+
+    private Outcome payNow(UUID tenantId, UUID userId, BillingActor actor) {
         if (!provider.available()) throw new BillingException(BillingException.Code.PAY_NOW_UNAVAILABLE);
         // No-save-card fallback: no saved-card charge while KASHIER_SAVE_CARD_ENABLED is false (the screen hides it).
         if (!provider.config().saveCardEnabled()) throw new BillingException(BillingException.Code.PAY_NOW_UNAVAILABLE);
         String mode = runningMode();
-        UUID attemptId = TenantContext.runAs(tenantId, () -> tx.execute(s -> claimPayNow(tenantId, userId, mode)));
-        log.info("billing pay now claimed tenant={} attempt={}", tenantId, attemptId);
-        return send(tenantId, attemptId, "pay_now");
+        UUID attemptId = TenantContext.runAs(tenantId, () -> tx.execute(s -> claimPayNow(tenantId, userId, actor, mode)));
+        log.info("billing pay now claimed tenant={} attempt={}{}", tenantId, attemptId, actor == null ? "" : " by admin");
+        return send(tenantId, attemptId, actor == null ? "pay_now" : "pay_now_admin");
     }
 
-    private UUID claimPayNow(UUID tenantId, UUID userId, String mode) {
-        jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", tenantId + ":billing-checkout");
+    /** What a Pay now would charge right now — the same checks as the claim, nothing written. */
+    public record PayNowCheck(UUID subscriptionId, UUID periodId, long amountMinor, String planCode, String interval,
+                              OffsetDateTime periodStart, OffsetDateTime periodEnd, long triesToday, int dailyCap,
+                              UUID paymentMethodId) {}
+
+    /**
+     * A5b — the dry run of a Pay now (caller's transaction + tenant context, read only): the declined period, its amount,
+     * today's tries. Throws {@link BillingException} with the refusal Pay now would give (the switches are the caller's).
+     */
+    public PayNowCheck payNowCheck(UUID tenantId) {
+        if (!provider.available()) throw new BillingException(BillingException.Code.PAY_NOW_UNAVAILABLE);
+        return payNowState(tenantId, runningMode());
+    }
+
+    private PayNowCheck payNowState(UUID tenantId, String mode) {
         List<UUID> subIds = jdbc.queryForList("SELECT id FROM billing_subscriptions WHERE tenant_id = ?", UUID.class,
                 tenantId);
         Sub sub = subIds.isEmpty() ? null : loadSub(tenantId, subIds.get(0));
@@ -820,27 +856,49 @@ public class BillingRenewalService {
         Map<String, Object> period = declinedPeriod(jdbc, tenantId, sub.id(), sub.periodEnd());
         if (period == null) throw new BillingException(BillingException.Code.PAY_NOW_UNAVAILABLE);
         UUID periodId = (UUID) period.get("id");
+        // Today's tries: the owner's (created_by) and an admin's (A5b, recorded by its pay_now_claimed ledger row).
         Map<String, Object> counts = jdbc.queryForMap("""
                 SELECT count(*) FILTER (WHERE status IN ('pending', 'failed_ambiguous', 'needs_review')) AS in_flight,
                        count(*) FILTER (WHERE status = 'succeeded') AS succeeded,
-                       count(*) FILTER (WHERE kind = 'renewal' AND created_by IS NOT NULL
-                                          AND created_at >= ?) AS owner_tries_today
-                  FROM billing_charge_attempts WHERE period_id = ?
+                       count(*) FILTER (WHERE kind = 'renewal' AND created_at >= ?
+                                          AND (created_by IS NOT NULL OR EXISTS (
+                                               SELECT 1 FROM billing_events e
+                                                WHERE e.tenant_id = a.tenant_id AND e.type = 'pay_now_claimed'
+                                                  AND e.actor_type = 'admin'
+                                                  AND e.details ->> 'attempt_id' = a.id::text))) AS owner_tries_today
+                  FROM billing_charge_attempts a WHERE period_id = ?
                 """, cairoDayStart(java.time.Instant.now()), periodId);
         if (((Number) counts.get("in_flight")).longValue() > 0 || ((Number) counts.get("succeeded")).longValue() > 0) {
             throw new BillingException(BillingException.Code.PAYMENT_IN_PROGRESS);
         }
-        if (((Number) counts.get("owner_tries_today")).longValue() >= recovery.payNowDailyCap()) {
-            throw new BillingException(BillingException.Code.PAY_NOW_LIMIT);
-        }
+        long tries = ((Number) counts.get("owner_tries_today")).longValue();
+        if (tries >= recovery.payNowDailyCap()) throw new BillingException(BillingException.Code.PAY_NOW_LIMIT);
         List<UUID> pm = jdbc.queryForList("SELECT id FROM billing_payment_methods WHERE tenant_id = ? AND mode = ? "
                 + "AND status = 'active'", UUID.class, tenantId, sub.mode());
         if (pm.isEmpty()) throw new BillingException(BillingException.Code.NO_SAVED_CARD);
         List<String> customer = jdbc.queryForList("SELECT customer_reference FROM billing_customers WHERE tenant_id = ? "
                 + "AND mode = ?", String.class, tenantId, sub.mode());
         if (customer.isEmpty()) throw new BillingException(BillingException.Code.PAY_NOW_UNAVAILABLE);
-        long amount = ((Number) period.get("amount_minor")).longValue();
+        return new PayNowCheck(sub.id(), periodId, ((Number) period.get("amount_minor")).longValue(),
+                (String) period.get("plan_code"), (String) period.get("interval"),
+                odtOf(period.get("period_start")), odtOf(period.get("period_end")), tries,
+                recovery.payNowDailyCap(), pm.get(0));
+    }
 
+    private static OffsetDateTime odtOf(Object v) {
+        if (v == null) return null;
+        if (v instanceof OffsetDateTime o) return o;
+        if (v instanceof java.sql.Timestamp t) return t.toInstant().atOffset(ZoneOffset.UTC);
+        throw new IllegalStateException("unexpected timestamp type " + v.getClass().getSimpleName());
+    }
+
+    private UUID claimPayNow(UUID tenantId, UUID userId, BillingActor actor, String mode) {
+        jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", tenantId + ":billing-checkout");
+        if (actor != null && actor.alreadyApplied(jdbc, tenantId)) {
+            throw new BillingException(BillingException.Code.PAYMENT_IN_PROGRESS);
+        }
+        PayNowCheck c = payNowState(tenantId, mode);
+        String subMode = mode;
         UUID attemptId = UUID.randomUUID();
         String ref = MerchantOrderIds.generate(tenantId, attemptId);
         try {
@@ -848,18 +906,57 @@ public class BillingRenewalService {
                     INSERT INTO billing_charge_attempts
                         (id, tenant_id, period_id, kind, merchant_order_id, amount_minor, mode, status, plan_code,
                          interval, plan_version, payment_method_id, created_by)
-                    VALUES (?, ?, ?, 'renewal', ?, ?, ?, 'pending', ?, ?, ?, ?, ?)
-                    """, attemptId, tenantId, periodId, ref, amount, sub.mode(), period.get("plan_code"),
-                    period.get("interval"), period.get("plan_version"), pm.get(0), userId);
+                    SELECT ?, ?, ?, 'renewal', ?, ?, ?, 'pending', plan_code, interval, plan_version, ?, ?
+                      FROM billing_periods WHERE id = ?
+                    """, attemptId, tenantId, c.periodId(), ref, c.amountMinor(), subMode, c.paymentMethodId(), userId,
+                    c.periodId());
         } catch (DuplicateKeyException e) {
             throw new BillingException(BillingException.Code.PAYMENT_IN_PROGRESS);
         }
-        ObjectNode det = details(attemptId, ref, amount, sub.mode(), "pay_now");
-        det.put("period_id", periodId.toString());
-        det.put("payment_method_id", pm.get(0).toString());
-        jdbc.update("INSERT INTO billing_events (tenant_id, subscription_id, type, actor_type, actor_id, details) "
-                + "VALUES (?, ?, 'pay_now_claimed', 'user', ?, ?::jsonb)", tenantId, sub.id(), userId, det.toString());
+        ObjectNode det = details(attemptId, ref, c.amountMinor(), subMode, actor == null ? "pay_now" : "pay_now_admin");
+        det.put("period_id", c.periodId().toString());
+        det.put("payment_method_id", c.paymentMethodId().toString());
+        if (actor != null) {
+            actor.ledger(jdbc, tenantId, c.subscriptionId(), "pay_now_claimed", det);
+        } else {
+            jdbc.update("INSERT INTO billing_events (tenant_id, subscription_id, type, actor_type, actor_id, details) "
+                    + "VALUES (?, ?, 'pay_now_claimed', 'user', ?, ?::jsonb)", tenantId, c.subscriptionId(), userId,
+                    det.toString());
+        }
         return attemptId;
+    }
+
+    /**
+     * A5b — the renewal reached a complimentary period: the subscription moves onto it exactly like a paid renewal
+     * ({@link BillingSubscriptionWriter#advanceRenewal}, guarded on the period end, anchor unchanged) — the plan stays the
+     * subscription's own (a scheduled change waits for the next boundary). Ledger {@code complimentary_period_started}.
+     * A renewal dry run only logs it.
+     */
+    private Decision complimentary(Sub sub, Map<String, Object> period, String source, boolean dryRun) {
+        if (!sub.id().equals(period.get("subscription_id"))) return skip(sub, "period_conflict", source, dryRun);
+        OffsetDateTime end = jdbc.queryForObject("SELECT period_end FROM billing_periods WHERE id = ?",
+                OffsetDateTime.class, period.get("id"));
+        if (dryRun) {
+            log.info("billing renewal DRY RUN tenant={} subscription={} would start complimentary period {} → {} source={}",
+                    sub.tenantId(), sub.id(), sub.periodEnd(), end, source);
+            return new Decision(Outcome.NOTHING, null, null);
+        }
+        if (!new BillingSubscriptionWriter(jdbc).advanceRenewal(sub.tenantId(), sub.id(), sub.periodEnd(), end)) {
+            return skip(sub, "period_conflict", source, dryRun);
+        }
+        ObjectNode d = JSON.createObjectNode();
+        d.put("period_id", period.get("id").toString());
+        d.put("period_start", sub.periodEnd().toInstant().toString());
+        d.put("period_end", end.toInstant().toString());
+        d.put("plan_code", sub.planCode());
+        d.put("interval", sub.interval());
+        d.put("source", source);
+        jdbc.update("INSERT INTO billing_events (tenant_id, subscription_id, type, actor_type, details) "
+                + "VALUES (?, ?, 'complimentary_period_started', 'system', ?::jsonb)", sub.tenantId(), sub.id(),
+                d.toString());
+        log.info("billing renewal complimentary tenant={} subscription={} period {} → {} source={}", sub.tenantId(),
+                sub.id(), sub.periodEnd(), end, source);
+        return new Decision(Outcome.COMPLIMENTARY, "complimentary", null);
     }
 
     /** Start of the Cairo calendar day containing {@code now}. */

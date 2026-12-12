@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.traceability.billing.BillingSubscriptionWriter;
 import com.traceability.billing.kashier.KashierProvider;
+import com.traceability.billing.renewal.BillingComplimentary;
 import com.traceability.billing.renewal.BillingRenewalChargeJob;
 import com.traceability.tenancy.TenantContext;
 import org.jobrunr.jobs.annotations.Job;
@@ -30,7 +31,8 @@ import java.util.UUID;
  * {@code current_period_end <= now()} (never mid-period):
  * <ul>
  *   <li>a cancelled subscription ({@code cancel_at_period_end}) → Free ({@link BillingSubscriptionWriter#endAtPeriodEnd}),
- *       no charge, no refund; one {@code subscription_ended} ledger row;</li>
+ *       no charge, no refund; one {@code subscription_ended} ledger row; a pending A5b complimentary period is
+ *       voided in the same transaction ("cancel wins", {@link BillingComplimentary#voidPendingOnCancelEnd});</li>
  *   <li>a scheduled downgrade / interval change whose next period has no attempt yet → ONE
  *       {@link BillingRenewalChargeJob} (the renewal claims the period at the FROZEN scheduled version; the renewal
  *       switches {@code KASHIER_RENEWALS_ENABLED} / {@code TRACED_BILLING_RENEWALS_DRY_RUN} govern the charge, and the
@@ -149,6 +151,8 @@ public class BillingScheduledChangeJob {
             UUID cancelledBy = jdbc.query("SELECT cancel_requested_by FROM billing_subscriptions WHERE id = ?",
                     rs -> rs.next() ? rs.getObject(1, UUID.class) : null, subId);
             if (!new BillingSubscriptionWriter(jdbc).endAtPeriodEnd(tenantId, subId, end)) return false;
+            // A5b "cancel wins": a pending free month never starts once the cancel ends the subscription.
+            BillingComplimentary.voidPendingOnCancelEnd(jdbc, tenantId, subId, end);
             // S7b: the keep step for the Free plan, in this transaction (under a savepoint).
             if (keepHook != null) {
                 keepHook.boundary(tenantId, com.traceability.billing.keep.PlanKeep.TRIGGER_CANCEL, end.toInstant(),
