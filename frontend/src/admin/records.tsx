@@ -3,8 +3,10 @@
 // only the record's type, merchant and id — never a search query (that stays in memory, for "Back to results").
 import { useEffect, useState, type ReactNode } from 'react'
 import { MerchantBilling } from './subscriptions'
+import { BILLING_ACTIONS, type BillingActionRequest } from './billingActions'
+import { DataTable, Pill, Tile, TileRow, type Tone } from './ui'
 import { MerchantSnapshot } from './snapshot'
-import { adminApi, AdminApiError, type RecordResponse } from './api'
+import { adminApi, AdminApiError, type BillingActionKind, type RecordResponse } from './api'
 import { MerchantFlags } from './flags'
 import { lastSearch } from './searchMemory'
 import { withStepUp } from './stepUp'
@@ -55,6 +57,12 @@ function when(iso: unknown): string {
   if (typeof iso !== 'string' || !iso) return '—'
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
+}
+
+function day(iso: unknown): string {
+  if (typeof iso !== 'string' || !iso) return '—'
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
 }
 
 function Link({ to, navigate, children }: { to: string; navigate: Nav; children: ReactNode }) {
@@ -392,6 +400,34 @@ function AwbView({ v, tenantId, navigate }: { v: J; tenantId: string; navigate: 
   )
 }
 
+/** The merchant page's Actions menu: the six subscription actions open their dialog in the Billing section (the same
+ *  dry run → passkey → typed name flow as there); sign-out and delete open the guided wizard on the Actions page. */
+const MENU_BILLING: BillingActionKind[] = [
+  'trial_extend', 'complimentary_month', 'plan_downgrade', 'cancel_at_period_end', 'receipt_copy', 'retry_charge',
+]
+
+function ActionsMenu({ onBilling, navigate, onClose }: {
+  onBilling: (k: BillingActionKind) => void; navigate: Nav; onClose: () => void
+}) {
+  return (
+    <div id="adm-m360-actions" className="adm-actmenu" role="group" aria-label="Merchant actions">
+      <div className="adm-actmenu-grid">
+        {MENU_BILLING.map((k) => (
+          <button key={k} type="button" className="adm-actmenu-item"
+                  onClick={() => { onClose(); onBilling(k) }}>{BILLING_ACTIONS.find((a) => a.kind === k)?.label ?? k}</button>
+        ))}
+        <button type="button" className="adm-actmenu-item" onClick={() => navigate('/actions?wizard=purge')}>Sign everyone out</button>
+        <button type="button" className="adm-actmenu-item adm-actmenu-danger"
+                onClick={() => navigate('/actions?wizard=purge')}>Delete merchant…</button>
+      </div>
+      <p className="adm-muted adm-actmenu-note">Every action shows a dry run, asks for your passkey, and emails all founders
+        when it runs. Sign everyone out and Delete merchant open the guided wizard on the Actions page.</p>
+    </div>
+  )
+}
+
+const STATE_TONE: Record<string, Tone> = { active: 'good', trialing: 'info', past_due: 'bad', free: 'grey' }
+
 function MerchantView({ v, tenantId, navigate }: { v: J; tenantId: string; navigate: Nav }) {
   const conn = obj(v, 'connections') ?? {}
   const billing = obj(v, 'billing') ?? {}
@@ -399,14 +435,46 @@ function MerchantView({ v, tenantId, navigate }: { v: J; tenantId: string; navig
   const pieces = obj(counts, 'piecesByStatus') ?? {}
   const sev = obj(counts, 'openExceptions') ?? {}
   const portal = obj(conn, 'returnsPortal') ?? {}
+  const stores = arr(conn, 'stores')
+  const couriers = arr(conn, 'couriers')
+  const [menu, setMenu] = useState(false)
+  const [request, setRequest] = useState<BillingActionRequest | null>(null)
+  const pieceTotal = Object.values(pieces).reduce<number>((t, c) => t + (typeof c === 'number' ? c : 0), 0)
+  const alertTotal = ['critical', 'high', 'medium', 'low'].reduce((t, k) => t + (n(sev, k) ?? 0), 0)
+  const billingState = s(billing, 'state')
+  const planPill = s(billing, 'plan')
+    ? [billingState === 'trialing' ? 'Trial' : null, s(billing, 'plan')?.replace(/^./, (c) => c.toUpperCase()),
+      billingState === 'trialing' && s(billing, 'trialEndsAt') ? `ends ${day(billing.trialEndsAt)}` : null].filter(Boolean).join(' · ')
+    : null
   return (
-    <div className="adm-record">
-      <section className="adm-summary" aria-label="Merchant summary">
-        <div className="adm-summary-head">
-          <h2>{s(v, 'name')}</h2>
-          {v.demo === true && <Flag>demo</Flag>}
-          {s(v, 'status') && <span className="adm-status">{s(v, 'status')}</span>}
+    <div className="adm-record adm-m360">
+      <a href="/merchants" className="adm-back" onClick={(e) => { e.preventDefault(); navigate('/merchants') }}>← Merchants</a>
+      <section className="adm-summary adm-m360-head" aria-label="Merchant summary">
+        <div className="adm-m360-top">
+          <div className="adm-m360-id">
+            <div className="adm-summary-head">
+              <h2 className="adm-m360-name">{s(v, 'name')}</h2>
+            </div>
+            <div className="adm-m360-pills">
+              {v.demo === true && <Pill tone="warn">demo</Pill>}
+              {s(v, 'status') && <Pill className="adm-status" tone={s(v, 'status') === 'active' ? 'good' : 'grey'}>{s(v, 'status')}</Pill>}
+              {planPill && <Pill tone={STATE_TONE[billingState ?? ''] ?? 'grey'}>{planPill}</Pill>}
+              {stores.map((st) => (
+                <Pill key={s(st, 'shopDomain')} tone={s(st, 'status') === 'connected' ? 'good' : 'bad'}>
+                  Shopify {s(st, 'status') === 'connected' ? 'connected' : words(s(st, 'status'))}</Pill>))}
+              {couriers.map((c, i) => (
+                <Pill key={i} tone={s(c, 'keyHealth') === 'rejected' ? 'bad' : s(c, 'status') === 'active' ? 'good' : 'grey'}>
+                  {(s(c, 'provider') ?? 'courier').replace(/^./, (x) => x.toUpperCase())}{' '}
+                  {s(c, 'keyHealth') === 'rejected' ? 'key rejected' : words(s(c, 'status'))}</Pill>))}
+            </div>
+          </div>
+          <div className="adm-m360-buttons">
+            <button type="button" className="adm-btn adm-btn-primary" aria-expanded={menu} aria-controls="adm-m360-actions"
+                    onClick={() => setMenu(!menu)}>Actions <span aria-hidden="true">▾</span></button>
+          </div>
         </div>
+        {menu && <ActionsMenu navigate={navigate} onClose={() => setMenu(false)}
+                              onBilling={(k) => setRequest((r) => ({ kind: k, n: (r?.n ?? 0) + 1 }))} />}
         <Facts items={[
           ['Since', when(v.createdAt)],
           ['Owner', [s(obj(v, 'owner'), 'name'), s(obj(v, 'owner'), 'email')].filter(Boolean).join(' · ') || null],
@@ -419,46 +487,56 @@ function MerchantView({ v, tenantId, navigate }: { v: J; tenantId: string; navig
             s(billing, 'scheduledPlan') && `→ ${s(billing, 'scheduledPlan')}`].filter(Boolean).join(' · ') || null],
         ]} />
       </section>
-      <MerchantFlags tenantId={tenantId} />
       <MerchantSnapshot tenantId={tenantId} />
-      <MerchantBilling tenantId={tenantId} tenantName={s(v, 'name') ?? ''} />
-      <Section title="Connections">
-        <table className="adm-table">
-          <thead><tr><th>Connection</th><th>Status</th><th>Details</th></tr></thead>
-          <tbody>
-            {arr(conn, 'stores').map((st) => (
-              <tr key={s(st, 'shopDomain')}><td>Shopify · {s(st, 'shopDomain')}</td><td>{s(st, 'status')}</td>
-                <td>{[s(st, 'connectionType'), s(st, 'disconnectReason'), s(st, 'returnsAccess') && `returns ${s(st, 'returnsAccess')}`,
-                  s(st, 'lastSyncAt') && `synced ${when(st.lastSyncAt)}`].filter(Boolean).join(' · ')}</td></tr>))}
-            {arr(conn, 'couriers').map((c, i) => (
-              <tr key={i}><td>Courier · {s(c, 'provider')}</td><td>{s(c, 'status')}</td>
-                <td>{s(c, 'keyHealth') === 'rejected'
-                  ? <Flag tone="bad">API key rejected since {when(c.keyRejectedSince)}</Flag> : 'key ok'}</td></tr>))}
-            {conn.simulatedCourier === true && <tr><td>Courier</td><td>simulated</td><td>review mode</td></tr>}
-            <tr><td>Returns portal</td><td>{portal.enabled === true ? 'on' : 'off'}</td><td>{s(portal, 'slug') ?? '—'}</td></tr>
-          </tbody>
-        </table>
-      </Section>
-      <Section title="Counts">
-        <Facts items={[
-          ['Orders, last 30 days', String(n(counts, 'ordersLast30Days') ?? 0)],
-          ['Open alerts', ['critical', 'high', 'medium', 'low'].map((k) => `${n(sev, k) ?? 0} ${k}`).join(' · ')],
-          ['Pieces', Object.keys(pieces).length === 0 ? 'none'
-            : Object.entries(pieces).map(([k, c]) => `${c} ${k.replace(/_/g, ' ')}`).join(' · ')],
-        ]} />
-      </Section>
-      <Section title="Last orders" count={arr(v, 'recentOrders').length}>
-        {arr(v, 'recentOrders').length === 0 ? <None text="No orders yet." /> : (
-          <table className="adm-table">
-            <thead><tr><th>Order</th><th>Status</th><th>Placed</th></tr></thead>
-            <tbody>{arr(v, 'recentOrders').map((o) => (
-              <tr key={s(o, 'id')}><td><Link to={recordPath('order', tenantId, s(o, 'id') ?? '')} navigate={navigate}>{s(o, 'number')}</Link></td>
-                <td><span className={`adm-status adm-tone-${s(o, 'statusTone') ?? 'neutral'}`}>{words(s(o, 'status'))}</span></td>
-                <td>{when(o.placedAt)}</td></tr>))}
-            </tbody>
-          </table>
-        )}
-      </Section>
+      <section className="adm-section adm-m360-counts" aria-label="Counts">
+        <h2>Counts</h2>
+        <TileRow>
+          <Tile label="Orders, last 30 days" value={n(counts, 'ordersLast30Days') ?? 0} />
+          <Tile label="Open alerts" value={alertTotal} tone={(n(sev, 'critical') ?? 0) + (n(sev, 'high') ?? 0) > 0 ? 'bad' : undefined}
+                sub={['critical', 'high', 'medium', 'low'].map((k) => `${n(sev, k) ?? 0} ${k}`).join(' · ')} />
+          <Tile label="Pieces" value={pieceTotal}
+                sub={Object.keys(pieces).length === 0 ? 'none'
+                  : Object.entries(pieces).map(([k, c]) => `${c} ${k.replace(/_/g, ' ')}`).join(' · ')} />
+          <Tile label="Returns portal" value={portal.enabled === true ? 'On' : 'Off'} sub={s(portal, 'slug') ?? undefined} />
+        </TileRow>
+      </section>
+      <div className="adm-m360-grid">
+        <div className="adm-m360-col">
+          <Section title="Connections">
+            <DataTable>
+              <thead><tr><th>Connection</th><th>Status</th><th>Details</th></tr></thead>
+              <tbody>
+                {stores.map((st) => (
+                  <tr key={s(st, 'shopDomain')}><td>Shopify · {s(st, 'shopDomain')}</td><td>{s(st, 'status')}</td>
+                    <td>{[s(st, 'connectionType'), s(st, 'disconnectReason'), s(st, 'returnsAccess') && `returns ${s(st, 'returnsAccess')}`,
+                      s(st, 'lastSyncAt') && `synced ${when(st.lastSyncAt)}`].filter(Boolean).join(' · ')}</td></tr>))}
+                {couriers.map((c, i) => (
+                  <tr key={i}><td>Courier · {s(c, 'provider')}</td><td>{s(c, 'status')}</td>
+                    <td>{s(c, 'keyHealth') === 'rejected'
+                      ? <Flag tone="bad">API key rejected since {when(c.keyRejectedSince)}</Flag> : 'key ok'}</td></tr>))}
+                {conn.simulatedCourier === true && <tr><td>Courier</td><td>simulated</td><td>review mode</td></tr>}
+                <tr><td>Returns portal</td><td>{portal.enabled === true ? 'on' : 'off'}</td><td>{s(portal, 'slug') ?? '—'}</td></tr>
+              </tbody>
+            </DataTable>
+          </Section>
+          <Section title="Last orders" count={arr(v, 'recentOrders').length}>
+            {arr(v, 'recentOrders').length === 0 ? <None text="No orders yet." /> : (
+              <DataTable>
+                <thead><tr><th>Order</th><th>Status</th><th>Placed</th></tr></thead>
+                <tbody>{arr(v, 'recentOrders').map((o) => (
+                  <tr key={s(o, 'id')}><td><Link to={recordPath('order', tenantId, s(o, 'id') ?? '')} navigate={navigate}>{s(o, 'number')}</Link></td>
+                    <td><span className={`adm-status adm-tone-${s(o, 'statusTone') ?? 'neutral'}`}>{words(s(o, 'status'))}</span></td>
+                    <td className="adm-nowrap">{when(o.placedAt)}</td></tr>))}
+                </tbody>
+              </DataTable>
+            )}
+          </Section>
+        </div>
+        <div className="adm-m360-col">
+          <MerchantFlags tenantId={tenantId} />
+        </div>
+      </div>
+      <MerchantBilling tenantId={tenantId} tenantName={s(v, 'name') ?? ''} request={request} />
     </div>
   )
 }

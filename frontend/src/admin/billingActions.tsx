@@ -1,7 +1,7 @@
 // Super admin A5b — subscription actions on a merchant's behalf. Each one: choose → dry run (what changes, who is
 // e-mailed, or why it's refused) → passkey (and the merchant's name typed for cancel / next month free) → it runs →
 // the result shows before / after. History lives on the Actions page. Billing re-checks everything at execute time.
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   adminApi, AdminApiError, type ActionRun, type BillingActionKind, type BillingActionParams, type BillingPreview,
 } from './api'
@@ -102,21 +102,36 @@ export function BillingDryRun({ preview }: { preview: BillingPreview }) {
 
 export interface ReceiptOption { id: string; number: string }
 
+/** An action chosen elsewhere (the merchant page's Actions menu); `n` changes on every pick. */
+export interface BillingActionRequest { kind: BillingActionKind; n: number }
+
 /** The buttons + one dialog at a time. `receipts` (from the Billing section) enables "Send a receipt copy". */
-export function BillingActions({ tenantId, tenantName, receipts, onDone }: {
+export function BillingActions({ tenantId, tenantName, receipts, onDone, request, onRequestTaken }: {
   tenantId: string; tenantName: string; receipts?: ReceiptOption[]; onDone?: (r: ActionRun) => void
+  request?: BillingActionRequest | null; onRequestTaken?: () => void
 }) {
   const [kind, setKind] = useState<BillingActionKind | null>(null)
   const actions = BILLING_ACTIONS.filter((a) => a.kind !== 'receipt_copy' || (receipts && receipts.length > 0))
+  const [noReceipts, setNoReceipts] = useState(false)
+  useEffect(() => {
+    if (!request) return
+    const missing = request.kind === 'receipt_copy' && !(receipts && receipts.length > 0)
+    setNoReceipts(missing)
+    if (!missing) setKind(request.kind)
+    onRequestTaken?.()
+    // only a new pick opens a dialog
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request?.n])
   return (
     <section className="adm-section" aria-label="Subscription actions">
       <h3>Subscription actions</h3>
       <div className="adm-row">
         {actions.map((a) => (
           <button key={a.kind} type="button" className="adm-btn" aria-pressed={kind === a.kind}
-                  onClick={() => setKind(a.kind)}>{a.label}</button>
+                  onClick={() => { setNoReceipts(false); setKind(a.kind) }}>{a.label}</button>
         ))}
       </div>
+      {noReceipts && !kind && <p className="adm-muted" role="status">No receipts to send yet.</p>}
       {kind && (
         <BillingActionDialog key={kind} kind={kind} tenantId={tenantId} tenantName={tenantName} receipts={receipts}
                              onClose={() => setKind(null)} onDone={onDone} />

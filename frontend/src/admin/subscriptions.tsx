@@ -3,8 +3,8 @@
 // MerchantBilling is the merchant record's Billing section: one live read of one merchant, opened on demand.
 // A5b: the Billing section and each row's menu offer the subscription actions (billingActions.tsx) — each one a
 // passkey-confirmed admin action run through billing's own services; nothing here writes billing directly.
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { BILLING_ACTIONS, BillingActionDialog, BillingActions } from './billingActions'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { BILLING_ACTIONS, BillingActionDialog, BillingActions, type BillingActionRequest } from './billingActions'
 import type { BillingActionKind } from './api'
 import { adminApi, AdminApiError, type SubRow, type SubscriptionsPage, type SubUsage } from './api'
 import { recordPath } from './records'
@@ -193,8 +193,21 @@ function Table({ label, head, rows }: { label: string; head: string[]; rows: (st
 }
 
 /** Opened on demand (each open is one audited, live read of this merchant's billing). */
-export function MerchantBilling({ tenantId, tenantName = '' }: { tenantId: string; tenantName?: string }) {
+export function MerchantBilling({ tenantId, tenantName = '', request }: {
+  tenantId: string; tenantName?: string
+  /** An action picked in the merchant page's Actions menu: opens this section and that action's dialog. */
+  request?: BillingActionRequest | null
+}) {
   const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDetailsElement>(null)
+  const [pending, setPending] = useState<BillingActionRequest | null>(null)
+  useEffect(() => {
+    if (!request || !ref.current) return
+    setPending(request)
+    ref.current.open = true
+    setOpen(true)
+    ref.current.scrollIntoView?.({ block: 'start', behavior: 'smooth' })
+  }, [request])
   const [data, setData] = useState<J | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
@@ -204,17 +217,19 @@ export function MerchantBilling({ tenantId, tenantName = '' }: { tenantId: strin
   }, [open, data, tenantId])
 
   return (
-    <details className="adm-section" aria-label="Billing" onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+    <details ref={ref} className="adm-section adm-billing" aria-label="Billing" onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
       <summary>Billing</summary>
       {error ? <p className="adm-error" role="alert">{error}</p>
         : !data ? (open ? <p className="adm-muted" role="status">Loading billing…</p> : null)
-        : <BillingBody d={data} tenantId={tenantId} tenantName={tenantName} onChanged={() => setData(null)} />}
+        : <BillingBody d={data} tenantId={tenantId} tenantName={tenantName} request={pending} onRequestTaken={() => setPending(null)}
+                       onChanged={() => setData(null)} />}
     </details>
   )
 }
 
-function BillingBody({ d, tenantId, tenantName, onChanged }: {
-  d: J; tenantId: string; tenantName: string; onChanged: () => void
+function BillingBody({ d, tenantId, tenantName, request, onRequestTaken, onChanged }: {
+  d: J; tenantId: string; tenantName: string; request?: BillingActionRequest | null; onRequestTaken?: () => void
+  onChanged: () => void
 }) {
   const core = (d.core ?? {}) as J
   const sub = (core.subscription ?? null) as J | null
@@ -234,6 +249,7 @@ function BillingBody({ d, tenantId, tenantName, onChanged }: {
       </dl>
       <BillingActions tenantId={tenantId} tenantName={tenantName}
                       receipts={arr(d.receipts).filter((r) => r.id).map((r) => ({ id: String(r.id), number: str(r.number) }))}
+                      request={request} onRequestTaken={onRequestTaken}
                       onDone={(r) => { if (r.status === 'done') onChanged() }} />
       <Table label="Charge attempts" head={['When', 'Kind', 'Status', 'Amount', 'Mode', 'Code']}
              rows={arr(d.attempts).map((a) => [day(a.createdAt as string), str(a.kind), str(a.status), egp(a.amountMinor as number),

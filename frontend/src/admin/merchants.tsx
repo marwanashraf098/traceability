@@ -11,6 +11,7 @@ import { FlagChips, FlagsEditor } from './flags'
 import { recordPath, RevealFields } from './records'
 import { SnapshotBar } from './snapshot'
 import { withStepUp } from './stepUp'
+import { DataTable, Headline, Meter, Num, Pill, Tile, TileRow, type Tone } from './ui'
 import { passkeyErrorMessage } from './webauthn'
 
 type Nav = (path: string) => void
@@ -40,26 +41,32 @@ function errorText(e: unknown): string {
 }
 
 
-const STATUS_TONE: Record<string, string> = {
-  active: 'adm-tone-success',
-  receiving: 'adm-tone-info',
-  went_quiet: 'adm-tone-warning',
-  shopify_disconnected: 'adm-tone-danger',
+const STATUS_TONE: Record<string, Tone> = {
+  active: 'good',
+  receiving: 'info',
+  went_quiet: 'warn',
+  shopify_disconnected: 'bad',
 }
 
 /** The tiles, in the canvas order; Test / demo is counted but not a tile. */
 const TILES = ['active', 'receiving', 'went_quiet', 'shopify_disconnected', 'integrated_only', 'signed_up_only']
 
 export function StatusBadge({ status, label }: { status?: string; label?: string }) {
-  if (!status) return <span className="adm-status">unavailable</span>
-  return <span className={`adm-status adm-status-plain ${STATUS_TONE[status] ?? ''}`}>{label ?? status}</span>
+  if (!status) return <Pill className="adm-status">unavailable</Pill>
+  return <Pill className="adm-status" tone={STATUS_TONE[status] ?? 'grey'}>{label ?? status}</Pill>
+}
+
+function statusCell(r: { computing?: boolean; unavailable?: boolean; status?: string; statusLabel?: string }) {
+  if (r.computing) return <Pill className="adm-status">computing…</Pill>
+  if (r.unavailable) return <Pill className="adm-status">unavailable</Pill>
+  return <StatusBadge status={r.status} label={r.statusLabel} />
 }
 
 function HintBadges({ hints }: { hints: Hint[] }) {
   if (hints.length === 0) return null
   return (
     <span className="adm-hints">
-      {hints.map((h, i) => <span key={i} className="adm-chip adm-chip-warn" title={h.label}>{h.label}</span>)}
+      {hints.map((h, i) => <Pill key={i} tone="warn" className="adm-chip adm-chip-warn" title={h.label}>{h.label}</Pill>)}
     </span>
   )
 }
@@ -145,26 +152,26 @@ function AllMerchants({ data, navigate, onFlags }: {
 
   return (
     <div className="adm-stack-sm">
-      <div className="adm-tiles" role="group" aria-label="Filter by status">
+      <Headline sub="From the 5-minute snapshot. Tap a name for the merchant view, a column to sort.">
+        <Num>{data.rows.length}</Num> merchants. <Num>{counts.active ?? 0}</Num> are active this week
+        and <Num>{counts.went_quiet ?? 0}</Num> went quiet.
+      </Headline>
+      <TileRow label="Filter by status">
         {TILES.map((k) => (
-          <button key={k} className={status === k ? 'adm-tile adm-tile-on' : 'adm-tile'} aria-pressed={status === k}
-                  onClick={() => setStatus(status === k ? null : k)}>
-            <span className={`adm-tile-label adm-tile-${k}`}>{labels[k] ?? k}</span>
-            <span className="adm-tile-value">{counts[k] ?? 0}</span>
-          </button>
+          <Tile key={k} label={<span className={`adm-tile-dot adm-tile-dot-${STATUS_TONE[k] ?? 'grey'}`}>{labels[k] ?? k}</span>}
+                value={counts[k] ?? 0} pressed={status === k} onClick={() => setStatus(status === k ? null : k)} />
         ))}
-      </div>
+      </TileRow>
       <div className="adm-row adm-wrap">
         <label className="adm-sr" htmlFor="adm-merchant-q">Filter merchants by name</label>
-        <input id="adm-merchant-q" className="adm-input adm-grow" placeholder="Filter by name" value={q}
+        <input id="adm-merchant-q" className="adm-input adm-grow adm-filter-input" placeholder="Filter by name" value={q}
                onChange={(e) => setQ(e.target.value)} />
         <label className="adm-check"><input type="checkbox" checked={hideJunk} onChange={(e) => setHideJunk(e.target.checked)} />
           Hide test &amp; junk</label>
-        {status && <button className="adm-btn" onClick={() => setStatus(null)}>Show every status</button>}
+        {status && <button className="adm-btn adm-btn-ghost" onClick={() => setStatus(null)}>Show every status</button>}
         <span className="adm-muted-inline">{rows.length} of {data.rows.length}</span>
       </div>
-      <div className="adm-scroll">
-        <table className="adm-table adm-table-wide">
+      <DataTable wide>
           <thead><tr>
             {th('Merchant', 'name')}{th('Status', 'status')}{th('Signed up', 'createdAt')}
             <th>Shopify · courier</th>{th('Packed in Traced', 'packed')}{th('Barcoded', 'barcoded')}
@@ -177,9 +184,8 @@ function AllMerchants({ data, navigate, onFlags }: {
                           onSaved={() => { setEditing(null); onFlags() }} />
             ))}
           </tbody>
-        </table>
-      </div>
-      <p className="adm-muted">“Packed in Traced” = share of orders shipped in the last 30 days that went through Pick &amp;
+      </DataTable>
+      <p className="adm-muted adm-footnote">“Packed in Traced” = share of orders shipped in the last 30 days that went through Pick &amp;
         Pack. Below 50% means Traced’s stock count can’t be trusted for that merchant. “Barcoded” = share of order lines in
         the last 30 days that carried a barcoded piece.</p>
     </div>
@@ -198,17 +204,21 @@ function MerchantTr({ r, navigate, editing, onEdit, onCancel, onSaved }: {
           <a href={to} className="adm-a adm-strong" onClick={(e) => { e.preventDefault(); navigate(to) }}>{r.name}</a>
           <HintBadges hints={r.hints} />
         </td>
-        <td>{r.computing ? <span className="adm-status">computing…</span>
-          : r.unavailable ? <span className="adm-status">unavailable</span> : <StatusBadge status={r.status} label={r.statusLabel} />}</td>
-        <td>{when(r.createdAt)}</td>
+        <td>{statusCell(r)}</td>
+        <td className="adm-nowrap">{when(r.createdAt)}</td>
         <td>{r.unavailable || r.computing ? '—' : `${shopifyText(r)} · ${courierText(r)}`}</td>
         <td className={r.packedInTracedPct !== undefined && r.packedInTracedPct < 50 ? 'adm-bad' : undefined}>
-          {pct(r.packedInTracedPct)}{r.shippedLast30Days ? <span className="adm-muted-inline"> of {r.shippedLast30Days}</span> : null}
+          <span className="adm-meter-cell">
+            {r.packedInTracedPct !== undefined && r.packedInTracedPct !== null
+              && <Meter value={r.packedInTracedPct} tone={r.packedInTracedPct < 50 ? 'bad' : 'info'} />}
+            <span className="adm-tnum">{pct(r.packedInTracedPct)}</span>
+          </span>
+          {r.shippedLast30Days ? <span className="adm-muted-inline"> of {r.shippedLast30Days}</span> : null}
         </td>
-        <td>{pct(r.barcodedPct)}</td>
-        <td>{r.pieces ?? '—'}</td>
-        <td>{r.openPortalRequests ?? '—'}</td>
-        <td>{ago(r.lastActivityAt)}</td>
+        <td className="adm-tnum">{pct(r.barcodedPct)}</td>
+        <td className="adm-tnum">{r.pieces ?? '—'}</td>
+        <td className="adm-tnum">{r.openPortalRequests ?? '—'}</td>
+        <td className="adm-nowrap">{ago(r.lastActivityAt)}</td>
         <td>
           <span className="adm-row adm-wrap"><FlagChips f={r.flags} />
             {!editing && <button className="adm-link" onClick={onEdit} aria-label={`Edit flags for ${r.name}`}>Edit</button>}</span>
@@ -225,8 +235,7 @@ function MerchantTr({ r, navigate, editing, onEdit, onCancel, onSaved }: {
 
 function Signups({ rows, navigate }: { rows: SignupRow[]; navigate: Nav }) {
   return (
-    <div className="adm-scroll">
-      <table className="adm-table adm-table-wide">
+    <DataTable wide>
         <thead><tr><th>Signed up</th><th>Merchant</th><th>Status</th><th>Owner</th><th>Shopify store</th></tr></thead>
         <tbody>{rows.map((r) => {
           const to = recordPath('merchant', r.tenantId, r.tenantId)
@@ -235,8 +244,7 @@ function Signups({ rows, navigate }: { rows: SignupRow[]; navigate: Nav }) {
               <td>{when(r.createdAt)}</td>
               <td><a href={to} className="adm-a adm-strong" onClick={(e) => { e.preventDefault(); navigate(to) }}>{r.name}</a>
                 <HintBadges hints={r.hints} /></td>
-              <td>{r.computing ? <span className="adm-status">computing…</span>
-                : r.unavailable ? <span className="adm-status">unavailable</span> : <StatusBadge status={r.status} label={r.statusLabel} />}</td>
+              <td>{statusCell(r)}</td>
               <td>{[r.ownerEmail, r.ownerPhone].filter(Boolean).join(' · ') || '—'}
                 {r.ownerUserId && <RevealFields tenantId={r.tenantId} entityType="user" entityId={r.ownerUserId}
                                                 fields={[r.ownerEmail && 'email', r.ownerPhone && 'phone'].filter(Boolean) as string[]} />}</td>
@@ -244,8 +252,7 @@ function Signups({ rows, navigate }: { rows: SignupRow[]; navigate: Nav }) {
             </tr>
           )
         })}</tbody>
-      </table>
-    </div>
+    </DataTable>
   )
 }
 
@@ -274,8 +281,7 @@ function LeadReveal({ id, fields }: { id: string; fields: string[] }) {
 function DemoLeads({ rows }: { rows: DemoLead[] }) {
   if (rows.length === 0) return <div className="adm-empty"><h2>No demo leads yet</h2></div>
   return (
-    <div className="adm-scroll">
-      <table className="adm-table adm-table-wide">
+    <DataTable wide>
         <thead><tr><th>When</th><th>Name</th><th>Email</th><th>Phone</th><th>Source</th><th>Consented</th></tr></thead>
         <tbody>{rows.map((l) => (
           <tr key={l.id}>
@@ -284,8 +290,7 @@ function DemoLeads({ rows }: { rows: DemoLead[] }) {
             <td>{l.source.replace(/_/g, ' ')}</td><td>{l.consented ? 'Yes' : 'No'}</td>
           </tr>
         ))}</tbody>
-      </table>
-    </div>
+    </DataTable>
   )
 }
 

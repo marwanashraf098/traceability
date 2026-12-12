@@ -153,8 +153,25 @@ export function TileRow({ label, children }: { label?: string; children: ReactNo
 }
 
 // ── Pill ────────────────────────────────────────────────────────────────────────────────────────────────────────
-export function Pill({ tone = 'grey', children, title }: { tone?: Tone; children: ReactNode; title?: string }) {
-  return <span className={`adm-pill adm-pill-${tone}`} title={title}>{children}</span>
+export function Pill({ tone = 'grey', children, title, className }: {
+  tone?: Tone; children: ReactNode; title?: string; className?: string
+}) {
+  return <span className={`adm-pill adm-pill-${tone}${className ? ` ${className}` : ''}`} title={title}>{children}</span>
+}
+
+// ── Meter ───────────────────────────────────────────────────────────────────────────────────────────────────────
+/** A small progress bar (SVG — the admin CSP allows no inline styles). Decorative: the number sits next to it. */
+export function Meter({ value, max = 100, tone = 'info', width = 56 }: {
+  value: number; max?: number; tone?: Tone; width?: number
+}) {
+  const share = max > 0 ? Math.max(0, Math.min(1, value / max)) : 0
+  return (
+    <svg className={`adm-meter adm-meter-${tone}`} width={width} height="6" viewBox={`0 0 ${width} 6`} aria-hidden="true"
+         focusable="false">
+      <rect className="adm-meter-track" x="0" y="0" width={width} height="6" rx="3" />
+      {share > 0 && <rect className="adm-meter-fill" x="0" y="0" width={Math.max(3, share * width)} height="6" rx="3" />}
+    </svg>
+  )
 }
 
 // ── Card ────────────────────────────────────────────────────────────────────────────────────────────────────────
