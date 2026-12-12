@@ -10,7 +10,7 @@ import { Subscriptions } from './subscriptions'
 import { RecordView, recordTitle } from './records'
 import { Search } from './search'
 import { forgetSearch, requestSearch } from './searchMemory'
-import { Tabs, TopBar, type TabItem } from './ui'
+import { Headline, Num, Tabs, Tile, TileRow, TopBar, type TabItem } from './ui'
 import { withStepUp } from './stepUp'
 
 export interface NavItem { path: string; label: string; ready: boolean }
@@ -143,9 +143,21 @@ export function AuditLog() {
   }, [])
   if (error) return <p className="adm-error" role="alert">{error}</p>
   if (!events) return <p className="adm-muted">Loading…</p>
+  const count = (...actions: string[]) => events.filter((e) => actions.includes(e.action)).length
   return (
-    <section>
-      <p className="adm-muted">Your own security events, newest first.</p>
+    <section className="adm-stack-sm">
+      <Headline sub="Your own security events, newest first. Append-only: nothing here can be edited or deleted.">
+        <Num>{events.length}</Num> {events.length === 1 ? 'event' : 'events'} in your log.
+      </Headline>
+      <TileRow>
+        <Tile label="Sign-ins" value={count('login_succeeded')} />
+        <Tile label="Searches" value={count('search')} />
+        <Tile label="Records viewed" value={count('view')} />
+        <Tile label="Reveals" value={count('reveal')} />
+        <Tile label="Passkey checks" value={count('step_up')} />
+        <Tile label="Failed sign-ins" value={count('login_failed', 'login_blocked', 'lockout')}
+              tone={count('login_failed', 'login_blocked', 'lockout') > 0 ? 'bad' : undefined} />
+      </TileRow>
       <table className="adm-table">
         <thead><tr><th>When</th><th>Event</th><th>IP</th><th>Browser</th></tr></thead>
         <tbody>

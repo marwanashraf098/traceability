@@ -408,3 +408,43 @@ button.adm-tile2:hover { border-color: var(--adm-muted); }
 @media (max-width: 720px) {
   .adm-scards { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ── Step 4: Actions, purge wizard, audit, search, records, sign-in ───────────────────────────────────────────── */
+.adm-startgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; margin-bottom: 10px; }
+.adm-startcard { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 14px; border: 1px solid var(--adm-line); border-radius: var(--adm-r-tile); background: var(--adm-surface-2); min-width: 0; }
+.adm-startcard-title { font-weight: 700; font-size: 14.5px; }
+.adm-startcard-danger { background: var(--adm-bad-soft); border-color: color-mix(in srgb, var(--adm-bad) 30%, var(--adm-line)); }
+.adm-startcard-danger .adm-startcard-title { color: var(--adm-bad); }
+.adm-startcard .adm-btn { margin-top: auto; }
+.adm-card-section { background: var(--adm-surface); border: 1px solid var(--adm-line); border-radius: var(--adm-r-card); padding: 18px 20px; display: grid; gap: 12px; }
+.adm-card-section > h2, .adm-card-section > h3 { margin: 6px 0 0; }
+.adm-wsteps { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.adm-wstep { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--adm-muted); border: 1px solid var(--adm-line); border-radius: var(--adm-r-pill); padding: 5px 12px 5px 6px; background: var(--adm-surface); }
+.adm-wstep-n { width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; background: var(--adm-surface-2); font-size: 12px; }
+.adm-wstep-on { color: var(--adm-ink); border-color: var(--adm-accent); }
+.adm-wstep-on .adm-wstep-n { background: var(--adm-accent); color: #fff; }
+.adm-wstep-done .adm-wstep-n { background: var(--adm-good-soft); color: var(--adm-good); }
+.adm-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.adm-checks li { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 10px; border: 1px solid var(--adm-line); border-radius: var(--adm-r-ctl); background: var(--adm-surface); }
+.adm-checks li[data-ok="no"] { border-color: color-mix(in srgb, var(--adm-bad) 35%, var(--adm-line)); }
+
+/* Search */
+.adm-search { max-width: 64rem; }
+.adm-search-box { border-radius: var(--adm-r-pill); padding-left: 1.1rem; }
+.adm-group.adm-box { margin-top: 0; }
+.adm-group.adm-box h2 { font-size: 15px; }
+
+/* Record views (order, piece, AWB) */
+.adm-record > .adm-section, .adm-record > details.adm-section {
+  background: var(--adm-surface); border: 1px solid var(--adm-line); border-radius: var(--adm-r-card); padding: 16px 18px; min-width: 0;
+}
+.adm-record > .adm-section h2 { font-size: 15px; }
+.adm-record > .adm-summary .adm-summary-head h2 { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; }
+.adm-record-page { max-width: var(--adm-page-max); }
+
+/* Sign-in */
+.adm-auth { background: var(--adm-bg); }
+.adm-auth .adm-card { width: 100%; max-width: 400px; background: var(--adm-surface); border: 1px solid var(--adm-line); border-radius: var(--adm-r-card); padding: 26px 24px; display: grid; gap: 14px; }
+.adm-auth-brand { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.adm-auth .adm-card h1 { font-size: 24px; letter-spacing: -0.01em; margin: 4px 0 0; }
+.adm-auth-foot { margin: 6px 0 0; font-size: 12.5px; color: var(--adm-muted); border-top: 1px solid var(--adm-line); padding-top: 12px; }

@@ -8,6 +8,7 @@ import { withStepUp } from './stepUp'
 import { BILLING_ACTIONS, BeforeAfter, BillingDryRun } from './billingActions'
 import type { BillingPreview } from './api'
 import { passkeyErrorMessage } from './webauthn'
+import { Headline, Num, Pill, type Tone } from './ui'
 
 function errorText(e: unknown): string {
   return e instanceof AdminApiError ? e.message : passkeyErrorMessage(e)
@@ -42,6 +43,8 @@ export const CHECK_LABELS: Record<string, string> = {
   no_cross_tenant_links: 'No other merchant’s data points at this one',
   within_size_limit: 'Small enough for the panel (bigger: use the manual script)',
 }
+
+const STATUS_TONE: Record<string, Tone> = { done: 'good', failed: 'bad', executing: 'info', confirmed: 'info', draft: 'grey' }
 
 const STATUS_LABELS: Record<string, string> = {
   draft: 'Draft', confirmed: 'Confirmed', executing: 'Running', done: 'Done', failed: 'Failed',
@@ -91,16 +94,40 @@ function RunHistory({ onOpen, onPurge }: { onOpen: (id: string) => void; onPurge
     setError(null)
     adminApi.actions({ kind, status }).then((r) => setRuns(r.runs)).catch((e) => setError(errorText(e)))
   }, [kind, status])
+  const weekAgo = Date.now() - 7 * 24 * 3600 * 1000
+  const ranThisWeek = (runs ?? []).filter((r) => r.executedAt && new Date(r.executedAt).getTime() >= weekAgo).length
   return (
-    <section className="adm-section" aria-label="Actions">
-      <div className="adm-section-head">
-        <h1>Actions</h1>
-        <button className="adm-btn adm-btn-primary" onClick={onPurge}>Delete a merchant…</button>
-      </div>
-      <p className="adm-muted">Every action needs a passkey confirmation; deleting, signing out, cancelling and a free
-        month also need the merchant’s name typed. Each one is logged and e-mailed to every founder. Subscription
-        actions start from a merchant’s Billing section or the Subscriptions page.</p>
-      <div className="adm-row">
+    <div className="adm-stack-sm adm-sections">
+      {runs && (
+        <Headline sub="Only actions built into Traced appear here; there is no free-form SQL.">
+          <Num>{ranThisWeek}</Num> {ranThisWeek === 1 ? 'action' : 'actions'} ran in the last 7 days, all confirmed by a
+          founder with a passkey.
+        </Headline>
+      )}
+      <section className="adm-section" aria-label="Start an action">
+        <div className="adm-section-head">
+          <h2>Start an action</h2>
+        </div>
+        <div className="adm-startgrid">
+          <div className="adm-startcard adm-startcard-danger">
+            <span className="adm-startcard-title">Delete a merchant</span>
+            <span className="adm-muted-inline">Release checks, sign everyone out, backup, delete, verify.</span>
+            <button className="adm-btn adm-btn-primary" onClick={onPurge}>Delete a merchant…</button>
+          </div>
+          {BILLING_ACTIONS.filter((a) => a.kind !== 'trial_extend_undo' && a.kind !== 'cancel_undo').map((a) => (
+            <div key={a.kind} className="adm-startcard">
+              <span className="adm-startcard-title">{a.label}</span>
+              <Pill tone="info">From a merchant’s page</Pill>
+            </div>
+          ))}
+        </div>
+        <p className="adm-muted">Every action needs a passkey confirmation; deleting, signing out, cancelling and a free
+          month also need the merchant’s name typed. Each one is logged and e-mailed to every founder. Subscription
+          actions start from a merchant’s Billing section or the Subscriptions page.</p>
+      </section>
+      <section className="adm-section" aria-label="Actions">
+      <div className="adm-section-head"><h2>Run history</h2></div>
+      <div className="adm-row adm-filters">
         <label className="adm-label">Action
           <select className="adm-input" value={kind} onChange={(e) => setKind(e.target.value)}>
             <option value="">All</option>
@@ -129,7 +156,8 @@ function RunHistory({ onOpen, onPurge }: { onOpen: (id: string) => void; onPurge
                          onClick={(e) => { e.preventDefault(); onOpen(r.id) }}>{when(r.createdAt)}</a></td>
                   <td>{r.kindLabel}</td>
                   <td>{r.tenantName}<br /><span className="adm-muted-inline adm-mono">{r.tenantId}</span></td>
-                  <td>{STATUS_LABELS[r.status] ?? r.status}{r.error && <span className="adm-muted-inline"> · {r.error}</span>}</td>
+                  <td><Pill tone={STATUS_TONE[r.status] ?? 'grey'}>{STATUS_LABELS[r.status] ?? r.status}</Pill>
+                    {r.error && <span className="adm-muted-inline"> · {r.error}</span>}</td>
                   <td>{r.confirmedBy ?? r.createdBy}</td>
                   <td>{backupText(r)}</td>
                 </tr>
@@ -138,7 +166,8 @@ function RunHistory({ onOpen, onPurge }: { onOpen: (id: string) => void; onPurge
           </table>
         </div>
       )}
-    </section>
+      </section>
+    </div>
   )
 }
 
@@ -157,10 +186,11 @@ function RunDetail({ id, onBack }: { id: string; onBack: () => void }) {
     adminApi.action(id).then(setRun).catch((e) => setError(errorText(e)))
   }, [id])
   return (
-    <section className="adm-section" aria-label="Action run">
-      <div className="adm-section-head">
-        <h1>{run ? `${run.kindLabel} — ${run.tenantName}` : 'Action'}</h1>
-        <button className="adm-btn" onClick={onBack}>All actions</button>
+    <section className="adm-section adm-card-section" aria-label="Action run">
+      <button className="adm-back adm-back-btn" onClick={onBack}><span aria-hidden="true">← </span>All actions</button>
+      <div className="adm-section-head adm-detail-title">
+        <h2>{run ? `${run.kindLabel} — ${run.tenantName}` : 'Action'}</h2>
+        {run && <Pill tone={STATUS_TONE[run.status] ?? 'grey'}>{STATUS_LABELS[run.status] ?? run.status}</Pill>}
       </div>
       {error && <p className="adm-error" role="alert">{error}</p>}
       {run && (
@@ -231,10 +261,10 @@ function CountsTable({ counts, label }: { counts: Record<string, number>; label:
 
 export function Checks({ checks }: { checks: ActionCheck[] }) {
   return (
-    <ul className="adm-stack-sm" aria-label="Release checks">
+    <ul className="adm-checks" aria-label="Release checks">
       {checks.map((c) => (
         <li key={c.key} data-check={c.key} data-ok={c.ok ? 'yes' : 'no'}>
-          <span className={c.ok ? 'adm-level-green' : 'adm-level-red'}>{c.ok ? '✓ Pass' : '✗ Blocked'}</span>{' '}
+          <Pill tone={c.ok ? 'good' : 'bad'} className={c.ok ? 'adm-level-green' : 'adm-level-red'}>{c.ok ? '✓ Pass' : '✗ Blocked'}</Pill>{' '}
           {CHECK_LABELS[c.key] ?? c.key}
           {!c.ok && c.count > 0 && <span className="adm-muted-inline"> ({c.count})</span>}
         </li>
@@ -360,15 +390,19 @@ export function PurgeWizard({ onExit, onOpenRun, now = () => Date.now() }: {
   const signedOut = preview?.checks.find((c) => c.key === 'signed_out')
 
   return (
-    <section className="adm-section" aria-label="Delete a merchant">
-      <div className="adm-section-head">
-        <h1>Delete a merchant</h1>
-        <button className="adm-btn" onClick={onExit}>Back to actions</button>
+    <section className="adm-section adm-card-section" aria-label="Delete a merchant">
+      <button className="adm-back adm-back-btn" onClick={onExit}><span aria-hidden="true">← </span>Back to actions</button>
+      <div className="adm-section-head adm-detail-title">
+        <h2>Delete a merchant</h2>
       </div>
-      <ol className="adm-row adm-wrap adm-muted" aria-label="Steps">
-        {(['find', 'checks', 'confirm', 'done'] as Step[]).map((s, i) => (
-          <li key={s} aria-current={s === step ? 'step' : undefined}>
-            {i + 1}. {{ find: 'Find the account', checks: 'Checks + dry run', confirm: 'Confirm', done: 'Done' }[s]}
+      <p className="adm-muted">Deletes one merchant’s data for good, after a backup that is kept 30 days. Audit rows are
+        always kept.</p>
+      <ol className="adm-wsteps" aria-label="Steps">
+        {(['find', 'checks', 'confirm', 'done'] as Step[]).map((s, i, all) => (
+          <li key={s} aria-current={s === step ? 'step' : undefined}
+              className={s === step ? 'adm-wstep adm-wstep-on' : all.indexOf(step) > i ? 'adm-wstep adm-wstep-done' : 'adm-wstep'}>
+            <span className="adm-wstep-n">{i + 1}</span>
+            {{ find: 'Find the account', checks: 'Checks + dry run', confirm: 'Confirm', done: 'Done' }[s]}
           </li>
         ))}
       </ol>

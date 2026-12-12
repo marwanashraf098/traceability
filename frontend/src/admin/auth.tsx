@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { adminApi, AdminApiError } from './api'
 import { createPasskey, getPasskey, passkeyErrorMessage } from './webauthn'
+import { Pill, Wordmark } from './ui'
 
 function errorText(e: unknown): string {
   if (e instanceof AdminApiError) return e.message
@@ -11,9 +12,10 @@ export function Card({ title, children }: { title: string; children: React.React
   return (
     <main className="adm-auth">
       <section className="adm-card" aria-labelledby="adm-card-title">
-        <p className="adm-brand">Traced admin</p>
+        <div className="adm-auth-brand"><Wordmark /><Pill>Founders only</Pill></div>
         <h1 id="adm-card-title">{title}</h1>
         {children}
+        <p className="adm-auth-foot">Sessions end after 30 minutes idle or 8 hours.</p>
       </section>
     </main>
   )

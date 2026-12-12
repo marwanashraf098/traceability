@@ -4,6 +4,7 @@
 // every search and every reveal.
 import { useEffect, useState, type FormEvent } from 'react'
 import { adminApi, AdminApiError, type SearchMatch, type SearchResult } from './api'
+import { Headline, Num, Pill } from './ui'
 import { recordPath, RevealFields } from './records'
 import { lastSearch, rememberSearch, takePendingSearch } from './searchMemory'
 
@@ -169,12 +170,15 @@ function Results({ result, open, openMerchant }: {
   result: SearchResult; open: (m: SearchMatch) => void; openMerchant: (m: SearchMatch) => void
 }) {
   return (
-    <section aria-label="Results">
+    <section aria-label="Results" className="adm-stack-sm">
+      <Headline>
+        <Num>{result.total}</Num> {result.total === 1 ? 'match' : 'matches'} for “{result.query}”
+        {result.groups.length > 1 && <> in <Num>{result.groups.length}</Num> kinds of record</>}.
+      </Headline>
       <div className="adm-row adm-wrap">
         {result.detected.length === 0
-          ? <span className="adm-chip adm-chip-muted">Not an identifier we know</span>
-          : result.detected.map((d) => <span key={d.kind} className="adm-chip">{d.label}</span>)}
-        <span className="adm-muted-inline">{result.total} {result.total === 1 ? 'match' : 'matches'} for “{result.query}”</span>
+          ? <Pill className="adm-chip adm-chip-muted">Not an identifier we know</Pill>
+          : result.detected.map((d) => <Pill key={d.kind} tone="info" className="adm-chip">{d.label}</Pill>)}
       </div>
       {result.truncated && (
         <p className="adm-warn" role="status">
@@ -188,7 +192,7 @@ function Results({ result, open, openMerchant }: {
         </div>
       )}
       {result.groups.map((g) => (
-        <div key={g.entityType} className="adm-group">
+        <div key={g.entityType} className="adm-group adm-box">
           <h2>{GROUP_LABELS[g.entityType] ?? g.entityType} <span className="adm-muted-inline">{g.matches.length}</span></h2>
           <ul className="adm-results">
             {g.matches.map((m) => (
