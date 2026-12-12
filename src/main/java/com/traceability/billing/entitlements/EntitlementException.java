@@ -84,6 +84,9 @@ public class EntitlementException extends ApiException {
         d.put("pieces", pieces);
         d.put("openTransfers", openTransfers);
         if (transferredOut > 0) d.put("transferredOut", transferredOut);
+        // 2026-12-12: everything left here was moved here for good and nothing is open — the owner / manager may confirm
+        // they're gone and archive (LocationController.archive, transferredOutGone). Present only then.
+        if (transferredOut > 0 && transferredOut == pieces && openTransfers == 0) d.put("canConfirmGone", true);
         if (pieces == 0) {
             return new EntitlementException(Code.LOCATION_NOT_EMPTY,
                 "A transfer to or from this location is still open. Close or cancel it before archiving the location.",

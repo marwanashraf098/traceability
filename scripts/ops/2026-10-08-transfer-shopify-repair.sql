@@ -113,7 +113,7 @@ FROM tr_decision d JOIN tr_tenants tt ON tt.tenant_id = d.tenant_id
 WHERE d.decision = 'queue_minus_1'
 GROUP BY d.tenant_id, d.transfer_id, tt.main_id
 -- V245: UNIQUE(transfer_id) became a partial unique for the first send (batch_id IS NULL) — same rows.
-ON CONFLICT (transfer_id) WHERE batch_id IS NULL DO NOTHING;
+ON CONFLICT (transfer_id) WHERE batch_id IS NULL AND kind = 'send' DO NOTHING;   -- V296: the first-send index is send-only
 
 \if :{?commit}
 \if :commit

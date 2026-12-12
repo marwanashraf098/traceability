@@ -4,9 +4,43 @@
 
 ## Current state
 
+<<<<<<< HEAD
+**Allshades hotfixes — transfer departure catch-up (V296) + archive "they're gone" confirm — BUILT on branch
+`fix/allshades-catch-up-and-archive-confirm`, NOT merged, NOT deployed (2026-12-12).**
+- **Fix 1 — catch-up claim (V296, approved by Marawan 2026-12-12).** A round-trip send that left pieces out
+  (`arrival_not_counted` — their receipt's +N had failed on a deleted variant) never removed them from Shopify Main; once
+  the variant remap (2026-12-09) sent the missing +N, Shopify counted them at Main while they're away (Allshades
+  P002924 / P002951 on transfer 7da4263f; also 2c40c1ec, c941082d, dee4ac2e — 2 pieces each). `transfer_shopify_syncs.kind`
+  ('send' | 'catch_up'); the first-send unique index is send-only. `TransferShopifySync.checkCatchUp` / `claimCatchUp`
+  (claim-before-call, per-transfer advisory lock) — sent by the EXISTING `pushTransferOut` (no new decrement), own
+  idempotency key (`<transfer>:catch_up:<sync>`); push gate: arrival still on its way → wait (no attempt spent), piece back
+  → taken out (`piece_returned`). Readers: Main reconcile's away term (send rows only + catch-up in flight), countedAtMain
+  (send only), RETURN_COUNTED_SQL unchanged (a pushed catch-up counts → the return gets its +1),
+  `transfer_stock_not_removed` clears while a live catch-up covers the piece, `void_hold_sync_failed` subject per catch-up
+  row. Ops: `POST /api/v1/ops/transfer-catch-up {tenantId, pieces, apply}` (X-Ops-Secret, dry run by default, all or
+  nothing, audit `transfer_departure_catch_up`). Part B: the variant remap claims an away piece's catch-up in its own
+  transaction, sent right after its +N (`transferCatchUp`, `expectedAfter` = twin target + delta − catch-up).
+- **Fix 2 — archive confirm.** PR #24's guard stays. When EVERYTHING left at a location is transferred_out (lost /
+  sold … not counted) and no transfer is open, the 409 carries `details.canConfirmGone`; Settings › Locations shows "These
+  N pieces were moved here for good and are no longer there — archive anyway" (EN + AR) and re-posts
+  `{transferredOutGone: true}` → archived, pieces untouched, audit `location_archived_transferred_out_gone`. Any in-custody /
+  out_on_transfer piece or open transfer → still refused.
+- Tests: TransferCatchUpHttpAppUserTest c0–c7, LocationArchiveGoneHttpAppUserTest g1–g5 (both whole app as app_user;
+  revert-checked: no confirm → g1 red; alert's catch-up clause off → c2 red), frontend archiveTransferredOutGone.test.tsx.
+  Existing tests unchanged (VariantRemapHttpAppUserTest still green — its fixture isn't counting at Main). Registry
+  additions: PortalOrderLeakTest / ShadowOrderLeakTest (`transfer-catch-up`), MigrationSmokeTest 295, NotTracedBackfillTest 240 (V294 from main merged in).
+- Full backend suite on the merged tree (main e292945b incl. A5b V294; 6,398 tests): reds ExchangeBackfillTest (documented),
+  ShopifyNativeReturnsMirrorTest.z1_golden (known, ClickUp 123ru7v47tq), PlanKeepHttpAppUserTest k10 / k11 (404 under
+  load) and PickupLegEndedTest (hung 30 min on an owner-pool connection) — the last two green alone on this branch AND on
+  clean origin/main. Frontend: 2,912 / 2,914 — bazarC1 (known, time-dependent) and fulfillmentActivationCard (load; 3/3
+  green alone).
+- After deploy: catch-up for P002924 / P002951 (dry run → apply) → check Shopify Main = 10, reconcile target 10 / in
+  sync → the other 6 pieces. The merchant archives Lokaminia himself with the confirm.
+=======
 **Super admin A5b — MERGED (main b5754bd4) + DEPLOYED 2026-12-12 ~20:40 Cairo (prod V294); prod rehearsal PASSED.** Report: `REPORT-A5B.md`; runbook `docs/runbooks/admin-a5b-rollout.md`. Eight billing action kinds on the A4a framework (extend trial / undo, next month free, downgrade at period end, cancel / undo cancel, receipt copy, retry via Pay now) through `billing.onbehalf.BillingOnBehalf` → billing's own services (runAs, app_user), admin actor on every ledger row, V294 guard allow-list (billing kinds only; sign_out / purge stay hatch-only); "cancel wins" voids a pending free month at the cancel's end. Prod checks: V294 applied after V295 (out-of-order); guard allows the billing kinds; hatch #20 still refuses non-purge / sign_out; 19 definer functions; traced_admin grants on admin_action_runs unchanged (S/I/U), none on billing_subscriptions. Rehearsal on testMagicLink (3e745dba…): extend +7 (16 → 23 Dec, ledger trial_extended actor admin + run id, notice sent) → undo (back to 16 Dec, trial_extension_undone actor admin, days 0); retry refused (save card off), 0 charge attempts. Known follow-ups: undo-extension e-mail sends a trial_extended notice (ClickUp 123ru7v4th4); exempt-from-panel (billing session); free month then month → year upgrade; "Complimentary" line in owner payment history; voiding an unused free month from owner screens; y4 time-of-day flake (billing session, 123ru7v4rnf).
 
 **Super admin A5b — Step 0 (2026-12-12; DIAGNOSIS ONLY, no code / migration / commit; branch `admin-a5b`, worktree `~/Documents/traceability-a5b`).** Report: `REPORT-A5B-STEP0.md`. ClickUp 123ru7v4r08. Next free migration V294 (V293 = feat/deleted-variants-part-b). Key finding: A4a executes every action inside hatch #20 and its guard trigger forbids traced_admin from executing a run, so billing actions (Java, app_user, runAs) need the guard relaxed for billing kinds only (V294) plus a two-pool claim → billing tx (ledger row with admin_run_id) → settle. Missing in billing: trial extension (conflicts with "trialEndsAt is the ONE function"), complimentary period (new `complimentary` period status, no receipt), DB-backed exemption (env-only today; exempting a paying store makes the undo charge a backdated period), admin cancel source, receipt "copy" resend (sender is at-most-once), actor-aware overloads. Retry is refused in prod while save card is off. Waiting on decisions 0, 0b, A–I before any code.
+>>>>>>> origin/main
 
 **Location archive guard fix — MERGED (PR #24, merge commit `248a0360`) and DEPLOYED to prod 2026-12-12 by Marawan. No prod
 data touched, no migration. Live check still PENDING: Allshades › Lokaminia "Archive" should refuse with 8 pieces + the

@@ -62,6 +62,14 @@ public class LocationController {
         this.storeRepository  = storeRepository;
     }
 
+    /** 2026-12-12 — the audit row of a "they're gone" archive. Optional, like the guard below. */
+    private com.traceability.account.AuditService audit;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setAuditService(com.traceability.account.AuditService audit) {
+        this.audit = audit;
+    }
+
     /** Kashier S6b — the location-limit check on create. Optional: a hand-built controller (tests) has none. */
     private com.traceability.billing.entitlements.EntitlementGuard entitlementGuard;
 
@@ -177,8 +185,13 @@ public class LocationController {
      */
     @PostMapping("/{id}/archive")
     @PreAuthorize("hasAnyRole('OWNER','MANAGER')")
-    public Map<String, Object> archive(@PathVariable UUID id, @AuthenticationPrincipal CustomUserDetails principal) {
+    public Map<String, Object> archive(@PathVariable UUID id, @AuthenticationPrincipal CustomUserDetails principal,
+                                       @RequestBody(required = false) Map<String, Object> body) {
         UUID tenantId = TenantContext.require();
+        // 2026-12-12 (approved by Marawan, Allshades › Lokaminia): the owner / manager may confirm that the pieces moved
+        // here for good (transferred_out) are gone. Only then, and only when nothing else is here and no transfer is
+        // open, are those pieces not counted. They stay transferred_out with their history (no piece data changes).
+        boolean transferredOutGone = body != null && Boolean.TRUE.equals(body.get("transferredOutGone"));
         return tx.execute(status -> {
             List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT is_fulfillment, is_default, archived_at FROM locations WHERE id = ? AND tenant_id = ? FOR UPDATE",
@@ -195,12 +208,18 @@ public class LocationController {
                     "  AND (source_location_id = ? OR destination_location_id = ?) " +
                     "  AND status NOT IN ('closed', 'cancelled')", Long.class, tenantId, id, id);
                 long t = openTransfers == null ? 0 : openTransfers;
-                if (here.pieces() + t > 0) {
+                boolean onlyGone = transferredOutGone && t == 0 && here.transferredOut() > 0
+                    && here.pieces() == here.transferredOut();
+                if (here.pieces() + t > 0 && !onlyGone) {
                     throw com.traceability.billing.entitlements.EntitlementException.locationNotEmpty(
                         here.pieces(), here.transferredOut(), t);
                 }
                 jdbc.update("UPDATE locations SET archived_at = now(), archived_by = ? WHERE id = ? AND tenant_id = ?",
                     principal == null ? null : principal.userId(), id, tenantId);
+                if (onlyGone && audit != null) {
+                    audit.record(principal == null ? null : principal.userId(), "location_archived_transferred_out_gone",
+                        "location", id.toString(), Map.of("transferred_out", here.transferredOut()));
+                }
             }
             return Map.<String, Object>of("id", id.toString(), "archived", true);
         });

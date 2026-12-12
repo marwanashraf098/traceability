@@ -405,9 +405,13 @@ public final class MainReconcileRules {
         "              THEN (p.status = 'out_on_transfer' AND p.current_location_id = :main) " +
         "              ELSE NOT COALESCE(outb.return_counted, false) END AS counted, " +   // NULL (no seed) = not counted out
 
-        "         COALESCE(outb.claim_status IN ('queued', 'pending', 'failed_ambiguous') " +
+        "         (COALESCE(outb.claim_status IN ('queued', 'pending', 'failed_ambiguous') " +
         "                  OR (outb.claim_status = 'failed' AND outb.claim_attempts < " + TransferShopifySync.MAX_ATTEMPTS + "), " +
-        "                  false) AS in_flight " +
+        "                  false) " +
+        // V296: a departure catch-up for this piece not settled yet — Shopify may or may not have dropped it.
+        "          OR (outb.transfer_id IS NOT NULL AND EXISTS (SELECT 1 FROM transfer_shopify_syncs y " +
+        "              WHERE y.tenant_id = p.tenant_id AND y.transfer_id = outb.transfer_id " +
+        "                AND " + TransferShopifySync.CATCH_UP_IN_FLIGHT_SQL + " AND jsonb_exists(y.piece_ids, p.id)))) AS in_flight " +
         "  FROM pieces p JOIN v ON v.variant_id = p.variant_id " +
         "  LEFT JOIN LATERAL ( " +
         "      SELECT tr.id FROM transfer_pieces tp JOIN transfers tr ON tr.id = tp.transfer_id AND tr.tenant_id = tp.tenant_id " +
@@ -420,7 +424,7 @@ public final class MainReconcileRules {
         "      JOIN transfers t_out ON t_out.id = tp_out.transfer_id AND t_out.tenant_id = tp_out.tenant_id " +
         // V245 (bazar top-up, approved 2026-11-27): a transfer may carry one claim per send batch — the piece's own.
         "      LEFT JOIN transfer_shopify_syncs y ON y.transfer_id = t_out.id AND y.tenant_id = t_out.tenant_id " +
-        "           AND y.batch_id IS NOT DISTINCT FROM tp_out.batch_id " +
+        "           AND y.batch_id IS NOT DISTINCT FROM tp_out.batch_id AND y.kind = 'send' " +   // V296: the send claim
         "      WHERE tp_out.piece_id = p.id AND tp_out.tenant_id = p.tenant_id " +
         "        AND COALESCE(tp_out.from_location_id, t_out.source_location_id) = :main " +
         "        AND t_out.status NOT IN ('preparing', 'cancelled') " +
