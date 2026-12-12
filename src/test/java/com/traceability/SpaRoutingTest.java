@@ -53,6 +53,7 @@ class SpaRoutingTest {
         when(oauthService.getAppUrl()).thenReturn("https://app.example.test");
         when(oauthService.initiateOAuth(isNull(), eq("test.myshopify.com"), isNull())).thenReturn("nonce-x");
         when(oauthService.buildConsentUrl("test.myshopify.com", "nonce-x")).thenReturn(CONSENT);
+        when(oauthService.consentUrlFor("test.myshopify.com", "nonce-x", false)).thenReturn(CONSENT);
     }
 
     private static final String CONSENT = "https://test.myshopify.com/admin/oauth/authorize?client_id=k&state=nonce-x";

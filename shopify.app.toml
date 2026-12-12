@@ -3,7 +3,7 @@
 client_id = "dbed84aaa76b5df84ff40c19fb112dfb"
 name = "Traced"
 application_url = "https://app.tracedtech.com"
-embedded = true
+embedded = false
 
 [webhooks]
 api_version = "2026-04"
@@ -24,7 +24,7 @@ api_version = "2026-04"
 # Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
 scopes = "read_customers,read_fulfillments,read_orders,read_products,write_inventory,write_locations,write_shipping,read_returns,write_returns,read_merchant_managed_fulfillment_orders,write_orders,write_merchant_managed_fulfillment_orders"
 optional_scopes = [ "read_markets" ]
-use_legacy_install_flow = false
+use_legacy_install_flow = true
 
 [auth]
 redirect_urls = [ "https://app.tracedtech.com/auth/shopify/callback" ]

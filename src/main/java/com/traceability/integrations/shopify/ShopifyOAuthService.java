@@ -135,6 +135,9 @@ public class ShopifyOAuthService {
     private final String clientId;
     private final String clientSecret;
     private final String scopes;
+
+    @Value("${shopify.legacy-install-flow:false}")
+    private boolean legacyInstallFlow;
     private final String redirectUri;
     private final String appUrl;
     private final String appHandle;
@@ -416,11 +419,72 @@ public class ShopifyOAuthService {
     // ---- URL building -------------------------------------------------
 
     public String buildConsentUrl(String shopDomain, String nonce) {
+        return buildConsentUrl(shopDomain, nonce, java.util.List.of());
+    }
+
+    /**
+     * The consent URL with extra scopes after the declared ones (each once, never one already declared). Used only
+     * under the legacy install flow ({@link #consentUrlFor}): there Shopify grants exactly the scopes in this URL.
+     */
+    public String buildConsentUrl(String shopDomain, String nonce, java.util.Collection<String> extraScopes) {
+        java.util.LinkedHashSet<String> all = new java.util.LinkedHashSet<>();
+        for (String s : scopes.split(",")) if (!s.isBlank()) all.add(s.strip());
+        String scopeParam = scopes;
+        if (extraScopes != null) {
+            StringBuilder b = new StringBuilder(scopes);
+            for (String e : extraScopes) {
+                if (e != null && !e.isBlank() && all.add(e.strip())) b.append(',').append(e.strip());
+            }
+            scopeParam = b.toString();
+        }
         return "https://" + shopDomain + "/admin/oauth/authorize" +
             "?client_id=" + clientId +
-            "&scope=" + scopes +
+            "&scope=" + scopeParam +
             "&redirect_uri=" + redirectUri +
             "&state=" + nonce;
+    }
+
+    /**
+     * Optional scopes (shopify.app.toml optional_scopes). Under Shopify's legacy install flow
+     * (use_legacy_install_flow = true) optional scopes can't be requested with the optional_scopes URL — "requesting
+     * additional access scopes dynamically requires Shopify managed installation" (shopify.dev, Manage access scopes) —
+     * so the owner's Reconnect asks for them in the consent URL's scope list instead.
+     */
+    public static final java.util.List<String> OPTIONAL_SCOPES = java.util.List.of("read_markets");
+
+    /** True when shopify.app.toml has use_legacy_install_flow = true (Shopify review 2.2.2, non-embedded). */
+    public boolean legacyInstallFlow() {
+        return legacyInstallFlow;
+    }
+
+    /**
+     * THE consent URL for a Traced-started OAuth (the owner's Reconnect, a non-embedded open from the Shopify admin).
+     * Managed install (the flag off): exactly {@link #buildConsentUrl(String, String)} — nothing changes. Legacy install
+     * flow: the declared scopes plus every optional scope the shop's stored token already holds (Shopify grants
+     * exactly what the URL lists, so leaving one out would drop it), plus read_markets when the owner asked for it.
+     */
+    public String consentUrlFor(String shopDomain, String nonce, boolean withMarkets) {
+        if (!legacyInstallFlow) return buildConsentUrl(shopDomain, nonce);
+        java.util.LinkedHashSet<String> extra = new java.util.LinkedHashSet<>(optionalScopesHeld(shopDomain));
+        if (withMarkets) extra.add("read_markets");
+        return buildConsentUrl(shopDomain, nonce, extra);
+    }
+
+    /** The optional scopes the shop's stored token holds (implied-scope rule included); empty on any failure. */
+    java.util.List<String> optionalScopesHeld(String shopDomain) {
+        try {
+            UUID owner = resolveShopOwner(shopDomain);
+            if (owner == null) return java.util.List.of();
+            String stored = TenantContext.runAs(owner, () -> tx.execute(s -> jdbc.query(
+                "SELECT access_token_scopes FROM stores WHERE tenant_id = ? AND shop_domain = ?",
+                rs -> rs.next() ? rs.getString(1) : null, owner, shopDomain)));
+            if (stored == null) return java.util.List.of();
+            return OPTIONAL_SCOPES.stream().filter(o -> ShopifyGateway.isScopeGranted(o, stored)).toList();
+        } catch (RuntimeException e) {
+            log.warn("Could not read the stored scopes of shop={} ({}) — consent asks for the declared scopes only",
+                shopDomain, e.getClass().getSimpleName());
+            return java.util.List.of();
+        }
     }
 
     /**

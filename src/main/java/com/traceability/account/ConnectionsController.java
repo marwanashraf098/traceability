@@ -197,14 +197,20 @@ public class ConnectionsController {
                 // the app asks for required scopes) and/or the optional read_markets (only its request URL asks for it).
                 if (oauthService != null) {
                     Map<String, Object> perms = new LinkedHashMap<>();
+                    // Non-embedded (legacy install flow, Shopify review 2.2.2): opening the app in the Shopify admin
+                    // and the optional_scopes URL ask for nothing any more — both become the owner's Reconnect
+                    // (POST /shopify/oauth/initiate, withMarkets for read_markets). Managed install: unchanged.
+                    boolean legacy = oauthService.legacyInstallFlow();
                     if (newPermissionsNeeded(newScopesNotice, principal.role(), store, oauthService.declaredScopes())) {
-                        perms.put("openAppUrl", oauthService.buildAdminAppUrl(store.shopDomain(), null));
+                        if (legacy) perms.put("reconnect", true);
+                        else perms.put("openAppUrl", oauthService.buildAdminAppUrl(store.shopDomain(), null));
                     }
                     List<String> model = jdbc.queryForList(
                         "SELECT shopify_shipping_model FROM locations WHERE tenant_id = ? AND is_fulfillment = true " +
                         "  AND shopify_sync_status = 'linked' LIMIT 1", String.class, tenantId);
                     if (marketsScopeNeeded(marketsScopeRequest, principal.role(), store, model.isEmpty() ? null : model.get(0))) {
-                        perms.put("marketsRequestUrl", oauthService.buildOptionalScopesUrl(store.shopDomain(), "read_markets"));
+                        if (legacy) perms.put("marketsReconnect", true);
+                        else perms.put("marketsRequestUrl", oauthService.buildOptionalScopesUrl(store.shopDomain(), "read_markets"));
                     }
                     if (!perms.isEmpty()) shopify.put("newPermissions", perms);
                 }

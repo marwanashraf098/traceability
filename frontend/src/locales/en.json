@@ -2871,7 +2871,12 @@
         "cta": "Open Traced in Shopify",
         "marketsTitle": "Let Traced check your shipping rates",
         "marketsBody": "Your store uses Shopify’s market-based shipping. Allow Traced to read your markets (read only) so it can confirm Traced Main Warehouse is in your shipping rates. Nothing changes until you allow it.",
-        "marketsCta": "Allow in Shopify"
+        "marketsCta": "Allow in Shopify",
+        "reconnectBody": "Traced needs a few new Shopify permissions. Reconnect your store and approve them in Shopify.",
+        "reconnectCta": "Reconnect to approve",
+        "marketsReconnectCta": "Reconnect to allow",
+        "reconnecting": "Opening Shopify…",
+        "reconnectError": "Couldn't open Shopify. Try again."
       },
       "attention": {
         "title": "Reconnect your store",

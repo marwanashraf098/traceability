@@ -53,7 +53,8 @@ public class ShopifyOAuthController {
         this.oauthService = oauthService;
     }
 
-    public record InitiateRequest(String shop) {}
+    /** {@code withMarkets} (legacy install flow only): also ask for the optional read_markets on this Reconnect. */
+    public record InitiateRequest(String shop, Boolean withMarkets) {}
     public record InitiateResponse(String consentUrl) {}
 
     /**
@@ -71,7 +72,8 @@ public class ShopifyOAuthController {
         // Path-1 is initiated from inside our own standalone SaaS (never embedded) — no host.
         ShopifyOAuthService.InitiatedConsent c =
             oauthService.initiateForBoundShop(principal.tenantId(), req == null ? null : req.shop());
-        return ResponseEntity.ok(new InitiateResponse(oauthService.buildConsentUrl(c.shopDomain(), c.nonce())));
+        boolean withMarkets = req != null && Boolean.TRUE.equals(req.withMarkets());
+        return ResponseEntity.ok(new InitiateResponse(oauthService.consentUrlFor(c.shopDomain(), c.nonce(), withMarkets)));
     }
 
     /**

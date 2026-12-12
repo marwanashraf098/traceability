@@ -444,9 +444,9 @@ shopify:
   # (docs/runbooks/upgrade-store-to-oauth.md). Banner only — /oauth/initiate is not gated by it.
   oauth-upgrade-shops: ${SHOPIFY_OAUTH_UPGRADE_SHOPS:}
   # ShopifyOAuthService.buildConsentUrl() sends this verbatim as the &scope= param of the
-  # authorize-URL path (Settings → Connections "find your store"). Install is MANAGED
-  # (use_legacy_install_flow = false in shopify.app.toml): for App Store / admin installs the
-  # toml's [access_scopes] is what Shopify asks the merchant to approve. Keep both lists
+  # authorize-URL path (Reconnect, and every install once the app is non-embedded: shopify.app.toml
+  # use_legacy_install_flow = true, Shopify review 2.2.2 — then this list is what Shopify asks the
+  # merchant to approve; under managed install it was the toml's [access_scopes]). Keep both lists
   # identical. write_X implies read_X (see ShopifyGateway.isScopeGranted) so the
   # corresponding read_inventory/read_locations/read_returns aren't listed separately where
   # the write is. Shopify-native returns S1 added read_returns + write_returns (write used from
@@ -466,6 +466,12 @@ shopify:
   # rates" (Shopify's optional-scope request URL). Turn on only after `shopify app deploy` has released
   # optional_scopes — before that Shopify has nothing to grant.
   markets-scope-request: ${SHOPIFY_MARKETS_SCOPE_REQUEST:false}
+  # Shopify review 2.2.2 (2026-12-11): mirrors shopify.app.toml `use_legacy_install_flow`. Set it to true in the SAME
+  # change as the config push that makes the app non-embedded (embedded = false, use_legacy_install_flow = true), and
+  # back to false on a rollback. True: the owner's new-permissions / read_markets notices become a Reconnect, and a
+  # Traced-started consent keeps the optional scopes the stored token already holds (Shopify grants exactly the scopes
+  # in the consent URL under the legacy flow). False: exactly the managed-install behaviour.
+  legacy-install-flow: ${SHOPIFY_LEGACY_INSTALL_FLOW:false}
   redirect-uri: ${SHOPIFY_REDIRECT_URI:http://localhost:8080/auth/shopify/callback}
   app-url: ${SHOPIFY_APP_URL:http://localhost:5173}
   # App handle from the Partner Dashboard (Apps > this app > the URL slug in

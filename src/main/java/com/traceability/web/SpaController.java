@@ -127,7 +127,7 @@ public class SpaController {
             try {
                 String nonce = oauthService.initiateOAuth(null, shop, null);
                 log.debug("[SPA-ROOT] non-embedded open shop={} → OAuth", shop);
-                return "redirect:" + oauthService.buildConsentUrl(shop, nonce);
+                return "redirect:" + oauthService.consentUrlFor(shop, nonce, false);
             } catch (RuntimeException e) {
                 log.error("[SPA-ROOT] non-embedded open shop={} — could not start OAuth: {}", shop, e.getClass().getSimpleName());
                 return "redirect:" + oauthService.getAppUrl() + "/settings?tab=connections&shopify_error=INSTALL_FAILED";

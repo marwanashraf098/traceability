@@ -1101,8 +1101,10 @@ export interface ConnectionsStatus {
      * Owner only. openAppUrl: the store hasn't approved Traced's new REQUIRED permissions (Shopify-native returns S1) —
      * opening the app shows Shopify's prompt. marketsRequestUrl (L1b-2): a market-driven store hasn't granted the
      * OPTIONAL read_markets — Shopify's request URL asks for it. Each key is present only when it applies.
+     * Shopify 2.2.2 (legacy install flow): reconnect / marketsReconnect replace the two URLs — the owner's Reconnect
+     * (shopifyInitiate, with withMarkets for read_markets) asks Shopify for the permissions.
      */
-    newPermissions?: { openAppUrl?: string; marketsRequestUrl?: string }
+    newPermissions?: { openAppUrl?: string; marketsRequestUrl?: string; reconnect?: boolean; marketsReconnect?: boolean }
   }
   bosta: {
     connected: boolean
@@ -1209,10 +1211,10 @@ export function shopifyPendingLinkSignup(link: string, form: {
     '/shopify/pending-link/public/signup', { link, ...form })
 }
 
-export function shopifyInitiate() {
+export function shopifyInitiate(opts?: { withMarkets?: boolean }) {
   return transferCommandRequest<{ consentUrl: string }>('/shopify/oauth/initiate', {
     method: 'POST',
-    body: JSON.stringify({}),
+    body: JSON.stringify(opts?.withMarkets ? { withMarkets: true } : {}),
   })
 }
 
