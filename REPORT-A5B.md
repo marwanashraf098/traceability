@@ -113,35 +113,35 @@ Widens `admin_action_runs.kind`, re-creates `admin_action_runs_guard()` with the
 | `trialEndsAt` ignores stored extension days | t1, t3 |
 | admin retries not counted toward the daily cap | p2 |
 
-**Rebase + counts (your OK, 2026-12-12):** the work is committed on `admin-a5b` (1058a85c) and rebased on origin/main
-9fec2dcc (one PROGRESS.md conflict, both entries kept). The counts are a separate commit (2f3fa466):
-MigrationSmokeTest 293, NotTracedBackfillTest 238.
+**Rebase + counts (your OK, 2026-12-12, second round):** rebased onto origin/main **455a3fae** (V295 merged, V294
+reserved for this branch). Commits on `admin-a5b`: d143c126 (A5b), 7e783dd3 (counts), plus this report.
+- MigrationSmokeTest **294** files (V1–V295, V38 never used).
+- NotTracedBackfillTest **239**.
+- MigrationVersionGuardTest: 294 removed from `KNOWN_GAPS` (back to `Set.of(38)`), as main's comment asked.
 
-**Full backend suite after the rebase (`mvn clean test`):** 6,324 run, 4 failures + 1 error —
-- allowed: `ExchangeBackfillTest`, `ShopifyNativeReturnsMirrorTest.z1`;
-- **green on rerun alone, but NOT on your allowed list:**
-  - `ShopifyInventoryTest.si9` — 17/17 alone;
-  - `PutAwayListHttpTest` — failed in setup at login; 2/2 alone;
-  - `BillingPlanChangeHttpAppUserTest` — `ExceptionInInitializer`, caused by "PSQLException: The connection attempt
-    failed" (its Postgres container wasn't reachable at startup); 17/17 alone.
+**Before the run:** another worktree (`traceability-archive-guard`) was running its full suite. My run waited for it
+(a check every 30 s) and started at 16:53, with no other suite running. It still took 1 h 44 min — load average 12–19
+from other processes.
 
-  The machine's load average was 15–23 during the run (other sessions were building too); that is how this run took
-  over two hours instead of about 20 minutes. None of the three touches A5b code, except BillingPlanChangeService,
-  whose 17 tests pass alone. **Your call whether to accept them as load flakes.**
+**Full backend suite (`mvn clean test`, 16:53 → 18:37):** 6,360 run, 2 failures + 1 error.
+- Allowed: `ExchangeBackfillTest`, `ShopifyNativeReturnsMirrorTest.z1`.
+- **`BillingPlanChangeHttpAppUserTest`: GREEN in the full run itself (17/17)**, as you required.
+- `MigrationSmokeTest`, `NotTracedBackfillTest`, `MigrationVersionGuardTest`: green.
+- `ShopifyInventoryTest.si9`, `PutAwayListHttpTest`: green in the full run.
+- **NOT on your allowed list — `BillingReceiptsHttpAppUserTest` » ExceptionInInitializer.** Cause: "PSQLException:
+  The connection attempt failed … SocketTimeoutException: Read timed out" while the class started (its test Postgres
+  container didn't answer in time). The same failure BillingPlanChange had in the previous run. **Rerun alone: 15/15
+  green.** A5b changed `BillingReceiptSender` (the copy send) — those 15 tests cover the receipt path and pass.
+  **Your call:** accept it as the container-startup flake, or I rerun the whole suite.
 
-**Full frontend suite after the rebase (`npx vitest run`):** 2,908 run, 1 failure — `bazarC1` (known flake), green
-alone. `yearlyHostedUpgrade` y4 passed (it failed at ~02:30 Cairo and passes at 14:15 — it looks time-of-day
-dependent; logged for the billing session, not touched).
+**Full frontend suite (`npx vitest run`, after the backend):** 2,915 run, 1 failure.
+- **NOT on your allowed list — `bazarB6c.test.tsx` "no answer: Complete is re-sent with the SAME request id …"**
+  (a timing test). **Rerun alone: 13/13 green.** A5b's frontend changes are only under `src/admin` and
+  `src/test/admin`; nothing outside admin imports them.
+- `test:browser` not run (no `ui.tsx` change).
 
-**V294 — re-checked after the run:** origin/main moved to 455a3fae. It merged **V295** (`auth_email_case_insensitive`)
-and **reserved V294 for this branch**: MigrationVersionGuardTest now has `KNOWN_GAPS = Set.of(38, 294)`, with the
-comment "remove 294 from this set when admin-a5b's V294 merges". V294 is free on origin/main and every remote branch.
-**This branch does NOT contain 455a3fae yet.** Before merge it needs another rebase, and that changes existing
-assertions again (needs your OK):
-- MigrationSmokeTest 293 → **294** files (V1–V295, V38 never used);
-- NotTracedBackfillTest 238 → **239**;
-- MigrationVersionGuardTest: take 294 out of `KNOWN_GAPS` (back to `Set.of(38)`), as main's comment says;
-- then both full suites again.
+**V294 — re-checked right after the runs:** origin/main is still 455a3fae; V294 is free there and on every remote
+branch; `admin-a5b` contains origin/main. Re-check once more right before merging.
 
 ## 7. Follow-ups (not built)
 
