@@ -170,6 +170,10 @@ class AdminBillingActionsHttpAppUserTest {
     @Autowired AdminActionsService actions;
     @Autowired BillingRenewalService renewals;
     @Autowired BillingCardCipher cipher;
+    @Autowired com.traceability.identity.JwtService jwt;
+    @Autowired com.traceability.billing.kashier.KashierProvider kashierProvider;
+    @Autowired JdbcTemplate appJdbc;
+    @Autowired org.springframework.transaction.PlatformTransactionManager txm;
 
     JdbcTemplate pg;
     JdbcTemplate adminDb;
@@ -466,6 +470,61 @@ class AdminBillingActionsHttpAppUserTest {
         assertThat(run("complimentary_month", twice, Map.of(), twice.name()).status()).isEqualTo(200);
         assertThat(preview("complimentary_month", twice, "").get("refusal").get("code").asText())
                 .isEqualTo("ALREADY_COMPLIMENTARY");
+    }
+
+    /**
+     * "Cancel wins" (approved 2026-12-12): free month granted → the OWNER cancels through the normal owner endpoint →
+     * at the period end the renewal does NOT start the free month (no charge), and the period-end job ends the
+     * subscription as the cancel says and voids the complimentary period (+ one complimentary_period_voided ledger
+     * row). No charge attempt, no receipt.
+     */
+    @Test
+    void c3_nextMonthFree_thenOwnerCancels_cancelWins_voided_noCharge() throws Exception {
+        Shop s = active("pro", "month", "test", 5);
+        assertThat(run("complimentary_month", s, Map.of(), s.name()).status()).isEqualTo(200);
+        assertThat(pg.queryForObject("SELECT status FROM billing_periods WHERE tenant_id = ?", String.class, s.tenant()))
+                .isEqualTo("complimentary");
+
+        // The owner cancels — the normal owner path (bearer JWT, POST /api/v1/billing/cancel).
+        var res = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .post("/api/v1/billing/cancel")
+                        .header("Authorization", "Bearer " + jwt.issueAccessToken(s.owner(), s.tenant(), "owner"))
+                        .contentType("application/json").content(""))
+                .andReturn().getResponse();
+        assertThat(res.getStatus()).as(res.getContentAsString()).isEqualTo(200);
+        assertThat(sub(s).get("cancel_at_period_end")).isEqualTo(true);
+        assertThat(sub(s).get("cancel_source")).isEqualTo("owner");
+
+        // The period ends. Renewals charging: the renewal skips the cancelled subscription — the free month never starts.
+        doReturn(true).when(renewalSettings).enabled();
+        doReturn(false).when(renewalSettings).dryRun();
+        Timestamp due = Timestamp.from(Instant.now().minus(1, ChronoUnit.MINUTES).truncatedTo(ChronoUnit.SECONDS));
+        pg.update("UPDATE billing_subscriptions SET current_period_end = ? WHERE tenant_id = ?", due, s.tenant());
+        pg.update("UPDATE billing_periods SET period_start = ? WHERE tenant_id = ?", due, s.tenant());
+        BillingRenewalService.Outcome o = renewals.renew(s.tenant(), s.sub(),
+                OffsetDateTime.now(ZoneOffset.UTC).plusDays(1), "test", false);
+        assertThat(o).isNotEqualTo(BillingRenewalService.Outcome.COMPLIMENTARY);
+        assertThat(sub(s).get("state")).isEqualTo("active");
+
+        // The period-end job ends it as the cancel says, and voids the free month.
+        new com.traceability.billing.plan.BillingScheduledChangeJob(kashierProvider, planSettings, jobScheduler,
+                new DriverManagerDataSource(POSTGRES.getJdbcUrl(), "postgres", "postgres"), appJdbc, txm).runOnce();
+        Map<String, Object> after = sub(s);
+        assertThat(after.get("state")).isEqualTo("free");
+        assertThat(pg.queryForObject("SELECT status FROM billing_periods WHERE tenant_id = ?", String.class, s.tenant()))
+                .isEqualTo("void");
+        assertThat(pg.queryForObject("SELECT count(*) FROM billing_events WHERE tenant_id = ? "
+                + "AND type = 'complimentary_period_voided' AND actor_type = 'system' "
+                + "AND details ->> 'reason' = 'cancel_at_period_end'", Integer.class, s.tenant())).isEqualTo(1);
+        assertThat(pg.queryForObject("SELECT count(*) FROM billing_events WHERE tenant_id = ? "
+                + "AND type = 'complimentary_period_started'", Integer.class, s.tenant())).isZero();
+        assertThat(pg.queryForObject("SELECT count(*) FROM billing_events WHERE tenant_id = ? "
+                + "AND type = 'subscription_ended'", Integer.class, s.tenant())).isEqualTo(1);
+        verify(kashier, never()).pay(anyString(), any(), any(), anyString());
+        assertThat(pg.queryForObject("SELECT count(*) FROM billing_charge_attempts WHERE tenant_id = ?", Integer.class,
+                s.tenant())).isZero();
+        assertThat(pg.queryForObject("SELECT count(*) FROM billing_receipts WHERE tenant_id = ?", Integer.class, s.tenant()))
+                .isZero();
     }
 
     // ── cancel / undo / downgrade ────────────────────────────────────────────────────────────────────────────────

@@ -1137,6 +1137,11 @@ dates, the allow-listed subscription fields — `ActionNotices.BILLING_FIELDS` �
   `complimentary_period_started`), never a charge, no receipt. Refused: yearly (YEARLY_NOT_SUPPORTED), past due, trial,
   another Kashier mode, a cancel / scheduled change pending, a payment in flight, already one. A renewal off / dry run
   only logs it — the free month waits for renewals to run.
+  **Cancel wins** (approved 2026-12-12): a free month granted and then a cancel (owner, admin or Shopify uninstall) —
+  the renewal skips the cancelled subscription (never starts the free month), and `BillingScheduledChangeJob`'s cancel
+  end voids the pending complimentary period in the same transaction (`BillingComplimentary.voidPendingOnCancelEnd`,
+  status 'void' + ledger `complimentary_period_voided` reason cancel_at_period_end); no charge, no receipt. Voided only
+  at the end, so an Undo cancel before the period end keeps the free month.
 - **Cancel / undo:** `cancel_source = 'admin'` (V294); notice wording neutral ("Your subscription will end on <date>");
   undo = `BillingPlanChangeService.undoCancel(tenant, BillingActor)` (a scheduled CANCEL only) → `cancel_undone`. Plan
   changes off / in dry run → refused (PLAN_CHANGES_OFF / _DRY_RUN), never a silent no-op.

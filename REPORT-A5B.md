@@ -90,6 +90,22 @@ Widens `admin_action_runs.kind`, re-creates `admin_action_runs_guard()` with the
 (+ CHECK amount 0), `billing_subscriptions.cancel_source += 'admin'`, `trial_extension_days` / `trial_extension_last_days`,
 `billing_notices.kind` += 3. No grants (app_user already has the table rights billing uses).
 
+## 5b. Fix before merge — "cancel wins" (your review, 2026-12-12)
+
+A free month granted, then a cancel (by the owner through the normal owner path, an admin or a Shopify uninstall):
+- the renewal at the period end skips the cancelled subscription, so the free month never starts and nothing is
+  charged (this already held — the cancel skip comes before the complimentary branch);
+- **new:** the period-end job (`BillingScheduledChangeJob`) ends the subscription as the cancel says and, in the SAME
+  transaction, marks the pending complimentary period `void` with one `complimentary_period_voided` ledger row (actor
+  system, reason cancel_at_period_end) — `BillingComplimentary.voidPendingOnCancelEnd`. No charge, no receipt;
+- it is voided only at the end, never when the cancel is made, so an "Undo cancel" before the period end keeps the
+  free month.
+
+Test `c3_nextMonthFree_thenOwnerCancels_cancelWins_voided_noCharge`: grant → owner `POST /api/v1/billing/cancel` →
+renewal at period end (renewals charging) → period-end job → subscription Free, period void, one voided ledger row, no
+complimentary_period_started, no charge attempt, no receipt. Revert checks: removing the void call → c3 red; letting the
+renewal ignore the cancel (it would start the free month) → c3 red. Follow-up 2 in §7 is closed by this.
+
 ## 6. Tests
 
 **New tests (all green):**
@@ -155,7 +171,8 @@ PROGRESS.md conflict), then re-check V294.
 
 1. **Exempt from the panel** (billing session): a DB exemption column read by `BillingRollout.exempt`, only for
    trial / Free / row-less stores (exempting a paying store would make the undo charge a backdated period).
-2. **Void an unused free month:** a complimentary period granted and then superseded (the owner cancels, or upgrades
+2. ~~**Void an unused free month:**~~ cancel case DONE (§5b). Still open: a month → year upgrade before the free month
+   starts. a complimentary period granted and then superseded (the owner cancels, or upgrades
    month → year before it starts) stays recorded but unused. Today the free month is refused while a cancel / change
    is pending, but the reverse order isn't blocked in billing's owner paths.
 3. **Payment history "Complimentary" line** for the owner (not in decision C).

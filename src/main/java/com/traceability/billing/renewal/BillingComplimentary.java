@@ -53,6 +53,43 @@ public class BillingComplimentary {
         this.notices = notices;
     }
 
+    /**
+     * "Cancel wins" (approved 2026-12-12): a subscription that ends at its period end because of a cancel never starts
+     * a pending free month. The renewal already skips a cancelled subscription (so the period is never activated); this
+     * marks the not-yet-started complimentary period(s) {@code 'void'} — in the SAME transaction as the cancel's end
+     * ({@code BillingScheduledChangeJob}), never earlier, so an "Undo cancel" before the period end keeps the free
+     * month. One {@code complimentary_period_voided} ledger row per period (actor system, reason cancel_at_period_end).
+     * No charge, no receipt. Caller's connection, transaction and tenant context. Returns how many were voided.
+     */
+    public static int voidPendingOnCancelEnd(JdbcTemplate jdbc, UUID tenantId, UUID subscriptionId,
+                                             OffsetDateTime periodEnd) {
+        List<Map<String, Object>> voided = jdbc.queryForList("""
+                UPDATE billing_periods SET status = 'void'
+                 WHERE tenant_id = ? AND subscription_id = ? AND status = 'complimentary' AND period_start >= ?
+                RETURNING id, period_start, period_end, plan_code, interval""", tenantId, subscriptionId, periodEnd);
+        for (Map<String, Object> v : voided) {
+            ObjectNode d = JSON.createObjectNode();
+            d.put("reason", "cancel_at_period_end");
+            d.put("period_id", v.get("id").toString());
+            d.put("period_start", instantOf(v.get("period_start")));
+            d.put("period_end", instantOf(v.get("period_end")));
+            d.put("plan_code", (String) v.get("plan_code"));
+            d.put("interval", (String) v.get("interval"));
+            jdbc.update("INSERT INTO billing_events (tenant_id, subscription_id, type, actor_type, details) "
+                    + "VALUES (?, ?, 'complimentary_period_voided', 'system', ?::jsonb)", tenantId, subscriptionId,
+                    d.toString());
+            log.info("billing complimentary period voided (cancel wins) tenant={} subscription={} period={}", tenantId,
+                    subscriptionId, v.get("id"));
+        }
+        return voided.size();
+    }
+
+    private static String instantOf(Object o) {
+        if (o instanceof java.sql.Timestamp t) return t.toInstant().toString();
+        if (o instanceof OffsetDateTime t) return t.toInstant().toString();
+        return String.valueOf(o);
+    }
+
     /** The complimentary period that would be (or was) granted. */
     public record Grant(UUID subscriptionId, String planCode, String interval, int planVersion, OffsetDateTime periodStart,
                         OffsetDateTime periodEnd) {}
