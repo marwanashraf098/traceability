@@ -4,8 +4,9 @@
 
 ## Current state
 
-**Location archive guard fix on branch `fix/location-archive-guard` (2026-12-12) — NOT merged, NOT deployed, no prod data
-touched, no migration.** Allshades couldn't archive Lokaminia ("still has 87 pieces"): `LocationController.archive`
+**Location archive guard fix — MERGED (PR #24, merge commit `248a0360`) and DEPLOYED to prod 2026-12-12 by Marawan. No prod
+data touched, no migration. Live check still PENDING: Allshades › Lokaminia "Archive" should refuse with 8 pieces + the
+"Bring back" hint.** Allshades couldn't archive Lokaminia ("still has 87 pieces"): `LocationController.archive`
 counted `PieceStatus.COUNTS_TOWARD_LIMIT` (the plan-limit set), so it blocked on 87 LOST pieces (written off when two
 round trips closed 9 Dec) and missed 8 `transferred_out` pieces (a one-way move, still physically there).
 - New shared rule `inventory.LocationOccupancy` ("is a piece physically at / headed to its location"): available,
@@ -21,8 +22,13 @@ round trips closed 9 Dec) and missed 8 `transferred_out` pieces (a one-way move,
   (known, intended differences). Plan-downgrade archive (PlanKeep) untouched — it skips the guard by design (S7b).
 - Prod read-only check after the fix's SQL: Lokaminia → 8 pieces (all transferred_out), 87 lost not counted, 0 open
   transfers. The merchant must Bring back those 8 before archiving.
-- Known gap (not fixed, needs a decision): a plan archive (PlanKeep) holds only `available` pieces, so transferred_out
-  pieces at a plan-archived location can't be brought back from the UI (no screen lists archived locations as a source).
+- Open follow-ups:
+  - Plan-downgrade archive (PlanKeep) holds only `available` pieces, so `transferred_out` pieces at a plan-archived
+    location are stranded (no screen lists an archived location as a Bring back source). None on prod today; needs a decision.
+  - `StockTakeService.PHYSICALLY_PRESENT_STATUSES_SQL` leaves out `transferred_out` (commented as known in this PR, not changed).
+  - Frontend `bazarC1.test.tsx` is time-dependent (red after ~18:00 Cairo; ClickUp 123ru7v47uh). It passed alone on main
+    and on this branch at 18:22 on 2026-12-12.
+  - `ShopifyNativeReturnsMirrorTest.z1_golden` is red on clean main 455a3fae too (not this branch; ClickUp 123ru7v47tq).
 - Tests: LocationArchiveHttpAppUserTest a1–a9 (whole app as app_user; revert-checked: old guard → a1 / a2 / a3 / a5 /
   a7 red), LocationOccupancyStatusTest o1–o4, frontend keepPanelPiecesHere.test.tsx. `PlanHoldGuardTest.g2` allowlists
   `LocationOccupancy.java` (read-only classification; g1 / g3 still keep every plan_held transition in PlanKeep).
