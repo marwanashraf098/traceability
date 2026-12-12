@@ -8584,7 +8584,9 @@
         "pieces_other": "{{count}} pieces",
         "main": "main warehouse",
         "note": "Locations you don't keep are archived with their pieces in place; their pieces are held.",
-        "archivedOn": "Archived on {{date}} — {{text}}"
+        "archivedOn": "Archived on {{date}} — {{text}}",
+        "piecesHere_one": "{{count}} piece is still at this location",
+        "piecesHere_other": "{{count}} pieces are still at this location"
       },
       "pieces": {
         "title": "Pieces in stock",
@@ -8745,7 +8747,9 @@
       "kept": "Kept",
       "archived": "Archived",
       "pieces": "{{count}} pieces",
-      "archivedNote": "Archived — {{text}}"
+      "archivedNote": "Archived — {{text}}",
+      "piecesHere_one": "{{count}} piece is still at this location",
+      "piecesHere_other": "{{count}} pieces are still at this location"
     },
     "pieces": {
       "title": "Which pieces stay sellable?",

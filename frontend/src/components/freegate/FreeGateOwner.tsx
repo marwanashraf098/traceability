@@ -305,6 +305,11 @@ export default function FreeGateOwner({ onCleared }: { onCleared: () => Promise<
                           {t('freeGate.location.archivedNote', { text: lang === 'ar' ? b.textAr : b.textEn })}
                         </p>
                       ))}
+                      {!l.kept && (l.piecesHere ?? 0) > 0 && (
+                        <p className="text-caption text-muted" data-testid={`free-gate-pieces-here-${l.id}`}>
+                          {t('freeGate.location.piecesHere', { count: l.piecesHere })}
+                        </p>
+                      )}
                     </li>
                   ))}
                 </ul>

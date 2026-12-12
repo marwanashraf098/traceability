@@ -142,6 +142,11 @@ export default function KeepPanel({ onSaved, onReady, bare = false }: {
                     text: i18n.language === 'ar' ? b.textAr : b.textEn })}
                 </p>
               ))}
+              {!(locations[l.id] ?? l.keep) && (l.piecesHere ?? 0) > 0 && (
+                <p className="text-caption text-muted ps-6 pb-1.5" data-testid={`billing-keep-pieces-here-${l.id}`}>
+                  {t('billing.keep.locations.piecesHere', { count: l.piecesHere })}
+                </p>
+              )}
             </div>
           ))}
           <p className="text-caption text-muted">{t('billing.keep.locations.note')}</p>

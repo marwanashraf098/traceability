@@ -98,6 +98,15 @@ public class LocationBlockers {
         return out;
     }
 
+    /**
+     * The pieces physically at the location ({@link com.traceability.inventory.LocationOccupancy} — the same rule the
+     * "Archive location" guard uses), shown next to its blockers as {@code piecesHere} (2026-12-12). Display only: the
+     * plan's keep step never refuses for it.
+     */
+    public static long piecesHere(JdbcTemplate jdbc, UUID tenantId, UUID locationId) {
+        return com.traceability.inventory.LocationOccupancy.count(jdbc, tenantId, locationId).pieces();
+    }
+
     // ── copy ────────────────────────────────────────────────────────────────────
 
     /** The sentence shown on the location's row ("Archived — " / "Archived on <date> — " is the screen's). */
