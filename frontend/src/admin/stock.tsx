@@ -5,13 +5,14 @@ import { useCallback, useEffect, useState } from 'react'
 import { adminApi, AdminApiError, type StockDetail, type StockDrift, type StockLevel, type StockRow } from './api'
 import { ago } from './merchants'
 import { SnapshotBar } from './snapshot'
+import { ChipFilter, DataTable, Headline, Num, Pill, Tile, TileRow, type Tone } from './ui'
 
-const LEVEL: Record<StockLevel, { text: string; cls: string }> = {
-  red: { text: 'Problem', cls: 'adm-level-red' },
-  amber: { text: 'Watch', cls: 'adm-level-amber' },
-  green: { text: 'In sync', cls: 'adm-level-green' },
-  grey: { text: 'Unavailable', cls: 'adm-level-grey' },
-  off: { text: 'Sync off', cls: 'adm-level-grey' },
+const LEVEL: Record<StockLevel, { text: string; cls: string; tone: Tone }> = {
+  red: { text: 'Problem', cls: 'adm-level-red', tone: 'bad' },
+  amber: { text: 'Watch', cls: 'adm-level-amber', tone: 'warn' },
+  green: { text: 'In sync', cls: 'adm-level-green', tone: 'good' },
+  grey: { text: 'Unavailable', cls: 'adm-level-grey', tone: 'grey' },
+  off: { text: 'Sync off', cls: 'adm-level-grey', tone: 'grey' },
 }
 
 const HOLD: Record<string, string> = {
@@ -34,7 +35,7 @@ const PROBLEM: Record<string, string> = {
 }
 
 function Level({ level }: { level: StockLevel }) {
-  return <span className={LEVEL[level].cls}>{LEVEL[level].text}</span>
+  return <Pill tone={LEVEL[level].tone} className={LEVEL[level].cls}>{LEVEL[level].text}</Pill>
 }
 
 function state(r: StockRow): string {
@@ -60,7 +61,7 @@ function DriftCell({ d }: { d?: StockDrift | null }) {
   return (
     <span className="adm-drift">
       <span>Drift as of {asOf(d.at)}</span>
-      {d.stale && <span className="adm-chip adm-chip-warn" title="The last completed sweep is more than 24 h old">stale</span>}
+      {d.stale && <Pill tone="warn" className="adm-chip adm-chip-warn" title="The last completed sweep is more than 24 h old">stale</Pill>}
       <span className="adm-muted-inline">{d.confirmed === 0 ? `none (${d.variantsChecked} checked)` : `${d.confirmed} SKU(s) differ`}</span>
     </span>
   )
@@ -77,13 +78,15 @@ function Detail({ tenantId, onBack }: { tenantId: string; onBack: () => void }) 
   if (!d) return <p className="adm-muted" role="status">Loading…</p>
   const s = d.summary
   return (
-    <div className="adm-stack-sm" aria-label={`Stock sync for ${d.name}`}>
-      <div className="adm-row adm-wrap">
-        <button className="adm-btn" onClick={onBack}>← All merchants</button>
+    <div className="adm-stack-sm adm-sections" aria-label={`Stock sync for ${d.name}`}>
+      <div>
+        <button className="adm-back adm-back-btn" onClick={onBack}>← All merchants</button>
+      </div>
+      <div className="adm-row adm-wrap adm-detail-title">
         <h2>{d.name}</h2>
         <Level level={d.level} />
       </div>
-      <dl className="adm-facts">
+      <dl className="adm-facts adm-box">
         <div><dt>Inventory sync</dt><dd>{s.syncEnabled ? 'On' : 'Off'}{s.storeStatus ? ` · store ${s.storeStatus}` : ''}</dd></div>
         <div><dt>Held</dt><dd>{s.hold ? (HOLD[s.hold] ?? s.hold) : 'No'}</dd></div>
         <div><dt>Per-unit updates</dt><dd>{s.adjustments.failed.count} failed · {s.adjustments.ambiguous.count} unconfirmed ·{' '}
@@ -182,21 +185,34 @@ export function Stock() {
   if (error) return <p className="adm-error" role="alert">{error}</p>
   if (!rows) return <p className="adm-muted" role="status">Checking every merchant…</p>
   const count = (l: StockLevel) => rows.filter((r) => r.level === l).length
+  const checked = rows.filter((r) => !r.computing && !r.notChecked && !r.unavailable)
+  const sum = (f: (r: StockRow) => number | undefined) => checked.reduce((t, r) => t + (f(r) ?? 0), 0)
+  const failed = sum((r) => r.failing)
+  const failingAt = checked.filter((r) => (r.failing ?? 0) + (r.ambiguous ?? 0) > 0).length
+  const drifting = sum((r) => r.drift?.confirmed)
 
   return (
     <div className="adm-stack-sm">
+      <Headline sub="Drift comes from each merchant's last Main reconcile sweep. Read-only: the panel never calls Shopify.">
+        {failed === 0 && failingAt === 0 ? <>No stock push to Shopify is failing.</>
+          : <><Num>{failed}</Num> stock {failed === 1 ? 'push' : 'pushes'} to Shopify failed at <Num>{failingAt}</Num>{' '}
+            {failingAt === 1 ? 'merchant' : 'merchants'}.</>}
+        {' '}<Num>{sum((r) => r.waiting)}</Num> waiting.
+      </Headline>
       <SnapshotBar asOf={asOf} onReload={load} extra="read-only, from what Traced stored" />
-      <div className="adm-tiles" role="group" aria-label="Filter by state">
-        {(['red', 'amber', 'green', 'off'] as StockLevel[]).map((l) => (
-          <button key={l} className={only === l ? 'adm-tile adm-tile-on' : 'adm-tile'} aria-pressed={only === l}
-                  onClick={() => setOnly(only === l ? null : l)}>
-            <span className={`adm-tile-label ${LEVEL[l].cls}`}>{LEVEL[l].text}</span>
-            <span className="adm-tile-value">{count(l)}</span>
-          </button>
-        ))}
-      </div>
-      <div className="adm-scroll">
-        <table className="adm-table adm-table-wide" aria-label="Stock sync by merchant">
+      <TileRow>
+        <Tile label="Failed pushes" value={failed} tone={failed > 0 ? 'bad' : undefined} />
+        <Tile label="Unconfirmed" value={sum((r) => r.ambiguous)} tone={sum((r) => r.ambiguous) > 0 ? 'bad' : undefined}
+              sub="may already be in Shopify" />
+        <Tile label="Waiting" value={sum((r) => r.waiting)} />
+        <Tile label="Location problems" value={sum((r) => r.locationProblems)} tone={sum((r) => r.locationProblems) > 0 ? 'warn' : undefined} />
+        <Tile label="SKUs drifting" value={drifting} sub="last sweep" />
+        <Tile label="Sync turned off" value={count('off')} />
+      </TileRow>
+      <ChipFilter label="Filter by state" value={only} onChange={setOnly}
+                  options={(['red', 'amber', 'green', 'off'] as StockLevel[]).map((l) => ({
+                    value: l, label: LEVEL[l].text, count: count(l), tone: LEVEL[l].tone }))} />
+      <DataTable wide label="Stock sync by merchant">
           <thead><tr><th>Merchant</th><th>State</th><th>Failed</th><th>Unconfirmed</th><th>Waiting</th><th>Oldest failure</th>
             <th>Main warehouse</th><th>Drift</th><th>Last error</th></tr></thead>
           <tbody>{rows.filter((r) => only === null || r.level === only).map((r) => (
@@ -215,8 +231,7 @@ export function Stock() {
               </>}
             </tr>))}
           </tbody>
-        </table>
-      </div>
+      </DataTable>
     </div>
   )
 }

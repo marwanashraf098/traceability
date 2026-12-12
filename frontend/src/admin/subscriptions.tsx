@@ -10,6 +10,7 @@ import { adminApi, AdminApiError, type SubRow, type SubscriptionsPage, type SubU
 import { recordPath } from './records'
 import { ago } from './merchants'
 import { SnapshotBar } from './snapshot'
+import { Headline, Num, Pill, type Tone } from './ui'
 
 type Nav = (path: string) => void
 
@@ -31,6 +32,7 @@ const STATUS_TEXT: Record<string, string> = {
   cancelled: 'Cancelled', free: 'Free', none: 'No subscription',
 }
 const PLAN_TEXT: Record<string, string> = { free: 'Free', plus: 'Plus', pro: 'Pro', max: 'Max', none: 'None' }
+const STATUS_TONE: Record<string, Tone> = { trialing: 'info', active: 'good', past_due: 'bad', failed_to_free: 'warn' }
 
 function usageText(u?: SubUsage): string {
   if (!u) return '—'
@@ -39,10 +41,10 @@ function usageText(u?: SubUsage): string {
 
 function Tile({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
-    <div role="listitem" aria-label={label} className="adm-metric">
-      <div className="adm-metric-head"><span>{label}</span></div>
-      <span>{value}</span>
-      {sub && <span className="adm-metric-sub">{sub}</span>}
+    <div role="listitem" aria-label={label} className="adm-tile2 adm-stile">
+      <span className="adm-tile2-label">{label}</span>
+      <span className="adm-stile-value">{value}</span>
+      {sub && <span className="adm-tile2-sub">{sub}</span>}
     </div>
   )
 }
@@ -74,11 +76,17 @@ export function Subscriptions({ navigate }: { navigate: Nav }) {
   const s = page.summary
   const sw = page.switches
 
+  const paying = (s.byStatus.active ?? 0) + (s.byStatus.past_due ?? 0)
+  const trial = s.byStatus.trialing ?? 0
   return (
-    <div className="adm-stack-sm">
+    <div className="adm-stack-sm adm-sections">
+      <Headline sub={`Renewals: ${sw.renewals}. Kashier mode: ${sw.runningMode}. Read-only: actions run through billing's own rules, with a dry run and your passkey.`}>
+        <Num>{paying}</Num> {paying === 1 ? 'merchant pays' : 'merchants pay'} so far. <Num>{trial}</Num> {trial === 1 ? 'is' : 'are'} on
+        a trial, and <Num>{s.trialsEnding7d}</Num> {s.trialsEnding7d === 1 ? 'ends' : 'end'} in the next 7 days.
+      </Headline>
       <SnapshotBar asOf={page.asOf} onReload={load}
                    extra={`Kashier ${sw.runningMode} · renewals ${sw.renewals} · downgrade ${sw.downgrade} · trial ${sw.trial} · notices ${sw.notices}`} />
-      <div className="adm-card-grid" role="list" aria-label="Subscription tiles">
+      <div className="adm-sgrid" role="list" aria-label="Subscription tiles">
         <Tile label="MRR" value={egp(s.mrrMinor)} sub={`monthly + yearly ÷ 12, VAT incl. · test mode ${egp(s.mrrTestMinor)}`} />
         <Tile label="Paid this month" value={egp(s.paidThisMonthMinor)} sub={`test mode ${egp(s.paidThisMonthTestMinor)}`} />
         <Tile label="Failed charges (7 days)" value={String(s.failedCharges7d)} sub={`Kashier ${sw.runningMode} mode`} />
@@ -96,22 +104,22 @@ export function Subscriptions({ navigate }: { navigate: Nav }) {
       )}
 
       <section className="adm-section" aria-label="Merchants">
-        <div className="adm-row adm-wrap">
+        <div className="adm-row adm-wrap adm-filters">
           <label>Plan{' '}
-            <select aria-label="Plan" value={plan} onChange={(e) => setPlan(e.target.value)}>
+            <select className="adm-input" aria-label="Plan" value={plan} onChange={(e) => setPlan(e.target.value)}>
               <option value="all">All</option>
               {Object.keys(PLAN_TEXT).map((k) => <option key={k} value={k}>{PLAN_TEXT[k]}</option>)}
             </select>
           </label>
           <label>Status{' '}
-            <select aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)}>
+            <select className="adm-input" aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)}>
               <option value="all">All</option>
               {Object.keys(STATUS_TEXT).map((k) => <option key={k} value={k}>{STATUS_TEXT[k]}</option>)}
               <option value="cancelling">Cancelling</option>
               <option value="plan_held">Plan-held pieces</option>
             </select>
           </label>
-          <label><input type="checkbox" checked={billingDay} onChange={(e) => setBillingDay(e.target.checked)} />
+          <label className="adm-check"><input type="checkbox" checked={billingDay} onChange={(e) => setBillingDay(e.target.checked)} />
             {' '}Billing day only ({day(page.billingDay)})</label>
           <span className="adm-muted-inline">{rows.length} merchant(s)</span>
         </div>
@@ -145,7 +153,7 @@ function Row({ r, navigate }: { r: SubRow; navigate: Nav }) {
              onClick={(e) => { e.preventDefault(); navigate(recordPath('merchant', r.tenantId, r.tenantId)) }}>{r.name}</a></td>
       {r.plan === undefined ? <td colSpan={2} className="adm-muted-inline">{r.computing ? 'computing…' : 'unavailable'}</td> : <>
         <td>{PLAN_TEXT[r.plan] ?? r.plan}{r.interval ? ` · ${r.interval}ly` : ''}{r.amountMinor ? ` · ${egp(r.amountMinor)}` : ''}</td>
-        <td>{STATUS_TEXT[r.status ?? ''] ?? r.status}{r.mode === 'test' ? ' (test)' : ''}</td>
+        <td><Pill tone={STATUS_TONE[r.status ?? ''] ?? 'grey'}>{STATUS_TEXT[r.status ?? ''] ?? r.status}{r.mode === 'test' ? ' (test)' : ''}</Pill></td>
       </>}
       <td>{day(r.nextRenewal ?? r.currentPeriodEnd)}</td>
       <td>{day(r.trialEndsAt)}</td>

@@ -11,7 +11,7 @@ import { FlagChips, FlagsEditor } from './flags'
 import { recordPath, RevealFields } from './records'
 import { SnapshotBar } from './snapshot'
 import { withStepUp } from './stepUp'
-import { DataTable, Headline, Meter, Num, Pill, Tile, TileRow, type Tone } from './ui'
+import { ChipFilter, DataTable, Headline, Meter, Num, Pill, Tile, TileRow, type Tone } from './ui'
 import { passkeyErrorMessage } from './webauthn'
 
 type Nav = (path: string) => void
@@ -233,26 +233,103 @@ function MerchantTr({ r, navigate, editing, onEdit, onCancel, onSaved }: {
 
 // ── signups + demo leads ────────────────────────────────────────────────────────────────────────────────────────
 
-function Signups({ rows, navigate }: { rows: SignupRow[]; navigate: Nav }) {
+const STEP_NAMES = ['Signed up', 'Shopify', 'Connected', 'Stock in', 'Packing']
+const STUCK = new Set(['signed_up_only', 'integrated_only'])
+const ACTIVATED = new Set(['receiving', 'active', 'went_quiet'])
+
+/** Which of the five steps a signup has reached, read from its status and Shopify store (no new data). */
+function signupSteps(r: SignupRow): boolean[] {
+  const shop = (r.shopDomains ?? []).length > 0 && r.status !== 'shopify_disconnected'
+  const connected = !!r.status && r.status !== 'signed_up_only' && r.status !== 'test'
+  const stock = r.status === 'receiving' || r.status === 'active' || r.status === 'went_quiet'
+  const packing = r.status === 'active' || r.status === 'went_quiet'
+  return [true, shop, connected || shop, stock, packing]
+}
+
+function signupBlocker(r: SignupRow): { text: string; tone: 'bad' | 'good' | 'warn' | 'grey' } {
+  if (r.computing) return { text: 'Status not computed yet.', tone: 'grey' }
+  if (r.unavailable) return { text: 'Status unavailable.', tone: 'grey' }
+  switch (r.status) {
+    case 'signed_up_only': return { text: 'Nothing connected yet.', tone: 'bad' }
+    case 'integrated_only': return { text: 'Connected, no stock received yet.', tone: 'bad' }
+    case 'receiving': return { text: 'Receiving stock, no order packed in Traced yet.', tone: 'warn' }
+    case 'active': return { text: 'Packing orders in Traced.', tone: 'good' }
+    case 'went_quiet': return { text: 'Used Traced, nothing in the last 7 days.', tone: 'warn' }
+    case 'shopify_disconnected': return { text: 'Shopify disconnected.', tone: 'bad' }
+    case 'test': return { text: 'Test / demo account.', tone: 'grey' }
+    default: return { text: r.statusLabel ?? '—', tone: 'grey' }
+  }
+}
+
+function Steps({ done }: { done: boolean[] }) {
   return (
-    <DataTable wide>
-        <thead><tr><th>Signed up</th><th>Merchant</th><th>Status</th><th>Owner</th><th>Shopify store</th></tr></thead>
-        <tbody>{rows.map((r) => {
-          const to = recordPath('merchant', r.tenantId, r.tenantId)
-          return (
-            <tr key={r.tenantId}>
-              <td>{when(r.createdAt)}</td>
-              <td><a href={to} className="adm-a adm-strong" onClick={(e) => { e.preventDefault(); navigate(to) }}>{r.name}</a>
-                <HintBadges hints={r.hints} /></td>
-              <td>{statusCell(r)}</td>
-              <td>{[r.ownerEmail, r.ownerPhone].filter(Boolean).join(' · ') || '—'}
-                {r.ownerUserId && <RevealFields tenantId={r.tenantId} entityType="user" entityId={r.ownerUserId}
-                                                fields={[r.ownerEmail && 'email', r.ownerPhone && 'phone'].filter(Boolean) as string[]} />}</td>
-              <td>{(r.shopDomains ?? []).join(', ') || '—'}</td>
-            </tr>
-          )
-        })}</tbody>
-    </DataTable>
+    <ol className="adm-steps" aria-label={`${done.filter(Boolean).length} of ${done.length} steps`}>
+      {STEP_NAMES.map((name, i) => (
+        <li key={name} className={done[i] ? 'adm-step adm-step-on' : 'adm-step'}>
+          <span className="adm-step-bar" aria-hidden="true" />
+          <span className="adm-step-name">{name}{done[i] ? '' : <span className="adm-sr"> (not yet)</span>}</span>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+type SignupFilter = 'stuck' | 'activated'
+
+function Signups({ rows, navigate }: { rows: SignupRow[]; navigate: Nav }) {
+  const [only, setOnly] = useState<SignupFilter | null>(null)
+  const weekAgo = Date.now() - 7 * DAY
+  const week = rows.filter((r) => new Date(r.createdAt).getTime() >= weekAgo)
+  const stuck = week.filter((r) => r.status && STUCK.has(r.status)).length
+  const withShop = week.filter((r) => (r.shopDomains ?? []).length > 0).length
+  const connected = week.filter((r) => signupSteps(r)[2]).length
+  const activated = week.filter((r) => r.status && ACTIVATED.has(r.status)).length
+  const shown = rows.filter((r) => only === null || (r.status
+    && (only === 'stuck' ? STUCK.has(r.status) : ACTIVATED.has(r.status))))
+  return (
+    <div className="adm-stack-sm">
+      <Headline sub="From the 5-minute snapshot. Contact details are masked until you reveal them with your passkey.">
+        <Num>{week.length}</Num> {week.length === 1 ? 'merchant' : 'merchants'} signed up in the last 7 days.{' '}
+        <Num>{stuck}</Num> {stuck === 1 ? 'is' : 'are'} stuck before their first scan.
+      </Headline>
+      <TileRow>
+        <Tile label="Signed up" value={week.length} sub="last 7 days" />
+        <Tile label="Connected Shopify" value={withShop}
+              sub={week.length ? `${Math.round((withShop / week.length) * 100)}% of signups` : '—'} />
+        <Tile label="Connected anything" value={connected} sub="Shopify or a courier" />
+        <Tile label="First scan" value={activated} tone={activated > 0 ? 'good' : undefined} sub="receiving or packing" />
+      </TileRow>
+      <ChipFilter label="Filter signups" value={only} onChange={setOnly}
+                  options={[{ value: 'stuck', label: 'Stuck' }, { value: 'activated', label: 'Activated' }]} />
+      {shown.length === 0 ? <div className="adm-empty"><h2>No signups here</h2></div> : (
+        <div className="adm-scards">
+          {shown.map((r) => {
+            const to = recordPath('merchant', r.tenantId, r.tenantId)
+            const b = signupBlocker(r)
+            const owner = [r.ownerEmail, r.ownerPhone].filter(Boolean).join(' · ')
+            return (
+              <article key={r.tenantId} className={`adm-scard adm-scard-${b.tone}`} aria-label={r.name}>
+                <div className="adm-scard-head">
+                  <a href={to} className="adm-a adm-strong" onClick={(e) => { e.preventDefault(); navigate(to) }}>{r.name}</a>
+                  <span className="adm-muted-inline adm-nowrap">{ago(r.createdAt)}</span>
+                </div>
+                <Steps done={signupSteps(r)} />
+                <p className={`adm-scard-blocker adm-tone-text-${b.tone}`}>{b.text}</p>
+                <dl className="adm-scard-facts">
+                  <div><dt>Status</dt><dd>{statusCell(r)}</dd></div>
+                  <div><dt>Signed up</dt><dd>{when(r.createdAt)}</dd></div>
+                  <div><dt>Shopify store</dt><dd>{(r.shopDomains ?? []).join(', ') || '—'}</dd></div>
+                  <div><dt>Owner</dt><dd><span>{owner || '—'}</span>
+                    {r.ownerUserId && <RevealFields tenantId={r.tenantId} entityType="user" entityId={r.ownerUserId}
+                                                    fields={[r.ownerEmail && 'email', r.ownerPhone && 'phone'].filter(Boolean) as string[]} />}</dd></div>
+                </dl>
+                <HintBadges hints={r.hints} />
+              </article>
+            )
+          })}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -287,7 +364,7 @@ function DemoLeads({ rows }: { rows: DemoLead[] }) {
           <tr key={l.id}>
             <td>{when(l.createdAt)}</td><td>{l.name ?? '—'}</td><td>{l.email ?? '—'}</td><td>{l.phone ?? '—'}
               <LeadReveal id={l.id} fields={['name', 'email', 'phone'].filter((f) => l[f as 'name' | 'email' | 'phone'])} /></td>
-            <td>{l.source.replace(/_/g, ' ')}</td><td>{l.consented ? 'Yes' : 'No'}</td>
+            <td>{l.source.replace(/_/g, ' ')}</td><td>{l.consented ? <Pill tone="good">Yes</Pill> : <Pill>No</Pill>}</td>
           </tr>
         ))}</tbody>
     </DataTable>

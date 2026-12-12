@@ -209,6 +209,26 @@ export function DataTable({ label, children, wide }: { label?: string; children:
   )
 }
 
+// ── Chip filter ─────────────────────────────────────────────────────────────────────────────────────────────────
+/** A row of round filter chips (label + count). Pressing the pressed chip again clears the filter. */
+export function ChipFilter<T extends string>({ label, options, value, onChange }: {
+  label: string
+  options: { value: T; label: ReactNode; count?: number; tone?: Tone }[]
+  value: T | null
+  onChange: (v: T | null) => void
+}) {
+  return (
+    <div className="adm-chips" role="group" aria-label={label}>
+      {options.map((o) => (
+        <button key={o.value} type="button" aria-pressed={value === o.value} onClick={() => onChange(value === o.value ? null : o.value)}
+                className={`adm-chipf${value === o.value ? ' adm-chipf-on' : ''}${o.tone ? ` adm-chipf-${o.tone}` : ''}`}>
+          {o.label}{o.count != null && <span className="adm-chipf-count">{o.count}</span>}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 // ── Range segment ───────────────────────────────────────────────────────────────────────────────────────────────
 /** A small segmented choice (e.g. 7 days / 30 days / 90 days): toggle buttons, one pressed. */
 export function RangeSegment<T extends string>({ label, options, value, onChange }: {

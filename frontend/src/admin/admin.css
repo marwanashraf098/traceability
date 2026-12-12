@@ -354,3 +354,57 @@ button.adm-tile2:hover { border-color: var(--adm-muted); }
   .adm-m360-buttons { width: 100%; }
   .adm-m360-buttons .adm-btn { flex: 1; }
 }
+
+/* ── Step 3: shared bits ──────────────────────────────────────────────────────────────────────────────────────── */
+.adm-sections > .adm-section, .adm-sections > details.adm-section {
+  background: var(--adm-surface); border: 1px solid var(--adm-line); border-radius: var(--adm-r-card); padding: 16px 18px; min-width: 0;
+}
+.adm-sections > .adm-section h2, .adm-sections > .adm-section h3 { font-size: 15px; }
+.adm-sections > details.adm-section > summary { cursor: pointer; font-weight: 600; }
+.adm-tone-text-bad { color: var(--adm-bad); }
+.adm-tone-text-good { color: var(--adm-good); }
+.adm-tone-text-warn { color: var(--adm-warn); }
+.adm-tone-text-grey { color: var(--adm-muted); }
+.adm-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.adm-chipf { font: inherit; font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 12px; border-radius: var(--adm-r-pill); border: 1px solid var(--adm-line); background: var(--adm-surface); color: var(--adm-muted); cursor: pointer; }
+.adm-chipf:hover { color: var(--adm-ink); border-color: var(--adm-muted); }
+.adm-chipf:focus-visible { outline: 2px solid var(--adm-focus); outline-offset: 2px; }
+.adm-chipf-on, .adm-chipf-on:hover { background: var(--adm-solid); color: var(--adm-solid-ink); border-color: var(--adm-solid); }
+.adm-chipf-count { font-variant-numeric: tabular-nums; opacity: 0.8; }
+.adm-back-btn { font: inherit; font-size: 14px; background: none; border: 0; padding: 0; cursor: pointer; }
+.adm-detail-title h2 { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; margin: 0; }
+.adm-filters select.adm-input { width: auto; min-width: 9rem; }
+.adm-box.adm-facts { padding: 16px 18px; }
+
+/* Health tiles */
+.adm-hgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+.adm-htile { gap: 4px; }
+.adm-htile-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.adm-htile-main { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.2; overflow-wrap: anywhere; }
+.adm-htile-red { border-color: color-mix(in srgb, var(--adm-bad) 45%, var(--adm-line)); }
+.adm-htile-amber { border-color: color-mix(in srgb, #D97706 45%, var(--adm-line)); }
+
+/* Subscription tiles */
+.adm-sgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+.adm-stile-value { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+/* Signup cards */
+.adm-scards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.adm-scard { background: var(--adm-surface); border: 1px solid var(--adm-line); border-radius: var(--adm-r-card); padding: 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.adm-scard-bad { border-color: color-mix(in srgb, var(--adm-accent) 30%, var(--adm-line)); }
+.adm-scard-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.adm-scard-head .adm-a { font-size: 17px; }
+.adm-scard-blocker { margin: 0; font-size: 13.5px; font-weight: 600; line-height: 1.35; }
+.adm-scard-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; margin: 0; }
+.adm-scard-facts dt { font-size: 12px; color: var(--adm-muted); font-weight: 600; }
+.adm-scard-facts dd { margin: 2px 0 0; font-size: 13.5px; overflow-wrap: anywhere; }
+.adm-scard .adm-hints { margin-left: 0; }
+.adm-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+.adm-step { display: flex; flex-direction: column; gap: 4px; }
+.adm-step-bar { display: block; height: 6px; border-radius: 3px; background: var(--adm-surface-2); border: 1px solid var(--adm-line); }
+.adm-step-on .adm-step-bar { background: var(--adm-accent); border-color: var(--adm-accent); }
+.adm-step-name { position: relative; font-size: 11px; color: var(--adm-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.adm-step-on .adm-step-name { color: var(--adm-ink); font-weight: 600; }
+@media (max-width: 720px) {
+  .adm-scards { grid-template-columns: minmax(0, 1fr); }
+}

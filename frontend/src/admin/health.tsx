@@ -6,6 +6,7 @@ import { adminApi, AdminApiError, type HealthAlert, type HealthBilling, type Hea
 import { recordPath } from './records'
 import { ago } from './merchants'
 import { SnapshotBar } from './snapshot'
+import { Headline, Num, Pill, type Tone } from './ui'
 
 type Nav = (path: string) => void
 
@@ -61,8 +62,10 @@ function BillingSection({ b, navigate }: { b: HealthBilling; navigate: Nav }) {
   )
 }
 
+const LEVEL_TONE: Record<Level, Tone> = { green: 'good', amber: 'warn', red: 'bad', grey: 'grey' }
+
 function LevelText({ level }: { level: Level }) {
-  return <span className={`adm-level-${level}`}>{LEVEL_TEXT[level]}</span>
+  return <Pill tone={LEVEL_TONE[level]} className={`adm-level-${level}`}>{LEVEL_TEXT[level]}</Pill>
 }
 
 function bytes(n?: number): string {
@@ -112,7 +115,8 @@ function Alerts({ alerts, enabled, navigate }: { alerts: HealthAlert[]; enabled:
                 ? <a href={recordPath('merchant', a.tenantId, a.tenantId)} className="adm-a"
                      onClick={(e) => { e.preventDefault(); navigate(recordPath('merchant', a.tenantId!, a.tenantId!)) }}>{a.tenantName}</a>
                 : 'Platform'}</td>
-              <td>{a.firing ? <span className="adm-level-red">Firing</span> : <span className="adm-level-green">Resolved {ago(a.resolvedAt)}</span>}</td>
+              <td>{a.firing ? <Pill tone="bad" className="adm-level-red">Firing</Pill>
+                : <Pill tone="good" className="adm-level-green">Resolved {ago(a.resolvedAt)}</Pill>}</td>
               <td>{ago(a.firstFiredAt)}</td>
               <td className="adm-muted-inline">{numbersText(a.numbers)}</td>
             </tr>))}
@@ -142,16 +146,28 @@ export function Health({ navigate }: { navigate: Nav }) {
   const attention = page.tenants.map((t) => ({ t, items: t.computing ? [] : t.unavailable ? ['Couldn’t be checked'] : needsAttention(t) }))
     .filter((x) => x.items.length > 0)
 
+  const firing = page.alerts.filter((a) => a.firing).length
+  const checked = page.tenants.length
   return (
-    <div className="adm-stack-sm">
+    <div className="adm-stack-sm adm-sections">
+      <Headline sub={<>{page.alertsEnabled ? 'Founder emails are on.' : 'Founder emails are off.'}
+        {page.ignored.length > 0 && ` ${page.ignored.length} merchant(s) are left out of health checks.`}</>}>
+        {firing === 0 ? 'No alerts open.' : <><Num>{firing}</Num> {firing === 1 ? 'alert' : 'alerts'} open.</>}
+        {' '}{attention.length === 0 ? <>All <Num>{checked}</Num> watched merchants look fine.</>
+          : <><Num>{attention.length}</Num> of <Num>{checked}</Num> watched merchants need a look.</>}
+      </Headline>
       <SnapshotBar asOf={page.asOf} onReload={load} extra="platform numbers at most 30 s old" />
-      <div className="adm-card-grid" role="list" aria-label="Health tiles">
-        {page.tiles.map((t) => (
-          <div key={t.key} role="listitem" aria-label={t.label} className={`adm-metric adm-metric-${t.level}`}>
-            <div className="adm-metric-head"><span>{t.label}</span><LevelText level={t.level} /></div>
-            {t.lines.filter(Boolean).map((l, i) => <span key={i} className={i === 0 ? '' : 'adm-metric-sub'}>{l}</span>)}
-          </div>
-        ))}
+      <div className="adm-hgrid" role="list" aria-label="Health tiles">
+        {page.tiles.map((t) => {
+          const lines = t.lines.filter(Boolean)
+          return (
+            <div key={t.key} role="listitem" aria-label={t.label} className={`adm-tile2 adm-htile adm-htile-${t.level}`}>
+              <span className="adm-htile-head"><span className="adm-tile2-label">{t.label}</span><LevelText level={t.level} /></span>
+              {lines[0] && <span className="adm-htile-main">{lines[0]}</span>}
+              {lines.slice(1).map((l, i) => <span key={i} className="adm-tile2-sub">{l}</span>)}
+            </div>
+          )
+        })}
       </div>
 
       <section className="adm-section" aria-label="Needs attention">
