@@ -124,3 +124,92 @@ describe('Self-pickup counter — repack needed', () => {
     expect(handoverCalls).toBe(1)
   })
 })
+
+// ClickUp 123ru7v3tce: any failed hand-over shows the error and never "Collected"; Confirm stays to try again.
+describe('Self-pickup counter — the hand-over must succeed before "Collected"', () => {
+  const queueOrder = { id: 'order-1', number: '#101', customer_name: 'Alice', status: 'self_pickup_pending',
+    payment_method: null, cod_amount: null, total_units: 1, scanned_units: 1, locked_by: null, locked_at: null,
+    is_self_pickup: true, is_exchange: false }
+  let reply: () => Promise<unknown>
+  let handoverCalls = 0
+
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', { getItem: vi.fn().mockReturnValue(null), setItem: vi.fn(), removeItem: vi.fn() })
+    handoverCalls = 0
+    stubFetchWithShellDefaults(vi.fn((url: string) => {
+      if (url.endsWith('/fulfill/queue')) return json([queueOrder])
+      if (url.includes('awaiting-waybill-count')) return json({ count: 0 })
+      if (url.endsWith('/fulfill/order-1/handover')) { handoverCalls++; return reply() }
+      return json({})
+    }))
+  })
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  async function confirmHandover() {
+    const user = userEvent.setup()
+    renderWithProviders(<Fulfill />)
+    await user.click(await screen.findByText('#101'))
+    await user.click(await screen.findByRole('button', { name: 'Confirm Handover' }))
+    return user
+  }
+
+  test('a success shows Collected', async () => {
+    reply = () => json({ deliveredPieces: 1 })
+    await confirmHandover()
+    expect(await screen.findByText(/Collected — 1 piece/)).toBeTruthy()
+    expect(screen.queryByTestId('handover-failed')).toBeNull()
+  })
+
+  test('a server error shows the error, no Collected, and Confirm can try again', async () => {
+    reply = () => json(null, 500)
+    const user = await confirmHandover()
+    const alert = await screen.findByTestId('handover-failed')
+    expect(alert.textContent).toBe(en.fulfill.handoverFailed)
+    expect(screen.queryByText(/Collected/)).toBeNull()
+    const confirm = screen.getByRole('button', { name: 'Confirm Handover' })
+    expect(confirm).not.toBeDisabled()
+    reply = () => json({ deliveredPieces: 1 })
+    await user.click(confirm)
+    expect(await screen.findByText(/Collected — 1 piece/)).toBeTruthy()
+    expect(handoverCalls).toBe(2)
+  })
+
+  test("a 4xx refusal shows the server's message, no Collected", async () => {
+    reply = () => json({ code: 'NOT_SELF_PICKUP', message: 'This order is not waiting for pickup.' }, 409)
+    await confirmHandover()
+    expect((await screen.findByTestId('handover-failed')).textContent).toBe('This order is not waiting for pickup.')
+    expect(screen.queryByText(/Collected/)).toBeNull()
+  })
+
+  test('a network error shows the error, no Collected', async () => {
+    reply = () => Promise.reject(new TypeError('Failed to fetch'))
+    await confirmHandover()
+    expect((await screen.findByTestId('handover-failed')).textContent).toBe(en.fulfill.handoverNetworkError)
+    expect(screen.queryByText(/Collected/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Confirm Handover' })).not.toBeDisabled()
+  })
+
+  test('a network error, then a retry (the server already handed it over: same 200), shows Collected', async () => {
+    reply = () => Promise.reject(new TypeError('Failed to fetch'))
+    const user = await confirmHandover()
+    expect((await screen.findByTestId('handover-failed')).textContent).toBe(en.fulfill.handoverNetworkError)
+    expect(screen.queryByText(/Collected/)).toBeNull()
+    reply = () => json({ deliveredPieces: 2, orderStatus: 'delivered' })
+    await user.click(screen.getByRole('button', { name: 'Confirm Handover' }))
+    expect(await screen.findByText(/Collected — 2 piece/)).toBeTruthy()
+    expect(screen.queryByTestId('handover-failed')).toBeNull()
+    expect(handoverCalls).toBe(2)
+  })
+
+  test('a 2xx that is not 200 is not Collected', async () => {
+    reply = () => json({ deliveredPieces: 1 }, 202)
+    await confirmHandover()
+    expect(await screen.findByTestId('handover-failed')).toBeTruthy()
+    expect(screen.queryByText(/Collected/)).toBeNull()
+  })
+
+  test('the Arabic copy exists', () => {
+    expect(ar.fulfill.handoverFailed).toBeTruthy()
+    expect(ar.fulfill.handoverNetworkError).toBeTruthy()
+  })
+})

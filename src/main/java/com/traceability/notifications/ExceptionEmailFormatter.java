@@ -4,10 +4,12 @@ import org.springframework.core.io.ClassPathResource;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 
 /**
  * Renders the two approved exception-notification email bodies (immediate alert,
@@ -43,6 +45,14 @@ final class ExceptionEmailFormatter {
             "Tahoma, Arial, sans-serif; font-size:14px; line-height:26px; color:#9CA3AF;\">" +
             "لا توجد استثناءات جديدة منذ آخر ملخص.</td></tr>";
 
+    /**
+     * More than this many items of ONE alert type in one email are shown as a single summary row
+     * (the first item's text, how many more there are, and a link to that type on the Alerts page)
+     * instead of one row each — a mass event (e.g. 153 unlinked Bosta deliveries) is one line,
+     * not 153. The email's count still says how many items it covers.
+     */
+    static final int GROUP_THRESHOLD = 5;
+
     private static volatile String alertTemplateCache;
     private static volatile String digestTemplateCache;
 
@@ -52,10 +62,18 @@ final class ExceptionEmailFormatter {
 
     /** The immediate-alert body. Never called with an empty list (the job skips sending then). */
     static String buildAlertBody(List<Map<String, Object>> items) {
+        return buildAlertBody(items, null);
+    }
+
+    /**
+     * As {@link #buildAlertBody(List)}; {@code appUrl} (the merchant app's base URL, may be null)
+     * turns a grouped row's "see all" into a link to that alert type on the Alerts page.
+     */
+    static String buildAlertBody(List<Map<String, Object>> items, String appUrl) {
         Regions regions = splitRegions(loadAlertTemplate());
 
-        String rowsEn = joinRows(regions.rowTemplateEn(), items, true);
-        String rowsAr = joinRows(regions.rowTemplateAr(), items, false);
+        String rowsEn = joinRows(regions.rowTemplateEn(), items, true, appUrl);
+        String rowsAr = joinRows(regions.rowTemplateAr(), items, false, appUrl);
 
         Map<String, String> scalars = Map.of(
                 "{{ALERT_COUNT}}", String.valueOf(items.size()));
@@ -78,8 +96,8 @@ final class ExceptionEmailFormatter {
             rowsEn = EMPTY_NEW_EN;
             rowsAr = EMPTY_NEW_AR;
         } else {
-            rowsEn = joinRows(regions.rowTemplateEn(), newItems, true);
-            rowsAr = joinRows(regions.rowTemplateAr(), newItems, false);
+            rowsEn = joinRows(regions.rowTemplateEn(), newItems, true, null);
+            rowsAr = joinRows(regions.rowTemplateAr(), newItems, false, null);
         }
 
         Map<String, String> scalars = Map.of(
@@ -170,20 +188,72 @@ final class ExceptionEmailFormatter {
         return s;
     }
 
-    private static String joinRows(String rowTemplate, List<Map<String, Object>> items, boolean english) {
-        return items.stream()
-                .map(item -> fillRow(rowTemplate, item, english))
-                .collect(Collectors.joining());
+    /**
+     * One row per item, except that a type with more than {@link #GROUP_THRESHOLD} items becomes
+     * ONE summary row, placed where that type first appears. Order is otherwise kept.
+     */
+    private static String joinRows(String rowTemplate, List<Map<String, Object>> items,
+                                   boolean english, String appUrl) {
+        Map<Object, List<Map<String, Object>>> byType = new LinkedHashMap<>();
+        for (Map<String, Object> item : items) {
+            byType.computeIfAbsent(item.get("type"), k -> new ArrayList<>()).add(item);
+        }
+        StringBuilder out = new StringBuilder();
+        for (Map.Entry<Object, List<Map<String, Object>>> group : byType.entrySet()) {
+            List<Map<String, Object>> same = group.getValue();
+            if (same.size() > GROUP_THRESHOLD) {
+                out.append(fillGroupRow(rowTemplate, group.getKey(), same, english, appUrl));
+            } else {
+                for (Map<String, Object> item : same) out.append(fillRow(rowTemplate, item, english));
+            }
+        }
+        return out.toString();
     }
 
     private static String fillRow(String rowTemplate, Map<String, Object> item, boolean english) {
         String severity = (String) item.get("severity");
         String desc = escapeHtml(String.valueOf(english ? item.get("descriptionEn") : item.get("descriptionAr")));
+        return fillRow(rowTemplate, severity, desc, english);
+    }
+
+    private static String fillRow(String rowTemplate, String severity, String descHtml, boolean english) {
         String label = english ? severityLabelEn(severity) : severityLabelAr(severity);
         return rowTemplate
                 .replace("{{ITEM_SEVERITY_BG}}", severityBg(severity))
                 .replace("{{ITEM_SEVERITY_LABEL}}", label)
-                .replace("{{ITEM_DESC}}", desc);
+                .replace("{{ITEM_DESC}}", descHtml);
+    }
+
+    /** The summary row for a type with many items: first item's text + "and N more" + see-all. */
+    private static String fillGroupRow(String rowTemplate, Object type, List<Map<String, Object>> same,
+                                       boolean english, String appUrl) {
+        Map<String, Object> first = same.get(0);
+        String severity = same.stream().anyMatch(i -> "CRITICAL".equals(i.get("severity")))
+                ? "CRITICAL" : (String) first.get("severity");
+        int more = same.size() - 1;
+        String firstDesc = escapeHtml(String.valueOf(english ? first.get("descriptionEn") : first.get("descriptionAr")));
+        String moreText = english
+                ? "And " + more + " more like this."
+                : "و" + more + " أخرى مثلها.";
+        String seeAll = english
+                ? "See all " + same.size() + " in Traced"
+                : "شاهد الـ" + same.size() + " كلها في Traced";
+        String link = alertsLink(appUrl, type);
+        String seeAllHtml = link == null
+                ? escapeHtml(english ? "Open Alerts in Traced to see them all." : "افتح التنبيهات في Traced لتراها كلها.")
+                : "<a href=\"" + escapeHtml(link) + "\" style=\"color:#2563EB; text-decoration:none;\">"
+                        + escapeHtml(seeAll) + "</a>";
+        String desc = firstDesc + "<br />" + escapeHtml(moreText) + " " + seeAllHtml;
+        return fillRow(rowTemplate, severity, desc, english);
+    }
+
+    /** {appUrl}/exceptions?type=… — null when there is no usable base URL or type. */
+    static String alertsLink(String appUrl, Object type) {
+        if (appUrl == null || type == null) return null;
+        String base = appUrl.trim();
+        if (!(base.startsWith("https://") || base.startsWith("http://"))) return null;
+        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        return base + "/exceptions?type=" + URLEncoder.encode(String.valueOf(type), StandardCharsets.UTF_8);
     }
 
     // ── Severity map — single source, all four tiers (the digest itemizes every severity) ──

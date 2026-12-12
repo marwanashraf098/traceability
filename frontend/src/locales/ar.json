@@ -1116,6 +1116,8 @@
     "handoverSuccess": "تم الاستلام — تم تسليم {{count}} قطعة",
     "handoverVerifyId": "تحقق من الهوية قبل التسليم",
     "handoverCollectLabel": "تحصيل عند التسليم",
+    "handoverFailed": "لم يُسجَّل التسليم. لا تسلّم الطرد بعد — حاول مرة أخرى.",
+    "handoverNetworkError": "لا يوجد اتصال — ربما لم يُسجَّل التسليم. لا تسلّم الطرد بعد — حاول مرة أخرى.",
     "cancelOrder": "إلغاء الطلب",
     "cancelRequested": "طلب الإلغاء — يحتاج {{count}} قطعة إلى فك التعبئة",
     "unpackPiece": "فك التعبئة",

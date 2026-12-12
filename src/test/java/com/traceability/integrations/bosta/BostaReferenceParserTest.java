@@ -14,6 +14,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   p3  orderNumber — anything unclear is null (never ignored on it)
  *   p4  numberVariants — '#'±, upper / lower case
  *   p5  names — the portal check: either side, any case, no -R strip
+ *   p6  shape (f) "CS2973-#MG18363[-r1]" (MagRina, 2026-12-11) — the order name inside is a candidate, exact
+ *       only; a near number is never it; garbage is no shape (revert check: drop csOrderName and p6 goes red)
  * </pre>
  */
 class BostaReferenceParserTest {
@@ -80,5 +82,37 @@ class BostaReferenceParserTest {
         assertThat(BostaReferenceParser.names("shop:#1234-R1", "#1234", false)).as("a Return's trip isn't the delivery").isFalse();
         assertThat(BostaReferenceParser.names(null, "#1", false)).isFalse();
         assertThat(BostaReferenceParser.names("#1", null, false)).isFalse();
+    }
+
+    @Test
+    void p6_csPrefixedOwnSystemReference() {
+        assertThat(BostaReferenceParser.candidates("CS2973-#MG18363", false))
+            .containsExactly("CS2973-#MG18363", "#MG18363");
+        assertThat(BostaReferenceParser.candidates("CS2973-#MG18363-r1", false))
+            .as("lowercase -r<n> is a re-booking of the same order, stripped even for forward linking")
+            .containsExactly("CS2973-#MG18363-r1", "#MG18363");
+        assertThat(BostaReferenceParser.candidates("CS1743-#12345", false)).containsExactly("CS1743-#12345", "#12345");
+        assertThat(BostaReferenceParser.candidates("CS1743-#LT-22267-r2", false))
+            .containsExactly("CS1743-#LT-22267-r2", "#LT-22267");
+        assertThat(BostaReferenceParser.candidates("CS2973-#MG18363-R1", false))
+            .as("uppercase -R is a Shopify Return name: kept unless stripping is asked for")
+            .containsExactly("CS2973-#MG18363-R1", "#MG18363-R1");
+        assertThat(BostaReferenceParser.candidates("CS2973-#MG18363-R1", true))
+            .containsExactly("CS2973-#MG18363-R1", "CS2973-#MG18363", "#MG18363-R1", "#MG18363");
+
+        assertThat(BostaReferenceParser.numberVariants("CS2973-#MG18363-r1", false))
+            .contains("#MG18363", "MG18363", "mg18363").doesNotContain("MG1836", "#MG1836");
+        assertThat(BostaReferenceParser.names("CS2973-#MG1836", "#MG18363", false)).as("a near number is never it").isFalse();
+        assertThat(BostaReferenceParser.names("CS2973-#MG18363", "#MG18363", false)).isTrue();
+
+        assertThat(BostaReferenceParser.orderNumber("CS2973-#MG18363")).isEqualTo("MG18363");
+        assertThat(BostaReferenceParser.orderNumber("CS2973-#MG18363-r1")).isEqualTo("MG18363");
+        assertThat(BostaReferenceParser.orderNumber("CS1743-#12345")).isEqualTo("12345");
+
+        for (String notTheShape : new String[]{"CS-#MG18363", "CS12-#MG18363", "CS1234567-#MG18363", "XX2973-#MG18363",
+                                              "CS2973-", "CS2973-#", "CS2973 #MG18363", "cs2973-#MG18363", "CS2973-#MG 18363"}) {
+            assertThat(BostaReferenceParser.candidates(notTheShape, false)).as(notTheShape).hasSizeLessThanOrEqualTo(1);
+            assertThat(BostaReferenceParser.orderNumber(notTheShape)).as(notTheShape).isNotIn("MG18363", "MG 18363");
+        }
     }
 }

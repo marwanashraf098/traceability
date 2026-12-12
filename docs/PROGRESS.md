@@ -17,6 +17,89 @@
   the merchant cancels stock take da67ad17; BROEK / Allura / 3D-Hub in-app "Move pieces" or merchant decision; Floe Wear
   / Tirenti merchant decision).
 
+**Top-bugs fixes on branch `claude/project-thread-kmyvft` (2026-12-11) — NOT merged, NOT deployed, no prod data touched.**
+- `37fbad6` password reset / sign-in with a mixed-case email: V295 (renumbered from V291 on 2026-12-12 — main took V291–V293) makes the two DEFINER hatches
+  (`auth_lookup_user`, `verify_and_consume_reset_code`) match the exact (trimmed) email first, else the single active
+  user whose lower(email) matches; two such users → no row (never guess). Tests: PasswordResetTest (3 new; fail
+  without V295).
+- `8a2bdce` MagRina's untracked Bosta waybills: `BostaReferenceParser` reads a `CS<digits>-<order name>[-r<n>]`
+  reference (their own system's prefix) as the inner order name; a `-R<n>` suffix keeps today's exchange handling;
+  two fitting orders → not linked. Tests: BostaReferenceParserTest p6, ExchangeReferenceShapesTest s10 (fails without
+  the fix). Not fixed: a still-live, never-moved Shopify-app twin waybill keeps the fulfillment link waiting (D2 rule,
+  by design); past waybills need a backfill (waits for Marawan's go).
+- Allshades one-way transfer skipped whole (ClickUp 123ru7v44dq): "Send what it can" (Marawan 2026-12-11). When some
+  items of a transfer have no active level at the Traced Main location, `TransferShopifySync.pushNow` leaves only
+  those out (`leaveOutHidden`: their variants dropped from `deltas`, their pieces moved from `piece_ids` to
+  `payload.excluded` reason `main_level_inactive`, so a return adds no +1) and sends the rest in the ONE
+  `pushTransferOut` attempt; the claim is 'pushed' with an error note naming the hidden items, and the CRITICAL
+  `void_hold_sync_failed` transfer_out alert stays open for it (ExceptionService). Every item hidden → skipped as
+  before. Test: MainLevelInactiveGuardTest d6 (fails on the old code); d4 unchanged.
+- `c7e4a4a` self-pickup hand-over: the Fulfill hand-over screen shows "Collected" only after
+  `POST /fulfill/{id}/handover` succeeds; a refusal or network error keeps the screen with the reason (EN + AR).
+  Tests: repackNeededHandOver.test.tsx (5).
+- `2d225c9` the top bar's open-alert count: `OpenExceptionCountCache` answers `GET /exceptions/count` from a per-tenant
+  cache (`exceptions.count-cache-seconds`, 60; 0 in tests = off), cleared when an alert opens / resolves in that tenant.
+  Tests: OpenExceptionCountCacheTest (8).
+- `abf235b` alert email flood: the immediate alert job sends at most `flood-threshold` (10) emails per tenant per
+  `flood-window-minutes` (60), then one summary; the digest / immediate formatter groups 5+ alerts of one type into
+  one section (`ExceptionEmailFormatter.GROUP_THRESHOLD`). Tests: ExceptionEmailGroupingTest g1–g7.
+- `c2c6fdb` BROEK BRK-48413-EG (ClickUp 123ru7v2nq1): unpacking an order (→ 'new') whose newest forward leg is a Bosta
+  waybill confirmed deleted before it moved closes that leg ('cancelled', no history, audit `deletedWaybillClosed`) and
+  re-links after commit; `BostaRelink.relinkStrandedUnlinked` now takes the NEWEST stranded delivery first (the one the
+  merchant printed), older ones are refused active_forward_leg. Not changed: other ingest link paths reviving a
+  cancelled order; the unpack-to-cancelled path. Test: BostaActiveForwardLegRelinkTest a11 (fails without either part).
+- Soccer Corner purge (ClickUp 123ru7v3tcd) is prod data — not touched.
+- Shopify review 2.2.2 plan, "Confirm in the code": `/auth/shopify/install` and `/auth/shopify/callback` exist
+  (`ShopifyOAuthController`); toml `embedded = true`, `application_url = https://app.tracedtech.com`, managed install;
+  no admin extensions (no `extensions/`); the reinstall relink lives in the token exchange only
+  (`acquireOrRefreshViaSessionToken`, app_uninstalled rows) — the callback's Path-2 relinks ANY row owned by the shop
+  (a pause too) and a cold install discards its token (`NOT_LINKED`), so both change in a non-embedded build; tokens
+  are expiring offline (`ShopifyStoredToken.of`); admin-side links: `frontend/src/embedded/*` and
+  `MagicLinkService` / `ShopifyOAuthService` (`admin.shopify.com/...?traced_connected=1`).
+- Review round on PR #20 (Marawan 2026-12-11), one commit each:
+  - `2f49549` the alert email flood wait abf235b described is now built: `ExceptionImmediateAlertJob.floodingTypes()`
+    counts the tenant's recent sends from the existing sent-time column (no migration); past `flood-threshold` in
+    `flood-window-minutes` it sends one summary, then nothing until the window clears. Tests: ExceptionImmediateAlertJobTest.
+  - `dbcdb0f` replaces c2c6fdb's unpack-time close: unpack no longer cancels the deleted leg. A 'created' leg with
+    `provider_deleted_at` is ignored by `BostaRelink.attempt` and `ShipmentLinkService.createOrFindShipment`
+    (`deadForwardLegSql`); the link path closes it (cancelled, no history) right before inserting the new leg, only
+    while the order holds no live waybill. Mode B scan-verify / supersede unchanged. Tests:
+    BostaActiveForwardLegRelinkTest a11 (no re-booking: order stays in the queue, stock reserved), a12, a13 (frozen order).
+  - `a5d6b37` self-pickup hand-over is idempotent: a retry on an order already handed over (delivered, handover
+    events present) answers the same 200 and writes nothing; the screen shows Collected only on that 200. Gap: a
+    self-pickup with no tracked pieces still gets 409 on a retry. Tests: RepackNeededTest p4b, repackNeededHandOver.test.tsx.
+  - `9a90bf2` a transfer push's "left out" note survives a retry: `leaveOutHidden` stores `payload.excluded_note`,
+    `pushNow` falls back to it. Test: MainLevelInactiveGuardTest d6b.
+  - `041471c` `relinkStrandedUnlinked` orders by Bosta's raw `createdAt` (ISO only), else `first_seen_at`, then id.
+    Test: BostaActiveForwardLegRelinkTest a14.
+  - `29077a7` MigrationSmokeTest / NotTracedBackfillTest count V291 (missed by 37fbad6).
+  - Full suite in the cloud container: 6,244 tests, 9 failed — ExchangeBackfillTest and ShopifyNativeReturnsMirrorTest
+    z1 (known), the two migration counts (fixed in 29077a7), and 5 billing assertions comparing a Java `Instant` with its
+    Postgres copy (BillingReceiptsHttpAppUserTest g1, BillingFailedPaymentsHttpAppUserTest p1 / r1,
+    BillingRenewalHttpAppUserTest r1 / s2): the Linux JVM clock has nanoseconds, Postgres keeps microseconds — they
+    pass on the Mac (microsecond clock); not caused by this branch (no billing file changed). Frontend: 8 failed —
+    bazarC1 (known) and 7 pickPlaces / putAwayLists snapshots that bake in a Cairo clock time ("Generated 10:00 AM");
+    all 45 pass with `TZ=Africa/Cairo`.
+- Review round 2 on PR #20 (Marawan 2026-12-12), one commit each:
+  - `51304f0` relink sort can't fail on a malformed `createdAt`: the rows are sorted in Java
+    (`BostaRelink.NEWEST_FIRST`, `bostaCreatedAt` → null when unreadable → first_seen_at), same order as 041471c. No
+    migration (number clash below; a timestamptz parse is STABLE, not IMMUTABLE); no regex (can't rule out 2026-13-45).
+    Tests: BostaActiveForwardLegRelinkTest a15, a16 (a15 red on the old ORDER BY: "invalid input syntax").
+  - `f686754` self-pickup retry with no tracked pieces: every hand-over writes one audit_log row
+    (`self_pickup_handover`, metadata.pieces, 0 included); a retry returns it, else the ledger count (older
+    hand-overs), else 409. Closes a5d6b37's gap. Test: RepackNeededTest p4c (red without the audit read: retry 409).
+  - Billing g1 / p1 / r1 / r1 / s2 pass on the Mac — nothing changed (the cloud failure is the Linux nanosecond clock).
+  - `67614a3` frontend tests pinned to Africa/Cairo (`vite.config.ts`, only under Vitest); pickPlaces / putAwayLists
+    pass under UTC, New York and Tokyo; no snapshot re-recorded.
+  - V291 pre-deploy check (prod, read-only): no two active users share an email up to letter case (the only group
+    is 16 PIN workers with no email); the two functions match what V291 restates (owner postgres BYPASSRLS, SECURITY
+    DEFINER, same search_paths / signatures / return shapes; EXECUTE postgres, service_role, app_user, no PUBLIC);
+    `admin_users_lower_email_idx` exists. Auth email migration renumbered V291 → V295 in 78b6928 (merge of
+    main); identical SQL; Flyway out-of-order is on, so a later V294 is fine.
+  - Mac full run on 67614a3: backend 6,247 tests, 2 failed — ExchangeBackfillTest and ShopifyNativeReturnsMirrorTest
+    z1 (both known); the 5 billing tests pass. Frontend 2,871, 1 failed — bazarB6c "no answer: Complete is re-sent
+    with the SAME request id" (timing: green 3/3 alone, red once alone on the old config too — not the TZ pin).
+
 **Deleted Shopify variants Part B (2026-12-11; V293 — V291 is R4's exchange hold, V292 A4a's purge; branch `feat/deleted-variants-part-b`, PR #21,
 merged to main 2026-12-12 (fast-forward), DEPLOYED 2026-12-12 02:09 — see the entry above).** `variants.shopify_deleted_at / _source / _checked_at` (V293; failure_class gains `variant_deleted`).
 `catalog.VariantDeletion` is THE rule: a variant is marked ONLY after a GraphQL `nodes(ids:)` read returns null

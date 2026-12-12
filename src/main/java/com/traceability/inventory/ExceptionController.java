@@ -1,6 +1,7 @@
 package com.traceability.inventory;
 
 import com.traceability.identity.CustomUserDetails;
+import com.traceability.tenancy.TenantContext;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -27,10 +28,13 @@ public class ExceptionController {
 
     private final ExceptionService        svc;
     private final ShopifyInventoryService shopifyInventory;
+    private final OpenExceptionCountCache countCache;
 
-    public ExceptionController(ExceptionService svc, ShopifyInventoryService shopifyInventory) {
+    public ExceptionController(ExceptionService svc, ShopifyInventoryService shopifyInventory,
+                               OpenExceptionCountCache countCache) {
         this.svc = svc;
         this.shopifyInventory = shopifyInventory;
+        this.countCache = countCache;
     }
 
     @GetMapping
@@ -47,11 +51,12 @@ public class ExceptionController {
      * count — unchanged shape/meaning, the shell nav badge keeps reading this key as-is.
      * critical/warning added alongside for the Overview dashboard's severity split
      * (CRITICAL → critical, HIGH+MEDIUM+LOW → warning) — backward-compatible addition.
+     * One run at a time per tenant, kept briefly ({@link OpenExceptionCountCache}, ClickUp 123ru7v4m8u).
      */
     @GetMapping("/count")
     @PreAuthorize("hasAnyRole('OWNER','MANAGER')")
     public Map<String, Object> count() {
-        var counts = svc.countOpenExceptionsBySeverity();
+        var counts = countCache.get(TenantContext.require(), svc::countOpenExceptionsBySeverity);
         return Map.of("count", counts.total(), "critical", counts.critical(), "warning", counts.warning());
     }
 
@@ -62,6 +67,7 @@ public class ExceptionController {
             @RequestBody ResolveRequest req,
             @AuthenticationPrincipal CustomUserDetails principal) {
         svc.resolve(req.exceptionType(), req.subjectKey(), principal.userId(), req.note());
+        countCache.invalidate(TenantContext.require());
     }
 
     @GetMapping("/resolutions")
@@ -85,6 +91,7 @@ public class ExceptionController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void repushIncrementSync(@RequestBody IncrementRepushRequest req) {
         shopifyInventory.repushFailedIncrement(req.triggerType(), req.triggerId(), req.variantId(), req.confirmOld());
+        countCache.invalidate(TenantContext.require());
     }
 
     @PostMapping("/void-hold-sync/repush")
@@ -92,5 +99,6 @@ public class ExceptionController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void repushVoidHoldSync(@RequestBody RepushRequest req) {
         shopifyInventory.repushFailedVoidOrHold(req.triggerType(), req.triggerId());
+        countCache.invalidate(TenantContext.require());
     }
 }

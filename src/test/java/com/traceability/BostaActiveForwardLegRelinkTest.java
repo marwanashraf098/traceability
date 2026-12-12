@@ -95,6 +95,7 @@ class BostaActiveForwardLegRelinkTest {
     @Autowired ActiveForwardLegCheckJob  check;
     @Autowired BostaRelink               relink;
     @Autowired ExceptionService          exceptions;
+    @Autowired com.traceability.inventory.VariantStockService stock;
     @MockBean  BostaGateway              gateway;
     @MockBean  BostaV2Client             bostaV2;
     @MockBean  JobScheduler              jobScheduler;
@@ -431,6 +432,262 @@ class BostaActiveForwardLegRelinkTest {
         maxAttempts(idle);
         assertThat(attempts(idle)).isEqualTo(10);
     }
+
+    // ── a11 ───────────────────────────────────────────────────────────────────
+
+    /**
+     * BROEK BRK-48413-EG (2026-12-11): a packed order whose waybill was deleted in Bosta (kept 'created' because the
+     * parcel was packed on it — KEPT_PIECES_OUT) and booked again TWICE. Unpacking it leaves the dead waybill 'created'
+     * (the order stays pickable) and re-links the NEWEST booking (the one the merchant printed), which closes the dead
+     * waybill in the same transaction; the older one is refused 'active_forward_leg'.
+     * Before: the dead waybill stayed 'created', both bookings were refused 'active_forward_leg' for good, and when it
+     * did re-link it took the oldest booking.
+     */
+    @Test
+    void a11_brk48413Shape_unpackKeepsDeletedWaybill_newestRebookingLinksAndClosesIt() throws Exception {
+        Shop s = new Shop("AFL11");
+        Order o = s.order("BRK-48413-EG");
+        String pieceId = s.f.pieceId(o.piece());
+        allocate(o, pieceId, "awaiting_pickup");
+        jdbc.update("UPDATE orders SET status = 'awaiting_pickup'::order_status WHERE id = ?", o.id());
+        UUID manager = s.f.user("Hany", "manager");
+
+        // The old delivery is deleted in Bosta and confirmed with the parcel still packed on it: stamped, kept 'created'.
+        bosta.remove(o.tracking());
+        jdbc.update("UPDATE shipments SET provider_not_found_at = now() - INTERVAL '31 minutes', not_found_count = 2, " +
+            "last_not_found_at = now() WHERE id = ?", o.shipment());
+        BostaDeletionService.Confirmation c = TenantContext.runAs(s.f.tenant, () -> deletion.tryConfirm(s.f.tenant, o.shipment()));
+        assertThat(c).isEqualTo(BostaDeletionService.Confirmation.KEPT_PIECES_OUT);
+        assertThat(leg(o.tracking()).get("internal_state")).isEqualTo("created");
+
+        // Booked again twice: an older booking, then the one the merchant printed.
+        String olderTn = PackFixtures.nextTracking();
+        String printedTn = PackFixtures.nextTracking();
+        inBosta(olderTn, o.number(), 10);
+        webhook(s, olderTn, 10);
+        jdbc.update("UPDATE unlinked_bosta_deliveries SET first_seen_at = now() - INTERVAL '2 hours' WHERE tracking_number = ?", olderTn);
+        inBosta(printedTn, o.number(), 10);
+        webhook(s, printedTn, 10);
+        assertThat(count("SELECT COUNT(*) FROM shipments WHERE tracking_number IN (?, ?)", olderTn, printedTn)).isZero();
+
+        // The manager unpacks the order.
+        String token = jwt.issueAccessToken(manager, s.f.tenant, "manager");
+        HttpHeaders h = new HttpHeaders();
+        h.setBearerAuth(token);
+        h.setContentType(MediaType.APPLICATION_JSON);
+        @SuppressWarnings("rawtypes")
+        ResponseEntity<Map> r = rest.exchange("http://localhost:" + port + "/api/v1/fulfill/" + o.id() + "/unpack-order",
+            HttpMethod.POST, new HttpEntity<>(Map.of("reason", "other", "note", "Waybill deleted in Bosta"), h), Map.class);
+        assertThat(r.getStatusCode()).as(String.valueOf(r.getBody())).isEqualTo(HttpStatus.OK);
+
+        // Unpack leaves the dead waybill 'created' (as before PR #20): the order stays pickable with its stock counted.
+        assertThat(leg(o.tracking()).get("internal_state")).isEqualTo("created");
+        assertThat(jdbc.queryForObject("SELECT status::text FROM pieces WHERE id = ?", String.class, pieceId)).isEqualTo("available");
+        assertThat(jdbc.queryForObject("SELECT metadata->>'deletedWaybillRelink' FROM audit_log WHERE action = 'order_unpacked' " +
+            "AND target_id = ?", String.class, o.id().toString())).isEqualTo(o.shipment().toString());
+
+        // The re-link runs after commit: the printed (newest) booking links, the older one is refused.
+        long until = System.currentTimeMillis() + 15_000;
+        while (System.currentTimeMillis() < until
+                && !Boolean.TRUE.equals(unlinked(printedTn).get("resolved"))) Thread.sleep(100);
+        assertThat(unlinked(printedTn).get("resolved")).isEqualTo(true);
+        assertThat(unlinked(printedTn).get("relink_outcome")).isEqualTo(BostaRelink.LINKED);
+        Map<String, Object> fresh = leg(printedTn);
+        assertThat(fresh.get("order_id")).isEqualTo(o.id());
+        assertThat(fresh.get("internal_state")).isEqualTo("created");
+        until = System.currentTimeMillis() + 5_000;
+        while (System.currentTimeMillis() < until && unlinked(olderTn).get("relink_outcome") == null) Thread.sleep(100);
+        assertThat(unlinked(olderTn).get("relink_outcome")).isEqualTo("refused:active_forward_leg");
+        assertThat(count("SELECT COUNT(*) FROM shipments WHERE tracking_number = ?", olderTn)).isZero();
+        assertThat(jdbc.queryForObject("SELECT status::text FROM orders WHERE id = ?", String.class, o.id())).isEqualTo("new");
+        // The link closed the dead waybill the confirmed-deletion way, in the same transaction: 'cancelled', no history row.
+        Map<String, Object> old = leg(o.tracking());
+        assertThat(old.get("internal_state")).isEqualTo("cancelled");
+        assertThat(old.get("provider_deleted_reason")).isEqualTo("deleted_in_bosta");
+        assertThat(count("SELECT COUNT(*) FROM shipment_status_history WHERE shipment_id = ?", o.shipment())).isZero();
+        // The only "two waybills" alert left is the older booking's (really a second live booking in Bosta) — none
+        // for the printed one the dead leg used to block.
+        assertThat(alerts(s, "unmatched_delivery")).extracting(a -> a.get("tracking_number"))
+            .as("no two-waybills alert caused by the dead leg").containsOnly(olderTn);
+    }
+
+    // ── a14 (review of PR #20) ────────────────────────────────────────────────
+
+    /**
+     * Review of PR #20, finding 5: when an order was booked again more than once, the booking Bosta created LAST takes
+     * the free slot, whatever order Traced first saw them in — the stored raw's createdAt decides; a row without it
+     * falls back to first_seen_at.
+     */
+    @Test
+    void a14_severalRebookings_newestByBostaCreatedAtLinks_notByFirstSeen() {
+        Shop s = new Shop("AFL14");
+        Order o = s.order("BRK-48414-EG");
+        jdbc.update("UPDATE shipments SET internal_state = 'cancelled' WHERE id = ?", o.shipment());   // the slot is free
+        String printedTn = PackFixtures.nextTracking();
+        String undatedTn = PackFixtures.nextTracking();
+        String olderTn = PackFixtures.nextTracking();
+        // The printed booking was seen FIRST (lowest id, oldest first_seen_at) but Bosta created it last.
+        long printed = storedUnlinked(s, printedTn, o.number(), ShipmentLinkService.REASON_ACTIVE_FORWARD_LEG);
+        long undated = storedUnlinked(s, undatedTn, o.number(), ShipmentLinkService.REASON_ACTIVE_FORWARD_LEG);
+        long older = storedUnlinked(s, olderTn, o.number(), ShipmentLinkService.REASON_ACTIVE_FORWARD_LEG);
+        Instant now = Instant.now();
+        jdbc.update("UPDATE unlinked_bosta_deliveries SET first_seen_at = now() - INTERVAL '3 hours', " +
+            "raw = jsonb_set(raw, '{createdAt}', to_jsonb(?::text)) WHERE id = ?", now.minusSeconds(60).toString(), printed);
+        jdbc.update("UPDATE unlinked_bosta_deliveries SET first_seen_at = now() - INTERVAL '90 minutes', " +
+            "raw = raw - 'createdAt' WHERE id = ?", undated);
+        jdbc.update("UPDATE unlinked_bosta_deliveries SET first_seen_at = now(), " +
+            "raw = jsonb_set(raw, '{createdAt}', to_jsonb(?::text)) WHERE id = ?", now.minusSeconds(2 * 3600).toString(), older);
+
+        List<BostaRelink.Outcome> out = relink.relinkStrandedUnlinked(s.f.tenant, o.id(), "test");
+
+        assertThat(out).extracting(BostaRelink.Outcome::trackingNumber)
+            .as("newest by Bosta's createdAt first, the undated row by first_seen_at")
+            .containsExactly(printedTn, undatedTn, olderTn);
+        assertThat(out).extracting(BostaRelink.Outcome::outcome)
+            .containsExactly(BostaRelink.LINKED, "refused:active_forward_leg", "refused:active_forward_leg");
+        assertThat(leg(printedTn).get("order_id")).isEqualTo(o.id());
+        assertThat(count("SELECT COUNT(*) FROM shipments WHERE tracking_number IN (?, ?)", undatedTn, olderTn)).isZero();
+    }
+
+    /**
+     * PR #20 review round 2, item 1: a stored createdAt that starts like an ISO time but isn't one ("…Tgarbage", or an
+     * impossible date) must not fail the relink for the tenant — that row sorts by its first_seen_at and the others link
+     * exactly as a14. Before the fix the SQL cast threw and no row was tried.
+     */
+    @Test
+    void a15_malformedCreatedAt_sortsByFirstSeen_othersLinkAsBefore() {
+        Shop s = new Shop("AFL15");
+        Order o = s.order("BRK-48415-EG");
+        jdbc.update("UPDATE shipments SET internal_state = 'cancelled' WHERE id = ?", o.shipment());   // the slot is free
+        String printedTn = PackFixtures.nextTracking();
+        String garbageTn = PackFixtures.nextTracking();
+        String badDateTn = PackFixtures.nextTracking();
+        String olderTn = PackFixtures.nextTracking();
+        long printed = storedUnlinked(s, printedTn, o.number(), ShipmentLinkService.REASON_ACTIVE_FORWARD_LEG);
+        long garbage = storedUnlinked(s, garbageTn, o.number(), ShipmentLinkService.REASON_ACTIVE_FORWARD_LEG);
+        long badDate = storedUnlinked(s, badDateTn, o.number(), ShipmentLinkService.REASON_ACTIVE_FORWARD_LEG);
+        long older = storedUnlinked(s, olderTn, o.number(), ShipmentLinkService.REASON_ACTIVE_FORWARD_LEG);
+        Instant now = Instant.now();
+        jdbc.update("UPDATE unlinked_bosta_deliveries SET first_seen_at = now() - INTERVAL '3 hours', " +
+            "raw = jsonb_set(raw, '{createdAt}', to_jsonb(?::text)) WHERE id = ?", now.minusSeconds(60).toString(), printed);
+        jdbc.update("UPDATE unlinked_bosta_deliveries SET first_seen_at = now() - INTERVAL '30 minutes', " +
+            "raw = jsonb_set(raw, '{createdAt}', to_jsonb('2026-12-11Tgarbage'::text)) WHERE id = ?", garbage);
+        jdbc.update("UPDATE unlinked_bosta_deliveries SET first_seen_at = now() - INTERVAL '90 minutes', " +
+            "raw = jsonb_set(raw, '{createdAt}', to_jsonb('2026-13-45T10:00:00Z'::text)) WHERE id = ?", badDate);
+        jdbc.update("UPDATE unlinked_bosta_deliveries SET first_seen_at = now(), " +
+            "raw = jsonb_set(raw, '{createdAt}', to_jsonb(?::text)) WHERE id = ?", now.minusSeconds(2 * 3600).toString(), older);
+
+        List<BostaRelink.Outcome> out = relink.relinkStrandedUnlinked(s.f.tenant, o.id(), "test");
+
+        assertThat(out).extracting(BostaRelink.Outcome::trackingNumber)
+            .as("newest by createdAt; the two malformed rows by first_seen_at (30 min, 90 min ago); the older by createdAt")
+            .containsExactly(printedTn, garbageTn, badDateTn, olderTn);
+        assertThat(out).extracting(BostaRelink.Outcome::outcome)
+            .containsExactly(BostaRelink.LINKED, "refused:active_forward_leg", "refused:active_forward_leg",
+                "refused:active_forward_leg");
+        assertThat(leg(printedTn).get("order_id")).isEqualTo(o.id());
+        assertThat(count("SELECT COUNT(*) FROM shipments WHERE tracking_number IN (?, ?, ?)", garbageTn, badDateTn, olderTn))
+            .isZero();
+    }
+
+    /** The createdAt reader never throws: unreadable → null; offset or UTC-less ISO → the instant. */
+    @Test
+    void a16_bostaCreatedAt_parsesOrNull() {
+        assertThat(BostaRelink.bostaCreatedAt("2026-12-11T10:00:00.000Z")).isEqualTo(Instant.parse("2026-12-11T10:00:00Z"));
+        assertThat(BostaRelink.bostaCreatedAt("2026-12-11T12:00:00+02:00")).isEqualTo(Instant.parse("2026-12-11T10:00:00Z"));
+        assertThat(BostaRelink.bostaCreatedAt("2026-12-11T10:00:00")).isEqualTo(Instant.parse("2026-12-11T10:00:00Z"));
+        assertThat(BostaRelink.bostaCreatedAt("2026-12-11Tgarbage")).isNull();
+        assertThat(BostaRelink.bostaCreatedAt("2026-13-45T10:00:00Z")).isNull();
+        assertThat(BostaRelink.bostaCreatedAt("")).isNull();
+        assertThat(BostaRelink.bostaCreatedAt(null)).isNull();
+    }
+
+    // ── a12 / a13 (review of PR #20) ──────────────────────────────────────────
+
+    /** The a11 setup up to the deletion: packed order, its Bosta waybill deleted and kept 'created' (KEPT_PIECES_OUT). */
+    private String packedWithDeletedWaybill(Shop s, Order o) {
+        String pieceId = s.f.pieceId(o.piece());
+        allocate(o, pieceId, "awaiting_pickup");
+        jdbc.update("UPDATE orders SET status = 'awaiting_pickup'::order_status WHERE id = ?", o.id());
+        bosta.remove(o.tracking());
+        jdbc.update("UPDATE shipments SET provider_not_found_at = now() - INTERVAL '31 minutes', not_found_count = 2, " +
+            "last_not_found_at = now() WHERE id = ?", o.shipment());
+        assertThat(TenantContext.runAs(s.f.tenant, () -> deletion.tryConfirm(s.f.tenant, o.shipment())))
+            .isEqualTo(BostaDeletionService.Confirmation.KEPT_PIECES_OUT);
+        return pieceId;
+    }
+
+    @SuppressWarnings("rawtypes")
+    private ResponseEntity<Map> unpack(Shop s, Order o) {
+        String token = jwt.issueAccessToken(s.f.user("Hany" + UUID.randomUUID().toString().substring(0, 6), "manager"),
+            s.f.tenant, "manager");
+        HttpHeaders h = new HttpHeaders();
+        h.setBearerAuth(token);
+        h.setContentType(MediaType.APPLICATION_JSON);
+        return rest.exchange("http://localhost:" + port + "/api/v1/fulfill/" + o.id() + "/unpack-order",
+            HttpMethod.POST, new HttpEntity<>(Map.of("reason", "other", "note", "Waybill deleted in Bosta"), h), Map.class);
+    }
+
+    /**
+     * Review of PR #20, finding 2 (a): unpacking an order whose waybill was deleted in Bosta, before it is booked again,
+     * must not hide it — it stays in the Pick & Pack queue (its newest forward leg is still 'created') and its line is
+     * still counted as committed stock. Before the fix the dead leg was cancelled on unpack: the order left the queue and
+     * its unit became sellable.
+     */
+    @Test
+    void a12_unpackDeletedWaybill_noRebookingYet_orderStaysInQueueAndReservesStock() {
+        Shop s = new Shop("AFL12");
+        Order o = s.order("BRK-50012-EG");
+        packedWithDeletedWaybill(s, o);
+
+        @SuppressWarnings("rawtypes")
+        ResponseEntity<Map> r = unpack(s, o);
+        assertThat(r.getStatusCode()).as(String.valueOf(r.getBody())).isEqualTo(HttpStatus.OK);
+
+        assertThat(leg(o.tracking()).get("internal_state")).isEqualTo("created");
+        String token = jwt.issueAccessToken(s.packer, s.f.tenant, "worker");
+        HttpHeaders h = new HttpHeaders();
+        h.setBearerAuth(token);
+        @SuppressWarnings("rawtypes")
+        ResponseEntity<List> q = rest.exchange("http://localhost:" + port + "/api/v1/fulfill/queue",
+            HttpMethod.GET, new HttpEntity<>(h), List.class);
+        assertThat(q.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(((List<?>) q.getBody()).stream().map(m -> String.valueOf(((Map<?, ?>) m).get("id"))).toList())
+            .as("the order is still in the Pick & Pack queue").contains(o.id().toString());
+        assertThat(TenantContext.runAs(s.f.tenant, () -> stock.forVariant(stock.computeAll(), s.variant).committed()))
+            .as("its unit is still committed").isEqualTo(1);
+    }
+
+    /**
+     * Review of PR #20, finding 2 (c): a frozen order (a piece already left with it — OrderLineFreeze clause 3) is
+     * unchanged: unpack is refused WAYBILL_ENDED, the dead leg stays 'created', the pieces stay packed, and a new booking
+     * is not linked over it (the dead leg still blocks: the order is not free of its waybill).
+     */
+    @Test
+    void a13_frozenOrder_unpackRefused_deadLegKept_newBookingNotLinked() {
+        Shop s = new Shop("AFL13");
+        Order o = s.order("BRK-50013-EG");
+        String pieceId = packedWithDeletedWaybill(s, o);
+        jdbc.update("INSERT INTO piece_events (tenant_id, piece_id, event_type, order_id, shipment_id, from_status, to_status) " +
+            "VALUES (?, ?, 'handed_to_courier', ?, ?, 'awaiting_pickup', 'with_courier')",
+            s.f.tenant, pieceId, o.id(), o.shipment());
+
+        @SuppressWarnings("rawtypes")
+        ResponseEntity<Map> r = unpack(s, o);
+        assertThat(r.getStatusCode()).as(String.valueOf(r.getBody())).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(String.valueOf(r.getBody())).contains("WAYBILL_ENDED");
+        assertThat(leg(o.tracking()).get("internal_state")).isEqualTo("created");
+        assertThat(jdbc.queryForObject("SELECT status::text FROM pieces WHERE id = ?", String.class, pieceId))
+            .isEqualTo("awaiting_pickup");
+
+        String again = PackFixtures.nextTracking();
+        inBosta(again, o.number(), 10);
+        webhook(s, again, 10);
+        assertThat(count("SELECT COUNT(*) FROM shipments WHERE tracking_number = ?", again)).isZero();
+        assertThat(leg(o.tracking()).get("internal_state")).isEqualTo("created");
+    }
+
+    // ── helpers (a9 / a10) ────────────────────────────────────────────────────
 
     private void maxAttempts(UUID order) {
         jdbc.update("UPDATE orders SET bosta_link_attempts = 10, bosta_link_last_check = now() WHERE id = ?", order);
