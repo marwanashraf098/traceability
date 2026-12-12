@@ -1,5 +1,8 @@
 # Handoff — deleted Shopify variants: Part B (and what's left before it)
 
+> **Part B is DONE (2026-12-12).** Merged to main `d6398f5f` (PR #21), deployed 2026-12-12 (V293 applied 02:09),
+> backfill applied 2026-12-12 14:05. C2 (#19) merged earlier. What remains is in section 6.
+
 Written 2026-12-10 for a fresh session. Read this, `CLAUDE.md` (piece_events writers, Main reconcile, FR-17 v2,
 claim-before-call) and the top of `docs/PROGRESS.md`. Prod DB: Supabase project `slolxjgtdeetptnwpmib`, read-only
 queries only, always `SET LOCAL statement_timeout` and keep them light (raw jsonb scans over the whole catalog time out).
@@ -138,19 +141,22 @@ mark. Candidates:
 - Backfill dry run writes nothing; apply writes only the two columns.
 - The whole app on app_user (RLS) for the endpoints.
 
-## 6. Open items, in order
+## 6. Open items, in order (updated 2026-12-12, after deploy + backfill)
 
-1. **C2 small PR** (decision C2 for the 8 showroom pieces on transfer 7da4263f: no Shopify change, settles on return;
-   C1 rejected): resolve the open `transfer_stock_not_removed` alert for 7da4263f; change that alert's wording for
-   write-mode Main reconcile stores (it must not tell the merchant to edit Shopify by hand — reconcile reverts it; see
-   CLAUDE.md); optional tooltip on Committed.
-2. **hs-sparkle dry run** for its 3 twin pairs (Corsette Burgundy/XL, Corsette Navy/XL, Rove dark brown) through the
-   Part A endpoint, `apply:false`. Report the plan + twin read; **apply only after Marawan approves.** The other 2
-   (no twin) and the ~40 unconfirmed variants are Part B's backfill.
-3. **Build Part B** (section 5), as its own PR. Report, then STOP.
+Done: C2 (#19), Part B (#21, deployed, V293), backfill applied (hs-sparkle 41, BROEK 47, Allura 34, 3D-Hub 4; Floe Wear
+2 and Tirenti 2 were already marked by live detection; a re-run dry run finds nothing left).
 
-**Merchant decisions pending (not ours to make):** Floe Wear — whole product deleted, ~298 pieces, no twin; Tirenti —
-Bosco 37 / 38, no twin.
+1. **mashwar (wu8khc-e0.myshopify.com) webhook re-registration** — the products/delete registration failed at the
+   startup topic backfill, so the store stayed on `webhook_topics_version` 2 (56 / 57 stores are on v3). Check the
+   `Webhook topics for wu8khc-e0.myshopify.com … failed […]` log line for the cause; the backfill retries it at the next
+   startup.
+2. **hs-sparkle remap** after the merchant CANCELS stock take da67ad17 (don't finalize it, don't touch it). Then dry run
+   through the in-app "Move pieces" (or the Part A endpoint, `apply:false`), report, apply only after Marawan approves.
+   ~30 pieces on deleted variants.
+3. **BROEK (7 pieces), Allura (3), 3D-Hub (6):** the in-app "Move pieces to live variant" where a twin exists; a
+   merchant decision where none does.
+4. **Floe Wear (299 pieces — whole product deleted) and Tirenti (6 — Bosco 37 / 38):** no twin — merchant decision
+   (recreate the product in Shopify, or write the pieces off).
 
 ## 7. Rules that bite here
 - Increment-only Shopify writes; no new decrement path. Traced writes only to the Traced Main location.

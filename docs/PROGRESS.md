@@ -4,8 +4,21 @@
 
 ## Current state
 
+**Deleted variants Part B — DEPLOYED + backfill applied (2026-12-12).** V293 applied on prod 2026-12-12 02:09 (main
+`d6398f5f`).
+- Webhook topics v3 on 56 / 57 connected stores; **mashwar (wu8khc-e0.myshopify.com) stayed on v2** — the products/delete
+  registration failed (the startup backfill retries it). Its `Webhook topics for … failed […]` log line is still to be
+  checked.
+- Live detection marked variants overnight (products webhooks + push_error sweep).
+- Backfill applied 2026-12-12 14:05: hs-sparkle 41, BROEK 47, Allura 34, 3D-Hub 4 variants marked; Floe Wear (2) and
+  Tirenti (2) were already marked. A re-run dry run finds nothing left.
+- Pieces still on deleted variants: Floe Wear 299, hs-sparkle ~30, BROEK 7, Tirenti 6, 3D-Hub 6, Allura 3.
+- Open items, in order: `docs/handoff/deleted-variants-part-b.md` §6 (mashwar re-registration; hs-sparkle remap after
+  the merchant cancels stock take da67ad17; BROEK / Allura / 3D-Hub in-app "Move pieces" or merchant decision; Floe Wear
+  / Tirenti merchant decision).
+
 **Deleted Shopify variants Part B (2026-12-11; V293 — V291 is R4's exchange hold, V292 A4a's purge; branch `feat/deleted-variants-part-b`, PR #21,
-merged to main 2026-12-12 (fast-forward), AWAITING DEPLOY — prod is at V292).** `variants.shopify_deleted_at / _source / _checked_at` (V293; failure_class gains `variant_deleted`).
+merged to main 2026-12-12 (fast-forward), DEPLOYED 2026-12-12 02:09 — see the entry above).** `variants.shopify_deleted_at / _source / _checked_at` (V293; failure_class gains `variant_deleted`).
 `catalog.VariantDeletion` is THE rule: a variant is marked ONLY after a GraphQL `nodes(ids:)` read returns null
 (`ShopifyGateway.missingVariantNodes`, read-only), and cleared when the node comes back. Candidates from products/update
 (variants missing from the payload), products/delete (new topic, TOPICS_VERSION 3), the catalog import, the "product was
