@@ -113,22 +113,35 @@ Widens `admin_action_runs.kind`, re-creates `admin_action_runs_guard()` with the
 | `trialEndsAt` ignores stored extension days | t1, t3 |
 | admin retries not counted toward the daily cap | p2 |
 
-**Full backend suite (`mvn clean test`, 2026-12-12):** 6,327 run, 5 failures —
+**Rebase + counts (your OK, 2026-12-12):** the work is committed on `admin-a5b` (1058a85c) and rebased on origin/main
+9fec2dcc (one PROGRESS.md conflict, both entries kept). The counts are a separate commit (2f3fa466):
+MigrationSmokeTest 293, NotTracedBackfillTest 238.
+
+**Full backend suite after the rebase (`mvn clean test`):** 6,324 run, 4 failures + 1 error —
 - allowed: `ExchangeBackfillTest`, `ShopifyNativeReturnsMirrorTest.z1`;
-- **need your OK (existing assertions, not changed):**
-  - `MigrationSmokeTest` 291 files → 292 (V294);
-  - `NotTracedBackfillTest` 236 → 237;
-  - `MigrationVersionGuardTest` — "a version is skipped": this branch was cut from c22999fe, before main merged V293.
-    It clears once the branch is rebased on origin/main (d6398f5f). After the rebase the counts become **293 / 238**.
+- **green on rerun alone, but NOT on your allowed list:**
+  - `ShopifyInventoryTest.si9` — 17/17 alone;
+  - `PutAwayListHttpTest` — failed in setup at login; 2/2 alone;
+  - `BillingPlanChangeHttpAppUserTest` — `ExceptionInInitializer`, caused by "PSQLException: The connection attempt
+    failed" (its Postgres container wasn't reachable at startup); 17/17 alone.
 
-**Full frontend suite (`npx vitest run`):** 2,905 run, 4 failing in the full run. Three of them are allowed or pass
-on rerun: `bazarC1` (known flake), `printJobs` (passes on rerun), `portalSaveModel` (passes on rerun — load).
-**`yearlyHostedUpgrade.test.tsx` y4 fails every time — on clean origin/main d6398f5f too.** It is not mine (A5b only
-touches `src/admin`), but it is not on your allowed list.
-`test:browser` not run (no `ui.tsx` change).
+  The machine's load average was 15–23 during the run (other sessions were building too); that is how this run took
+  over two hours instead of about 20 minutes. None of the three touches A5b code, except BillingPlanChangeService,
+  whose 17 tests pass alone. **Your call whether to accept them as load flakes.**
 
-**Migration number:** V294 is still free on origin/main and every remote branch. But the local worktree
-`traceability-sb1` (ShipBlu) also has a V294 and a V295, not yet pushed. Whichever merges second has to renumber.
+**Full frontend suite after the rebase (`npx vitest run`):** 2,908 run, 1 failure — `bazarC1` (known flake), green
+alone. `yearlyHostedUpgrade` y4 passed (it failed at ~02:30 Cairo and passes at 14:15 — it looks time-of-day
+dependent; logged for the billing session, not touched).
+
+**V294 — re-checked after the run:** origin/main moved to 455a3fae. It merged **V295** (`auth_email_case_insensitive`)
+and **reserved V294 for this branch**: MigrationVersionGuardTest now has `KNOWN_GAPS = Set.of(38, 294)`, with the
+comment "remove 294 from this set when admin-a5b's V294 merges". V294 is free on origin/main and every remote branch.
+**This branch does NOT contain 455a3fae yet.** Before merge it needs another rebase, and that changes existing
+assertions again (needs your OK):
+- MigrationSmokeTest 293 → **294** files (V1–V295, V38 never used);
+- NotTracedBackfillTest 238 → **239**;
+- MigrationVersionGuardTest: take 294 out of `KNOWN_GAPS` (back to `Set.of(38)`), as main's comment says;
+- then both full suites again.
 
 ## 7. Follow-ups (not built)
 
