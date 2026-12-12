@@ -67,6 +67,25 @@
     pass on the Mac (microsecond clock); not caused by this branch (no billing file changed). Frontend: 8 failed —
     bazarC1 (known) and 7 pickPlaces / putAwayLists snapshots that bake in a Cairo clock time ("Generated 10:00 AM");
     all 45 pass with `TZ=Africa/Cairo`.
+- Review round 2 on PR #20 (Marawan 2026-12-12), one commit each:
+  - `51304f0` relink sort can't fail on a malformed `createdAt`: the rows are sorted in Java
+    (`BostaRelink.NEWEST_FIRST`, `bostaCreatedAt` → null when unreadable → first_seen_at), same order as 041471c. No
+    migration (number clash below; a timestamptz parse is STABLE, not IMMUTABLE); no regex (can't rule out 2026-13-45).
+    Tests: BostaActiveForwardLegRelinkTest a15, a16 (a15 red on the old ORDER BY: "invalid input syntax").
+  - `f686754` self-pickup retry with no tracked pieces: every hand-over writes one audit_log row
+    (`self_pickup_handover`, metadata.pieces, 0 included); a retry returns it, else the ledger count (older
+    hand-overs), else 409. Closes a5d6b37's gap. Test: RepackNeededTest p4c (red without the audit read: retry 409).
+  - Billing g1 / p1 / r1 / r1 / s2 pass on the Mac — nothing changed (the cloud failure is the Linux nanosecond clock).
+  - `67614a3` frontend tests pinned to Africa/Cairo (`vite.config.ts`, only under Vitest); pickPlaces / putAwayLists
+    pass under UTC, New York and Tokyo; no snapshot re-recorded.
+  - V291 pre-deploy check (prod, read-only): no two active users share an email up to letter case (the only group
+    is 16 PIN workers with no email); the two functions match what V291 restates (owner postgres BYPASSRLS, SECURITY
+    DEFINER, same search_paths / signatures / return shapes; EXECUTE postgres, service_role, app_user, no PUBLIC);
+    `admin_users_lower_email_idx` exists. Auth email migration renumbered V291 → V295 in 78b6928 (merge of
+    main); identical SQL; Flyway out-of-order is on, so a later V294 is fine.
+  - Mac full run on 67614a3: backend 6,247 tests, 2 failed — ExchangeBackfillTest and ShopifyNativeReturnsMirrorTest
+    z1 (both known); the 5 billing tests pass. Frontend 2,871, 1 failed — bazarB6c "no answer: Complete is re-sent
+    with the SAME request id" (timing: green 3/3 alone, red once alone on the old config too — not the TZ pin).
 
 **Deleted Shopify variants Part B (2026-12-11; V293 — V291 is R4's exchange hold, V292 A4a's purge; branch `feat/deleted-variants-part-b`, PR #21,
 merged to main 2026-12-12 (fast-forward), AWAITING DEPLOY — prod is at V292).** `variants.shopify_deleted_at / _source / _checked_at` (V293; failure_class gains `variant_deleted`).
