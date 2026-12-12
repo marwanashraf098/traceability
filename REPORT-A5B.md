@@ -1,7 +1,19 @@
 # REPORT — Super admin A5b: subscription actions on a merchant's behalf
 
-ClickUp 123ru7v4r08 (epic 123ru7v3bxy). Branch `admin-a5b` (worktree `~/Documents/traceability-a5b`, from origin/main
-c22999fe). Migration **V294**. **Not merged** — waiting for your review.
+ClickUp 123ru7v4r08 (epic 123ru7v3bxy). Migration **V294**.
+
+**Status: Merged (main b5754bd4), deployed 2026-12-12 ~20:40 Cairo (prod V294), prod rehearsal passed.**
+
+- **Prod checks (Marawan):** V294 applied OK (after V295, out-of-order); the guard allows the billing kinds; hatch #20
+  still refuses everything but purge / sign_out; 19 definer functions; traced_admin grants on `admin_action_runs`
+  unchanged (SELECT / INSERT / UPDATE); traced_admin has NO grant on `billing_subscriptions`.
+- **Rehearsal on testMagicLink (3e745dba…) — PASSED:**
+  - Extend trial +7 → trial end 16 Dec → 23 Dec; `billing_events` `trial_extended` actor = admin with the run id; the
+    notice was sent.
+  - Undo last extension → back to 16 Dec; `trial_extension_undone` actor = admin; extension days 0.
+  - Retry the failed charge → refused (save card off); 0 charge attempts.
+- **Found:** the Undo sends a notice of kind `trial_extended` (payload last_day 15 Dec) — the same e-mail as an
+  extension. Logged as ClickUp 123ru7v4th4; not fixed in the close-out.
 
 No new hatch, no SECURITY DEFINER, no new grant, no new dependency. No refund action anywhere (no caller of
 `KashierClient.refund` was added; `PlanChangeGuardTest.g1` still holds).
@@ -174,15 +186,19 @@ origin/main moved to **c3c0b34f** (the location archive guard, PR #24 — no mig
 is docs/PROGRESS.md). `admin-a5b` is still on 455a3fae: **rebase once more right before merging** (expect only a
 PROGRESS.md conflict), then re-check V294.
 
-## 7. Follow-ups (not built)
+## 7. Known follow-ups
 
-1. **Exempt from the panel** (billing session): a DB exemption column read by `BillingRollout.exempt`, only for
+1. **Undo-extension e-mail** (ClickUp 123ru7v4th4): Undo last extension sends a `trial_extended` notice — the same
+   e-mail as an extension. It needs its own wording.
+2. **Exempt from the panel** (billing session): a DB exemption column read by `BillingRollout.exempt`, only for
    trial / Free / row-less stores (exempting a paying store would make the undo charge a backdated period).
-2. ~~**Void an unused free month:**~~ cancel case DONE (§5b). Still open: a month → year upgrade before the free month
-   starts. a complimentary period granted and then superseded (the owner cancels, or upgrades
-   month → year before it starts) stays recorded but unused. Today the free month is refused while a cancel / change
-   is pending, but the reverse order isn't blocked in billing's owner paths.
-3. **Payment history "Complimentary" line** for the owner (not in decision C).
-4. While renewals are off / in dry run, a free month is recorded but only applied when renewals run (the dry run
-   says so). A month that passes with renewals off is not "used up" — it applies at the first real renewal.
-5. The Subscriptions page's "Paid start" column shows the signup-based date; the trial column shows the extended end.
+3. **Free month, then a month → year upgrade** before the free month starts: the complimentary period stays recorded
+   but unused (the cancel case is done — "cancel wins", §5b).
+4. **Payment history "Complimentary" line** for the owner (not in decision C).
+5. **Voiding an unused free month from the owner screens:** the panel refuses a free month while a cancel / change is
+   pending, but the reverse order isn't blocked in billing's owner paths (only the cancel end voids it).
+6. **yearlyHostedUpgrade y4 time-of-day flake** (billing session, ClickUp 123ru7v4rnf).
+
+Notes: while renewals are off / in dry run, a free month is recorded but only applied when renewals run (the dry run
+says so) — a month that passes with renewals off is not "used up". The Subscriptions page's "Paid start" column shows
+the signup-based date; the trial column shows the extended end.

@@ -2,8 +2,8 @@
 
 ClickUp 123ru7v4r08 (epic 123ru7v3bxy). Migration V294. No new hatch, no new grant, no new dependency.
 
-**Status: NOT DEPLOYED.** Nothing here runs until a founder confirms an action with a passkey. Do the §3 rehearsal on
-a throwaway account BEFORE any action on a real merchant.
+**Status: DEPLOYED 2026-12-12 ~20:40 Cairo (main b5754bd4, prod V294). §2 checks and the §3 rehearsal PASSED the
+same night** (results at the end of §3). Nothing runs until a founder confirms an action with a passkey.
 
 ## 0. Before the deploy
 
@@ -62,7 +62,22 @@ SELECT count(*) FILTER (WHERE trial_extension_days <> 0) FROM billing_subscripti
    - *Undo cancel* → passkey → the subscription renews as usual; owner e-mail "Your subscription continues".
 4. Refusals worth seeing once: *Retry the failed charge* on any account → refused with "Saved cards are off" while
    `KASHIER_SAVE_CARD_ENABLED=false`; *Next month free* on a yearly plan → refused.
-5. Write the results at the end of this section.
+5. Results (2026-12-12, Marawan):
+
+- **Prod checks (Marawan):** V294 applied OK (after V295, out-of-order); the guard allows the billing kinds; hatch #20
+  still refuses everything but purge / sign_out; 19 definer functions; traced_admin grants on `admin_action_runs`
+  unchanged (SELECT / INSERT / UPDATE); traced_admin has NO grant on `billing_subscriptions`.
+- **Rehearsal on testMagicLink (3e745dba…) — PASSED:**
+  - Extend trial +7 → trial end 16 Dec → 23 Dec; `billing_events` `trial_extended` actor = admin with the run id; the
+    notice was sent.
+  - Undo last extension → back to 16 Dec; `trial_extension_undone` actor = admin; extension days 0.
+  - Retry the failed charge → refused (save card off); 0 charge attempts.
+- **Found:** the Undo sends a notice of kind `trial_extended` (payload last_day 15 Dec) — the same e-mail as an
+  extension. Logged as ClickUp 123ru7v4th4; not fixed in the close-out.
+
+Known follow-ups: undo-extension e-mail (123ru7v4th4); exempt-from-panel (billing session); free month then month →
+year upgrade; "Complimentary" line in the owner's payment history; voiding an unused free month from the owner
+screens; y4 time-of-day flake (billing session, 123ru7v4rnf).
 
 ## 4. Undo / rollback
 
